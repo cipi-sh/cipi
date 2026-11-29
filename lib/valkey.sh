@@ -178,8 +178,13 @@ _valkey_valid_policy() {
     esac
 }
 
-_valkey_conf_text() {   # <app> <port> <password> [maxmemory] [policy]
-    local app="$1" port="$2" pass="$3" mm="${4:-}" pol="${5:-}"
+# Two profiles. "data" (the default, a Laravel app): cache, sessions and
+# queues, saved to disk now and then and loaded again after a restart.
+# "cache" (a WordPress object cache, cipi cache <app> object): nothing saved —
+# an object cache is rebuilt, never restored — and, at its memory limit, the
+# keys used least recently go first.
+_valkey_conf_text() {   # <app> <port> <password> [maxmemory] [policy] [profile]
+    local app="$1" port="$2" pass="$3" mm="${4:-}" pol="${5:-}" profile="${6:-data}"
     cat <<EOF
 # Managed by Cipi — rewritten by \`cipi valkey\`. The Valkey of app ${app}.
 bind 127.0.0.1
@@ -190,12 +195,43 @@ daemonize no
 dir ${VALKEY_DATA_DIR}/${app}
 dbfilename dump.rdb
 appendonly no
-save 3600 1
-save 300 100
-save 60 10000
 EOF
+    if [[ "$profile" == cache ]]; then
+        echo "# profile cache: an object cache, never saved to disk (cipi cache ${app} object)"
+        echo 'save ""'
+        [[ -n "$pol" ]] || pol="allkeys-lru"
+    else
+        printf '%s\n' 'save 3600 1' 'save 300 100' 'save 60 10000'
+    fi
     [[ -n "$mm" ]]  && echo "maxmemory ${mm}"
     [[ -n "$pol" ]] && echo "maxmemory-policy ${pol}"
+    return 0
+}
+
+# "cache" when the app's instance is an object cache, "data" otherwise.
+valkey_instance_profile() {   # <app>
+    grep -qsx '# profile cache: .*' "$(_valkey_conf "$1")" && echo cache || echo data
+}
+valkey_instance_maxmemory() { awk '$1 == "maxmemory" { print $2; exit }' "$(_valkey_conf "$1")" 2>/dev/null || true; }
+
+# A new memory limit for an instance: the configuration written again (port,
+# password and profile kept) and the running server told, so that what it
+# holds stays. 1 when the limit is not one or the file cannot be written.
+valkey_instance_set_maxmemory() {   # <app> <maxmemory>
+    local app="$1" mm="$2" conf grp tmp port pass profile pol
+    valkey_has_instance "$app" || return 1
+    _valkey_valid_maxmemory "$mm" || return 1
+    conf=$(_valkey_conf "$app"); grp=$(id -gn "$app" 2>/dev/null) || return 1
+    port=$(valkey_instance_port "$app"); pass=$(valkey_instance_pass "$app")
+    profile=$(valkey_instance_profile "$app")
+    pol=$(awk '$1 == "maxmemory-policy" { print $2; exit }' "$conf" 2>/dev/null || true)
+    tmp=$(mktemp) || return 1
+    _valkey_conf_text "$app" "$port" "$pass" "$mm" "$pol" "$profile" > "$tmp"
+    if ! install -m 640 -o root -g "$grp" "$tmp" "$conf" 2>/dev/null && ! install -m 640 "$tmp" "$conf" 2>/dev/null; then
+        rm -f "$tmp"; return 1
+    fi
+    rm -f "$tmp"
+    _valkey_cli "$port" "$pass" CONFIG SET maxmemory "$mm" >/dev/null 2>&1 || true
     return 0
 }
 
@@ -203,8 +239,8 @@ EOF
 # here unless given (an import brings the ones already in the app's .env).
 # On success VALKEY_NEW_PORT / VALKEY_NEW_PASS hold them; apps.json is the
 # caller's to update (valkey_port). On failure nothing is left behind.
-valkey_instance_create() {   # <app> [port] [password] [maxmemory] [policy]
-    local app="${1:-}" port="${2:-}" pass="${3:-}" mm="${4:-}" pol="${5:-}" grp conf tmp
+valkey_instance_create() {   # <app> [port] [password] [maxmemory] [policy] [profile]
+    local app="${1:-}" port="${2:-}" pass="${3:-}" mm="${4:-}" pol="${5:-}" profile="${6:-data}" grp conf tmp
     VALKEY_NEW_PORT=""; VALKEY_NEW_PASS=""
     _valkey_app_ok "$app" || return 1
     id "$app" &>/dev/null || return 1
@@ -228,7 +264,7 @@ valkey_instance_create() {   # <app> [port] [password] [maxmemory] [policy]
     install -d -m 700 -o "$app" -g "$grp" "${VALKEY_DATA_DIR}/${app}" || return 1
 
     tmp=$(mktemp) || return 1
-    _valkey_conf_text "$app" "$port" "$pass" "$mm" "$pol" > "$tmp"
+    _valkey_conf_text "$app" "$port" "$pass" "$mm" "$pol" "$profile" > "$tmp"
     if ! install -m 640 -o root -g "$grp" "$tmp" "$conf"; then
         rm -f "$tmp"; return 1
     fi
@@ -748,6 +784,11 @@ valkey_sync_keep() {   # <app>
     if valkey_has_instance "$app"; then
         port=$(valkey_instance_port "$app"); pass=$(valkey_instance_pass "$app")
         app_set_json "$app" valkey_port "$port"
+        # A WordPress object cache (cipi cache <app> object): its port and
+        # password are in wp-config.php, and the app has no .env to write.
+        if [[ "$(valkey_instance_profile "$app")" == cache || "$(app_get "$app" custom)" == "true" ]]; then
+            return 0
+        fi
         text=$(_valkey_env_text "$app")
         if [[ "$(_valkey_env_get "$text" REDIS_PORT)" != "$port" || "$(_valkey_env_get "$text" REDIS_PASSWORD)" != "$pass" ]]; then
             _valkey_env_switch "$app" "$port" "$pass" || warn "${app}: could not point its .env at 127.0.0.1:${port}"

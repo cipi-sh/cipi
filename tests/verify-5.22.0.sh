@@ -19,6 +19,12 @@
 # nginx, systemctl, ss and ufw are stubs: nginx -t refuses what nginx refuses
 # about these files (http2 twice, the socket's options twice), -T prints the
 # files of a fake /etc/nginx, and ufw keeps its rules as ufw 0.36 writes them.
+# And the backups (#577), which from 5.19.1 to 5.21.0 did not run on a server
+# that had a profile:
+#  - `cipi backup run` in every form, `profile list`, `status` and the other
+#    backup commands through the cipi binary — with its `set -e`, which is
+#    what ended them — over a sandbox; the same run over the function as it
+#    was, which stops as the issue reports.
 # Run from repo root: bash tests/verify-5.22.0.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,11 +38,99 @@ echo "=== Cipi 5.22.0 regression checks ==="
 
 v=$(tr -d "[:space:]" < "${ROOT}/version.md"); [[ "$(printf "%s\n%s\n" 5.22.0 "$v" | sort -V | head -1)" == 5.22.0 ]] && pass "version.md >= 5.22.0" || fail "version.md"
 grep -q '^## \[5.22.0\]' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG 5.22.0" || fail "CHANGELOG"
-for f in "${ROOT}/cipi" "${LIB}/common.sh" "${LIB}/nginx.sh" "${LIB}/firewall.sh" "${LIB}/zt.sh" "${LIB}/zt-mesh.sh" "${LIB}/cipi-api-sudoers.sh" "${LIB}/completion.sh"; do
+for f in "${ROOT}/cipi" "${LIB}/common.sh" "${LIB}/nginx.sh" "${LIB}/firewall.sh" "${LIB}/zt.sh" "${LIB}/zt-mesh.sh" "${LIB}/cipi-api-sudoers.sh" "${LIB}/completion.sh" "${LIB}/backup.sh"; do
     bash -n "$f" && pass "$(basename "$f") parses" || fail "$(basename "$f") parse"
 done
-command -v python3 >/dev/null 2>&1 || { echo "  (python3 not installed: the ufw stub cannot run)"; echo "=== ${PASS} passed, ${FAIL} failed ==="; [[ $FAIL -eq 0 ]]; exit; }
 command -v jq >/dev/null 2>&1 || { echo "  (jq not installed)"; exit 1; }
+
+# ── backups: a run on a server that has a profile (#577) ─────
+# The cipi binary itself, with its `set -e` and its ERR trap. Sourced into a
+# shell that has neither — as the backup checks of 5.19.0 did — the status
+# that ended every run from 5.19.1 to 5.21.0 goes by unnoticed.
+echo "--- cipi backup run with a profile already there"
+BK="${TMP}/bk577"; mkdir -p "${BK}/cfg" "${BK}/log" "${BK}/bin" "${BK}/local" "${BK}/tmp" "${BK}/run"
+cp -r "${LIB}" "${BK}/lib"; echo 5.22.0 > "${BK}/cfg/version"
+bk_binary() {   # <lib dir> — the cipi binary over that lib, with this sandbox's /etc/cipi and log
+    sed -e "s#/opt/cipi/lib#$1#; s#\"/etc/cipi\"#\"${BK}/cfg\"#; s#\"/var/log/cipi\"#\"${BK}/log\"#" \
+        -e 's#^require_root() {#require_root() { return 0;#' "${ROOT}/cipi"
+}
+bk_binary "${BK}/lib" > "${BK}/cipi"
+printf '#!/bin/bash\ncase "$1" in -l) cat "%s" 2>/dev/null ;; -) cat > "%s" ;; esac\nexit 0\n' "${BK}/crontab" "${BK}/crontab" > "${BK}/bin/crontab"
+# What a detached run starts (CIPI_BIN): it says what it was asked.
+printf '#!/bin/bash\necho "$*" >> "%s"\n' "${BK}/detached" > "${BK}/bin/cipi-run"
+chmod +x "${BK}/bin/crontab" "${BK}/bin/cipi-run"
+# An app with no home: its archive is skipped, the run is still a run.
+echo '{"nohome577":{"domain":"nohome577.test"}}' > "${BK}/cfg/apps.json"
+bk() { PATH="${BK}/bin:${PATH}" BACKUP_DEFAULT_LOCAL="${BK}/local" CIPI_BIN="${BK}/bin/cipi-run" bash "${1:-${BK}/cipi}" backup "${@:2}" 2>&1 < /dev/null | sed 's/\x1b\[[0-9;]*m//g'; return "${PIPESTATUS[0]}"; }
+ran_through() { [[ "$1" -eq 0 && "$2" != *"unexpectedly"* ]]; }
+
+o=$(bk "" configure --local-dir="${BK}/local" --tmpdir="${BK}/tmp" --json); r=$?
+ran_through "$r" "$o" && [[ "$(sed -n '/^{/,$p' <<< "$o" | jq -c '[.configured, .profile_created]')" == '[true,true]' ]] \
+    && pass "configure on a new server: the profile 'default' made, profile_created true" || fail "first configure (exit ${r}): ${o}"
+o=$(bk "" configure --json); r=$?
+ran_through "$r" "$o" && [[ "$(sed -n '/^{/,$p' <<< "$o" | jq -c '[.configured, .profile_created]')" == '[true,false]' ]] \
+    && pass "configure again: nothing made, profile_created false" || fail "second configure (exit ${r}): ${o}"
+o=$(bk "" profile add files-only --scope=files --apps=nohome577 --every=2h --keep=12 --dest=local); r=$?
+ran_through "$r" "$o" && pass "a second profile next to it" || fail "profile add (exit ${r}): ${o}"
+
+o=$(bk "" run --profile=default --dry-run); r=$?
+ran_through "$r" "$o" && [[ "$o" == *"Backup profile 'default'"* && "$o" == *"Would archive files for 1 app(s)"* ]] \
+    && pass "cipi backup run --profile=default --dry-run with the profile there: it runs (#577)" || fail "run --dry-run of a profile (exit ${r}): ${o}"
+o=$(bk "" run --dry-run); r=$?
+ran_through "$r" "$o" && [[ "$o" == *"Backup profile 'default'"* && "$o" == *"Backup profile 'files-only'"* ]] \
+    && pass "cipi backup run --dry-run: every enabled profile" || fail "run --dry-run (exit ${r}): ${o}"
+o=$(bk "" run --profile=files-only); r=$?
+ran_through "$r" "$o" && [[ "$o" == *"Backup 'files-only' complete"* ]] && ls "${BK}/local/files-only"/*/manifest.json >/dev/null 2>&1 \
+    && pass "cipi backup run --profile=<name>: the run is made and kept" || fail "run of a profile (exit ${r}): ${o}"
+[[ "$(bk "" status --json | jq -r '.profiles[] | select(.name == "files-only") | [.last.status, .overdue] | @tsv')" == $'ok\tfalse' ]] \
+    && pass "…and its state says so: ok, not overdue" || fail "state after the run: $(bk "" status --json | jq -c '.profiles[] | select(.name == "files-only") | .last')"
+# The scheduled run is this line, as cron has it.
+if [[ $EUID -eq 0 ]]; then
+    line=$(grep -F 'backup run --profile=files-only' "${BK}/crontab" 2>/dev/null | head -1)
+    [[ "$line" == '0 */2 * * * /usr/local/bin/cipi backup run --profile=files-only >> '* ]] && pass "the crontab's line for it is that command" || fail "crontab: $(cat "${BK}/crontab" 2>/dev/null)"
+else
+    pass "(not root: no crontab is written — not checked)"
+fi
+bk "" profile edit default --scope=files >/dev/null
+o=$(bk "" run); r=$?
+ran_through "$r" "$o" && [[ "$o" == *"Backup 'default' complete"* && "$o" == *"Backup 'files-only' complete"* ]] \
+    && pass "cipi backup run: every enabled profile, one after the other" || fail "run of all (exit ${r}): ${o}"
+o=$(bk "" run nohome577); r=$?
+ran_through "$r" "$o" && [[ "$o" == *"Backup 'default' complete"* ]] && pass "cipi backup run <app>: narrowed to one app" || fail "run <app> (exit ${r}): ${o}"
+o=$(bk "" run --profile=files-only --detach); r=$?
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [[ -s "${BK}/detached" ]] && break; sleep 0.2; done
+ran_through "$r" "$o" && [[ "$o" == *"Backup started in the background"* && "$(cat "${BK}/detached" 2>/dev/null)" == "backup run --profile=files-only" ]] \
+    && pass "cipi backup run --detach (the panel's): started" || fail "run --detach (exit ${r}): ${o} / $(cat "${BK}/detached" 2>/dev/null)"
+o=$(bk "" run --profile=nope); r=$?
+[[ $r -eq 1 && "$o" == *"No such profile: nope"* && "$o" != *"unexpectedly"* ]] && pass "an unknown profile is still refused, with its reason" || fail "run --profile=nope (exit ${r}): ${o}"
+o=$(bk "" profile list); r=$?
+ran_through "$r" "$o" && [[ "$o" == *"PROFILE"*"default"*"files-only"* ]] && pass "cipi backup profile list: the table (it stopped the same way)" || fail "profile list (exit ${r}): ${o}"
+o=$(bk "" status); r=$?
+ran_through "$r" "$o" && [[ "$o" == *"Backup destinations"*"Backup profiles"*"default"* ]] && pass "cipi backup status: destinations and profiles, to its end" || fail "status (exit ${r}): ${o}"
+for c in "status --json" "list" "list --json" "check" "prune --dry-run" "verify" "destination list" "profile show default" "profile disable files-only" "profile enable files-only"; do
+    # shellcheck disable=SC2086
+    o=$(bk "" $c); r=$?
+    ran_through "$r" "$o" || fail "cipi backup ${c} (exit ${r}): ${o}"
+done && pass "the other backup commands, each through the binary: none stops"
+[[ "$(bk "" status --json | jq -c '[.profiles[].name]')" == '["default","files-only"]' ]] && pass "no profile made or lost along the way" || fail "profiles: $(bk "" status --json | jq -c '[.profiles[].name]')"
+
+# The same commands over the function as it was from 5.19.1 to 5.21.0: this
+# is what these checks have to see.
+cp -r "${BK}/lib" "${BK}/lib-5.21"
+sed -i '/^_bk_ensure_default_profile()/,/^}/ { s/_bk_configured || return 0/_bk_configured || return 1/; s/-gt 0 \]\] && return 0/-gt 0 ]] \&\& return 1/; }' "${BK}/lib-5.21/backup.sh"
+bk_binary "${BK}/lib-5.21" > "${BK}/cipi-5.21"
+[[ "$(sed -n '/^_bk_ensure_default_profile()/,/^}/p' "${BK}/lib-5.21/backup.sh" | grep -c 'return 1')" -eq 2 ]] || fail "the 5.21 function was not put back: nothing to compare with"
+o=$(bk "${BK}/cipi-5.21" run --profile=default --dry-run); r=$?
+[[ $r -ne 0 && "$o" == *"Stopped unexpectedly at backup.sh:"*"in _bk_run() (exit 1)"* && "$o" != *"Backup profile"* ]] \
+    && pass "with the function of 5.19.1 – 5.21.0 the same run stops before it starts — what the issue reports" || fail "5.21 run did not stop (exit ${r}): ${o}"
+o=$(bk "${BK}/cipi-5.21" profile list); r=$?
+[[ $r -ne 0 && "$o" == *"Stopped unexpectedly at backup.sh:"*"in _bk_profile_list()"* ]] && pass "…and so did profile list, and status with it" || fail "5.21 profile list (exit ${r}): ${o}"
+! sed -n '/^_bk_ensure_default_profile()/,/^}/p' "${LIB}/backup.sh" | grep -q 'return [1-9]' \
+    && pass "_bk_ensure_default_profile answers 0 when there is nothing to make" || fail "_bk_ensure_default_profile returns a non-zero status"
+grep -q '_bk_ensure_default_profile "\${added\[@\]}"$' "${LIB}/backup.sh" && grep -q 'local created="\$_BK_DEFAULT_CREATED"' "${LIB}/backup.sh" \
+    && pass "configure reads whether the profile was made from _BK_DEFAULT_CREATED, not from the status" || fail "configure: created"
+
+command -v python3 >/dev/null 2>&1 || { echo "  (python3 not installed: the ufw stub cannot run)"; echo "=== ${PASS} passed, ${FAIL} failed ==="; [[ $FAIL -eq 0 ]]; exit; }
 
 # ── stubs ────────────────────────────────────────────────────
 B="${TMP}/bin"; U="${TMP}/ufw"; N="${TMP}/nginx"; CFG="${TMP}/cfg"

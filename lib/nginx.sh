@@ -91,15 +91,33 @@ nginx_activate() {
     return 0
 }
 
-# Config files (as nginx loads them) that turn HTTP/2 on. Cipi 4 and 5 never
-# do: their vhosts are `listen 443 ssl;` and nginx has it off by default
-# since 1.25.1. What this finds was written by hand, or by Cipi 3.
+# Config files (as nginx loads them) that turn HTTP/2 on. A vhost of Cipi 4
+# and 5 never does (`listen 443 ssl;`, and nginx has it off by default since
+# 1.25.1): what this finds is Cipi's own switch (`cipi nginx http2 on`, one
+# file in conf.d), or was written by hand, or by Cipi 3.
 nginx_http2_listeners() {
     nginx -T 2>/dev/null | awk '
         /^# configuration file / { f = $4; sub(/:$/, "", f); next }
         /^[[:space:]]*#/ { next }
         /^[[:space:]]*http2[[:space:]]+on[[:space:]]*;/ { print f; next }
         /^[[:space:]]*listen[[:space:]][^;#]*[[:space:]]http2([[:space:]]|;)/ { print f }' | sort -u
+}
+
+# The same without Cipi's switch: HTTP/2 turned on by something Cipi did not write.
+nginx_http2_foreign() {
+    nginx_http2_listeners | grep -vxF "$CIPI_NGINX_HTTP2_CONF" || true
+}
+
+# Config files that listen for QUIC (HTTP/3) and are not Cipi's doing: neither
+# its file in conf.d nor the two lines `cipi nginx http3 on` writes in a vhost.
+nginx_http3_foreign() {
+    nginx -T 2>/dev/null | awk -v ours="$CIPI_NGINX_HTTP3_CONF" '
+        /^# configuration file / { f = $4; sub(/:$/, "", f); next }
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*listen[[:space:]][^;#]*[[:space:]]quic([[:space:]]|;)/ {
+            if (f == ours || $0 == "    listen 443 quic;" || $0 == "    listen [::]:443 quic;") next
+            print f
+        }' | sort -u
 }
 
 # Fails without touching the keyring already there: a download that breaks
@@ -421,11 +439,16 @@ nginx_default_server_enabled() { [[ -L "$_NGINX_DEFAULT_LINK" || -f "$_NGINX_DEF
 # Name of the vhost claiming default_server on <port>, ignoring Cipi's own
 # block. nginx allows exactly one per port — a second is a hard config error.
 nginx_default_server_owner() {
-    local port="$1" f
+    local port="$1" f claims
     for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
         [[ -f "$f" || -L "$f" ]] || continue
         [[ "$(basename "$f")" == "000-cipi-default" ]] && continue
-        if grep -qE "^[[:space:]]*listen[[:space:]]+(\[::\]:)?${port}\b[^;#]*\bdefault_server\b" "$f" 2>/dev/null; then
+        # A default server for QUIC (443/udp: cipi nginx http3) is another
+        # socket's: it does not answer what comes over TCP. Read whole, then
+        # looked at: grep -q on a pipe closes it at the first line.
+        claims=$(grep -E "^[[:space:]]*listen[[:space:]]+(\[::\]:)?${port}\b[^;#]*\bdefault_server\b" "$f" 2>/dev/null \
+            | grep -vE '[[:space:]]quic([[:space:]]|;)' || true)
+        if [[ -n "$claims" ]]; then
             basename "$f"
             return 0
         fi
@@ -560,12 +583,40 @@ _nginx_security_report() {
     else
         echo -e "  ${GREEN}●${NC} the running nginx is the installed binary"
     fi
-    h2=$(nginx_http2_listeners || true)
+    # HTTP/2 and HTTP/3: off, their code cannot be reached and its fixes do
+    # not matter here; on, they do — and an nginx below the floor lacks them.
+    local h3 exposed=""
+    h2=$(nginx_http2_foreign || true)
+    h3=$(nginx_http3_foreign || true)
+    if nginx_http2_enabled; then
+        exposed="HTTP/2"
+        echo -e "  ${YELLOW}●${NC} HTTP/2 is on ${DIM}(cipi nginx http2)${NC} — the HTTP/2 fixes of a release matter here"
+    fi
     if [[ -n "$h2" ]]; then
+        exposed="HTTP/2"
         echo -e "  ${YELLOW}●${NC} HTTP/2 is on in config Cipi did not write (the HTTP/2 fixes of a release matter here):"
         while IFS= read -r f; do [[ -n "$f" ]] && echo -e "      ${f}"; done <<< "$h2"
-    else
-        echo -e "  ${GREEN}●${NC} HTTP/2 is off ${DIM}(Cipi's vhosts never enable it)${NC}"
+    fi
+    if ! nginx_http2_enabled && [[ -z "$h2" ]]; then
+        echo -e "  ${GREEN}●${NC} HTTP/2 is off ${DIM}(Cipi's vhosts never enable it — cipi nginx http2 on does)${NC}"
+    fi
+    if nginx_http3_enabled; then
+        exposed="${exposed:+${exposed} and }HTTP/3"
+        echo -e "  ${YELLOW}●${NC} HTTP/3 is on ${DIM}(cipi nginx http3)${NC} — the HTTP/3 fixes of a release matter here"
+    fi
+    if [[ -n "$h3" ]]; then
+        [[ "$exposed" == *"HTTP/3"* ]] || exposed="${exposed:+${exposed} and }HTTP/3"
+        echo -e "  ${YELLOW}●${NC} HTTP/3 is on in config Cipi did not write (the HTTP/3 fixes of a release matter here):"
+        while IFS= read -r f; do [[ -n "$f" ]] && echo -e "      ${f}"; done <<< "$h3"
+    fi
+    if ! nginx_http3_enabled && [[ -z "$h3" ]]; then
+        echo -e "  ${GREEN}●${NC} HTTP/3 is off ${DIM}(443/udp is not listened on — cipi nginx http3 on does)${NC}"
+    fi
+    if [[ -n "$exposed" && "$state" != "patched" ]]; then
+        echo -e "  ${RED}●${NC} ${exposed} on an nginx that is not at ${floor}: the fixes it lacks can be reached — ${CYAN}cipi nginx upgrade${NC}"
+    fi
+    if [[ -n "$exposed" ]] && ! _nginx_proto_nightly; then
+        echo -e "  ${YELLOW}●${NC} ${exposed} on, and nginx's nightly update is off: its next fixes wait for ${CYAN}cipi nginx upgrade${NC} — or ${CYAN}cipi autoupdate on nginx${NC}"
     fi
     echo ""
 }
@@ -611,11 +662,12 @@ nginx_command() {
         status) _nginx_default_server_report ;;
         security) _nginx_security_report ;;
         real-ip|realip) nginx_realip_command "$@" ;;
+        http2|http3) nginx_protocol_command "$sub" "$@" ;;
         show)  nginx_custom_show "$@" ;;
         edit)  nginx_custom_edit "$@" ;;
         set)   nginx_custom_set "$@" ;;
         reset|unset|clear) nginx_custom_reset "$@" ;;
-        *) error "Use: cipi nginx show|edit|set|reset <app> | real-ip cloudflare|off|status | default-server on|off|status | security | upgrade [--yes]"; exit 1 ;;
+        *) error "Use: cipi nginx show|edit|set|reset <app> | http2 on|off|status | http3 on|off|status | real-ip cloudflare|off|status | default-server on|off|status | security | upgrade [--yes]"; exit 1 ;;
     esac
 }
 
@@ -821,6 +873,511 @@ _nginx_realip_status() {
             printf "  %-14s %s\n" "Kept by" "$(case "$by" in zero-trust) echo "Zero Trust (cipi zt)";; both) echo "cipi nginx real-ip and Zero Trust";; *) echo "cipi nginx real-ip";; esac)"
             printf "  %-14s %s\n" "File" "$ZT_REALIP" ;;
     esac
+    echo ""
+}
+
+# ── HTTP/2 and HTTP/3 ─────────────────────────────────────────
+#   cipi nginx http2 on|off|status [--json]
+#   cipi nginx http3 on|off|status [--json]
+#
+# A vhost of Cipi is "listen 443 ssl;": HTTP/1.1 over TLS, and none of the
+# HTTP/2 and HTTP/3 code of nginx — where most of its security fixes of 2026
+# were — can be reached. That stays the default. Each of the two is one
+# setting for the whole server, off until someone turns it on:
+#
+#   http2   `http2 on;` in conf.d: every HTTPS vhost nginx loads — the apps,
+#           the panel, its API — answers HTTP/2 to a client that asks for it,
+#           HTTP/1.1 to the others. Nothing is written in a vhost.
+#   http3   QUIC on 443/udp, for every app with a certificate: a file in
+#           conf.d that holds the socket, two lines and the Alt-Svc header in
+#           each app vhost, the port opened in the firewall. The panel and
+#           its API stay on TCP.
+#
+# Both are refused on an nginx that cannot do them (the Ubuntu archive's
+# build) or that is below its security floor: turned on, the fixes it lacks
+# are what a stranger reaches. Every change is tested with `nginx -t` before
+# nginx reloads; refused, every file is put back as it was. What goes in a
+# vhost, and the firewall rule, are in lib/common.sh (nginx_vhost_http3,
+# nginx_http3_ufw_open): a vhost written again later has the same lines, and
+# a Zero Trust lock closes 443/udp with 80/443.
+
+[[ -z "${CIPI_NGINX_SITES:-}" ]] && readonly CIPI_NGINX_SITES="/etc/nginx/sites-available"
+
+nginx_protocol_command() {
+    local proto="$1" action="${2:-status}"
+    shift || true; shift || true
+    unset ARG_json ARG_force
+    case "${proto}:${action}" in
+        http2:on|http2:enable)   _nginx_http2_on "$@" ;;
+        http2:off|http2:disable) _nginx_http2_off "$@" ;;
+        http3:on|http3:enable)   _nginx_http3_on "$@" ;;
+        http3:off|http3:disable) _nginx_http3_off "$@" ;;
+        http2:status|http3:status|http2:--json|http3:--json)
+            [[ "$action" == "--json" ]] && set -- --json "$@"
+            _nginx_protocol_status "$proto" "$@" ;;
+        *) error "Use: cipi nginx ${proto} on|off|status [--json]"; exit 1 ;;
+    esac
+}
+
+# --force is for whoever stands at the server's shell: the panel runs these
+# through sudo as www-data, and never gets past a check, whatever it passes.
+_nginx_proto_forced() {
+    [[ "${ARG_force:-}" == "true" && "${SUDO_USER:-}" != "www-data" ]]
+}
+
+# Why this nginx cannot do it; nothing when it can. `http2 on;` is a
+# directive of its own since 1.25.1 (before, a parameter of `listen`), and
+# HTTP/3 is a module the Ubuntu archive's nginx is built without.
+_nginx_proto_unavailable() {   # http2|http3
+    local ver build
+    command -v nginx >/dev/null 2>&1 || { echo "nginx is not installed"; return 0; }
+    ver=$(nginx_installed_version 2>/dev/null || true)
+    build=$(nginx -V 2>&1 || true)
+    if [[ "$1" == "http3" ]]; then
+        grep -q -- '--with-http_v3_module' <<< "$build" && return 0
+        echo "nginx ${ver:-?} is built without HTTP/3 — nginx.org mainline has it: cipi nginx upgrade"
+    else
+        if grep -q -- '--with-http_v2_module' <<< "$build" && nginx_version_at_least "$ver" "1.25.1"; then return 0; fi
+        echo "nginx ${ver:-?} has no http2 directive (1.25.1 and later do) — nginx.org mainline has it: cipi nginx upgrade"
+    fi
+    return 0
+}
+
+# Not on an nginx without the fixes, nor on one nobody updates: nginx is held
+# back from Ubuntu's unattended upgrades, and Cipi's nightly update follows
+# nginx.org's packages only.
+_nginx_proto_require_patched() {   # <HTTP/2|HTTP/3>
+    local state ver floor
+    read -r state ver <<< "$(nginx_security_state)"
+    floor=$(nginx_security_floor)
+    case "$state" in
+        vulnerable)
+            if _nginx_proto_forced; then warn "nginx ${ver} is below ${floor} — --force noted"; return 0; fi
+            error "nginx ${ver} is below ${floor}, the release with the latest $1 fixes: with $1 on, what it lacks can be reached"
+            echo "  First: cipi nginx upgrade" >&2
+            exit 1 ;;
+        distro)
+            if _nginx_proto_forced; then warn "nginx ${ver} is the Ubuntu archive's build, which Cipi's nightly update does not reach — --force noted"; return 0; fi
+            error "nginx ${ver} is the Ubuntu archive's build: Cipi cannot tell its patch level, and the nightly update does not reach it"
+            echo "  First: cipi nginx upgrade (moves it to nginx.org mainline)" >&2
+            exit 1 ;;
+    esac
+    return 0
+}
+
+# True while nginx gets its patch releases every night (cipi autoupdate): on
+# unless someone switched it off — and then nobody patches it but the owner.
+_nginx_proto_nightly() {
+    # shellcheck source=/dev/null
+    declare -f autoupdate_enabled >/dev/null 2>&1 || source "${CIPI_LIB}/autoupdate.sh"
+    autoupdate_enabled nginx
+}
+
+# After one is turned on: whose job its fixes are from now on.
+_nginx_proto_patch_note() {   # <HTTP/2|HTTP/3>
+    if _nginx_proto_nightly; then
+        echo -e "  ${DIM}nginx's $1 fixes now matter on this server: the nightly update keeps it patched (cipi nginx security).${NC}"
+    else
+        warn "nginx's $1 fixes now matter on this server, and its nightly update is off: cipi autoupdate on nginx"
+    fi
+}
+
+# nginx's own words when it refuses a configuration, without its two closing lines.
+_nginx_proto_reason() {
+    printf '%s\n' "${1:-}" | grep -v 'test is successful\|syntax is ok\|test failed' | head -3 \
+        | tr -d '\000-\010\013-\037\177' | cut -c1-300 | sed 's/^/  /' >&2 || true
+}
+
+# ── HTTP/2 ────────────────────────────────────────────────────
+
+_nginx_http2_write() {
+    mkdir -p "$(dirname "$CIPI_NGINX_HTTP2_CONF")" 2>/dev/null || return 1
+    cat > "${CIPI_NGINX_HTTP2_CONF}.tmp" 2>/dev/null <<'EOF' || return 1
+# Managed by Cipi — HTTP/2 for every HTTPS vhost of this server.
+# Turn it off with: cipi nginx http2 off
+http2 on;
+EOF
+    chmod 644 "${CIPI_NGINX_HTTP2_CONF}.tmp" && mv -f "${CIPI_NGINX_HTTP2_CONF}.tmp" "$CIPI_NGINX_HTTP2_CONF"
+}
+
+_nginx_http2_on() {
+    parse_args "$@"
+    local why out foreign
+    if nginx_http2_enabled; then
+        info "HTTP/2 is already on"
+        return 0
+    fi
+    why=$(_nginx_proto_unavailable http2)
+    [[ -z "$why" ]] || { error "$why"; exit 1; }
+    _nginx_proto_require_patched "HTTP/2"
+    if ! nginx -t >/dev/null 2>&1; then
+        error "nginx configuration is already invalid — fix it first (nginx -t)"; exit 1
+    fi
+    _nginx_http2_write || { rm -f "${CIPI_NGINX_HTTP2_CONF}.tmp"; error "Could not write ${CIPI_NGINX_HTTP2_CONF}"; exit 1; }
+    if ! out=$(nginx -t 2>&1); then
+        # Nothing of nginx's is left unable to reload: the file goes, the rest never changed.
+        rm -f "$CIPI_NGINX_HTTP2_CONF"
+        error "nginx refused the configuration — nothing changed"
+        _nginx_proto_reason "$out"
+        foreign=$(nginx_http2_foreign 2>/dev/null | paste -sd' ' - || true)
+        [[ -n "$foreign" ]] && echo "  HTTP/2 is already turned on in configuration Cipi did not write: ${foreign}" >&2
+        exit 1
+    fi
+    systemctl reload nginx || { error "systemctl reload nginx failed"; exit 1; }
+    log_action "NGINX HTTP/2: on"
+    success "HTTP/2 is on — every HTTPS vhost of this server answers it"
+    echo -e "  ${DIM}The apps, the panel and its API; a client that does not ask for it gets HTTP/1.1, as before.${NC}"
+    _nginx_proto_patch_note "HTTP/2"
+}
+
+_nginx_http2_off() {
+    parse_args "$@"
+    local had foreign
+    if ! nginx_http2_enabled; then
+        info "HTTP/2 is already off"
+    else
+        had=$(cat "$CIPI_NGINX_HTTP2_CONF" 2>/dev/null || true)
+        rm -f "$CIPI_NGINX_HTTP2_CONF"
+        if ! nginx -t >/dev/null 2>&1; then
+            printf '%s\n' "$had" > "$CIPI_NGINX_HTTP2_CONF"
+            error "nginx refuses its configuration without the file — nothing changed (nginx -t)"; exit 1
+        fi
+        systemctl reload nginx || { error "systemctl reload nginx failed"; exit 1; }
+        log_action "NGINX HTTP/2: off"
+        success "HTTP/2 is off — HTTP/1.1 over TLS, as Cipi installs it"
+        if nginx_http3_enabled; then
+            echo -e "  ${DIM}HTTP/3 stays on: a visitor whose network blocks UDP now gets HTTP/1.1.${NC}"
+        fi
+    fi
+    foreign=$(nginx_http2_foreign 2>/dev/null | paste -sd' ' - || true)
+    if [[ -n "$foreign" ]]; then
+        warn "HTTP/2 is still on in configuration Cipi did not write: ${foreign}"
+    fi
+    return 0
+}
+
+# ── HTTP/3 ────────────────────────────────────────────────────
+
+# The socket of QUIC. Its options (reuseport: one socket per worker, without
+# which a connection is served by whichever worker reads its next packet) are
+# given once per address — so here, not in a vhost, which may go away. This
+# block is also the one that answers a QUIC connection naming no app, and
+# refuses it in the handshake: the catch-all of `cipi nginx default-server`
+# is for what comes over TCP.
+_nginx_http3_write() {
+    mkdir -p "$(dirname "$CIPI_NGINX_HTTP3_CONF")" 2>/dev/null || return 1
+    cat > "${CIPI_NGINX_HTTP3_CONF}.tmp" 2>/dev/null <<'EOF' || return 1
+# Managed by Cipi — HTTP/3 (QUIC, on 443/udp) for the apps of this server.
+# Turn it off with: cipi nginx http3 off
+#
+# The socket and its options, given once. Every app vhost with a certificate
+# has "listen 443 quic;" and answers HTTP/3 for its own names; a connection
+# that names no app is refused in the handshake.
+server {
+    listen 443 quic reuseport default_server;
+    listen [::]:443 quic reuseport default_server;
+    server_name _;
+    ssl_reject_handshake on;
+    access_log off;
+    return 444;
+}
+EOF
+    chmod 644 "${CIPI_NGINX_HTTP3_CONF}.tmp" && mv -f "${CIPI_NGINX_HTTP3_CONF}.tmp" "$CIPI_NGINX_HTTP3_CONF"
+}
+
+# The vhost of each app, one path per line.
+_nginx_app_vhosts() {
+    local a
+    while IFS= read -r a; do
+        [[ "$a" =~ ^[a-z][a-z0-9]{2,31}$ ]] || continue
+        [[ -f "${CIPI_NGINX_SITES}/${a}" ]] && echo "${CIPI_NGINX_SITES}/${a}"
+    done < <(vault_read apps.json 2>/dev/null | jq -r 'keys[]?' 2>/dev/null || true)
+    return 0
+}
+
+# "<n> <m> <names>": app vhosts on HTTPS, how many of them answer HTTP/3, and
+# the apps that are on HTTPS without it.
+_nginx_http3_vhosts() {
+    local f https=0 h3=0 without=""
+    while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        grep -qE '^[[:space:]]*listen[[:space:]]+443[[:space:]]+ssl' "$f" 2>/dev/null || continue
+        https=$((https + 1))
+        if grep -q '^    listen 443 quic;$' "$f" 2>/dev/null; then
+            h3=$((h3 + 1))
+        else
+            without+="${without:+ }$(basename "$f")"
+        fi
+    done < <(_nginx_app_vhosts)
+    echo "${https} ${h3} ${without}"
+}
+
+# 443/udp in the firewall: open (to everyone), closed, or no-firewall when UFW
+# is not installed or not active — nothing on this server filters the port then.
+_nginx_http3_udp_state() {
+    local st
+    command -v ufw >/dev/null 2>&1 || { echo "no-firewall"; return 0; }
+    st=$(ufw status 2>/dev/null) || st=""
+    grep -q '^Status: active' <<< "$st" || { echo "no-firewall"; return 0; }
+    # shellcheck source=/dev/null
+    declare -f _firewall_rules_tsv >/dev/null 2>&1 || source "${CIPI_LIB}/firewall.sh"
+    if _firewall_rules_tsv | awk -F'\t' '
+        $2 == "allow" && ($3 == "udp" || $3 == "any") && $4 == "443" && ($7 == "0.0.0.0/0" || $7 == "::/0") && $10 == "in" { open = 1 }
+        END { exit !open }'; then
+        echo "open"
+    else
+        echo "closed"
+    fi
+}
+
+# True when nginx listens on 443/udp. `nginx -t` opens no socket: a port
+# another program holds is found only by the reload, which then keeps the
+# configuration it had and says so in its error log alone.
+_nginx_http3_listening() {
+    local i out
+    command -v ss >/dev/null 2>&1 || return 0
+    for (( i = 0; i < ${_NGINX_QUIC_WAIT:-5}; i++ )); do
+        out=$(ss -Hulnp 'sport = :443' 2>/dev/null) || out=""
+        # Root is told whose socket it is: nginx's, or the port is another program's.
+        if [[ -n "$out" && ( "$out" != *"users:("* || "$out" == *'"nginx"'* ) ]]; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+
+# Copies of what `http3 on|off` is about to change, and the way back.
+_nginx_http3_save() {   # <dir>
+    local dir="$1" f
+    mkdir -p "${dir}/sites" || return 1
+    if [[ -f "$CIPI_NGINX_HTTP3_CONF" ]]; then cp -p "$CIPI_NGINX_HTTP3_CONF" "${dir}/conf" || return 1; fi
+    while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        cp -p "$f" "${dir}/sites/$(basename "$f")" || return 1
+    done < <(_nginx_app_vhosts)
+    return 0
+}
+
+_nginx_http3_restore() {   # <dir>
+    local dir="$1" f
+    if [[ -f "${dir}/conf" ]]; then cp -p "${dir}/conf" "$CIPI_NGINX_HTTP3_CONF"; else rm -f "$CIPI_NGINX_HTTP3_CONF"; fi
+    for f in "${dir}/sites/"*; do
+        [[ -f "$f" ]] || continue
+        cp -p "$f" "${CIPI_NGINX_SITES}/$(basename "$f")" || true
+    done
+    return 0
+}
+
+_nginx_http3_on() {
+    parse_args "$@"
+    local why out foreign was=off bak f https h3 without udp holders
+    nginx_http3_enabled && was=on
+    why=$(_nginx_proto_unavailable http3)
+    [[ -z "$why" ]] || { error "$why"; exit 1; }
+    _nginx_proto_require_patched "HTTP/3"
+    if ! nginx -t >/dev/null 2>&1; then
+        error "nginx configuration is already invalid — fix it first (nginx -t)"; exit 1
+    fi
+    foreign=$(nginx_http3_foreign 2>/dev/null | paste -sd' ' - || true)
+    if [[ -n "$foreign" ]]; then
+        error "nginx already listens for QUIC in configuration Cipi did not write: ${foreign}"
+        echo "  443/udp takes its options from one place: remove those lines first, or keep them and leave this off." >&2
+        exit 1
+    fi
+
+    bak=$(mktemp -d) || { error "mktemp failed"; exit 1; }
+    _nginx_http3_save "$bak" || { rm -rf "${bak:?}"; error "Could not copy the vhosts aside — nothing changed"; exit 1; }
+    if ! _nginx_http3_write; then
+        rm -f "${CIPI_NGINX_HTTP3_CONF}.tmp"; rm -rf "${bak:?}"
+        error "Could not write ${CIPI_NGINX_HTTP3_CONF}"; exit 1
+    fi
+    while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        nginx_vhost_http3 "$f" on || warn "Could not write ${f} — it stays without HTTP/3"
+    done < <(_nginx_app_vhosts)
+
+    if ! out=$(nginx -t 2>&1); then
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        error "nginx refused the configuration — nothing changed"
+        _nginx_proto_reason "$out"
+        exit 1
+    fi
+    if ! systemctl reload nginx; then
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        error "systemctl reload nginx failed — the files are back as they were"; exit 1
+    fi
+    if ! _nginx_http3_listening; then
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        nginx -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null || true
+        error "nginx did not open 443/udp — nothing changed"
+        echo "  Another program may hold the port (ss -ulnp | grep ':443 '); nginx says why in /var/log/nginx/error.log." >&2
+        exit 1
+    fi
+    rm -rf "${bak:?}"
+
+    # The port: open to everyone, unless a Zero Trust lock keeps 80/443 closed.
+    holders=$(http_lock_holders | paste -sd' ' - || true)
+    if [[ -z "$holders" ]]; then nginx_http3_ufw_open; else nginx_http3_ufw_close; fi
+    udp=$(_nginx_http3_udp_state)
+    read -r https h3 without <<< "$(_nginx_http3_vhosts)"
+
+    log_action "NGINX HTTP/3: on (${h3} of ${https} HTTPS app vhosts)"
+    if [[ "$was" == "on" ]]; then
+        success "HTTP/3 was already on — vhosts and firewall checked (${h3} app vhost(s) answer it)"
+    else
+        success "HTTP/3 is on — ${h3} app vhost(s) answer it on 443/udp"
+    fi
+    if [[ "${https:-0}" -eq 0 ]]; then
+        echo -e "  ${DIM}No app has a certificate yet: each one answers HTTP/3 from the moment it gets one (cipi ssl install <app>).${NC}"
+    fi
+    if [[ -n "$without" ]]; then
+        warn "On HTTPS, and left without HTTP/3 (their vhost is not as Cipi writes it): ${without}"
+    fi
+    case "$udp" in
+        open) echo -e "  ${DIM}443/udp is open in the firewall. A firewall in front of this server (the provider's) has to let it through too.${NC}" ;;
+        no-firewall) warn "UFW is not active: nothing on this server filters 443/udp. A firewall in front of it (the provider's) has to let it through." ;;
+        *)
+            if [[ -n "$holders" ]]; then
+                warn "443/udp stays closed to the world: Zero Trust keeps 80/443 (${holders// / and }) — it opens with them at the unlock"
+            else
+                warn "443/udp is not open in the firewall (cipi firewall status)"
+            fi ;;
+    esac
+    if ! nginx_http2_enabled; then
+        echo -e "  ${DIM}HTTP/2 is off: a visitor whose network blocks UDP gets HTTP/1.1 — cipi nginx http2 on gives them HTTP/2.${NC}"
+    fi
+    echo -e "  ${DIM}A browser's first request is over TCP: it reads Alt-Svc there, and uses HTTP/3 from the next one.${NC}"
+    echo -e "  ${DIM}A domain proxied by Cloudflare gets HTTP/3 from Cloudflare's edge, on or off here. The panel and its API stay on TCP.${NC}"
+    _nginx_proto_patch_note "HTTP/3"
+}
+
+_nginx_http3_off() {
+    parse_args "$@"
+    local bak f lines=false
+    while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        if grep -q '^    listen 443 quic;$' "$f" 2>/dev/null; then lines=true; break; fi
+    done < <(_nginx_app_vhosts)
+    if ! nginx_http3_enabled && [[ "$lines" == false ]]; then
+        info "HTTP/3 is already off"
+        return 0
+    fi
+
+    bak=$(mktemp -d) || { error "mktemp failed"; exit 1; }
+    _nginx_http3_save "$bak" || { rm -rf "${bak:?}"; error "Could not copy the vhosts aside — nothing changed"; exit 1; }
+    rm -f "$CIPI_NGINX_HTTP3_CONF"
+    while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        nginx_vhost_http3 "$f" off || warn "Could not write ${f}"
+    done < <(_nginx_app_vhosts)
+    if ! nginx -t >/dev/null 2>&1; then
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        error "nginx refuses its configuration without HTTP/3 — nothing changed (nginx -t)"; exit 1
+    fi
+    if ! systemctl reload nginx; then
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        error "systemctl reload nginx failed — the files are back as they were"; exit 1
+    fi
+    rm -rf "${bak:?}"
+    nginx_http3_ufw_close
+    log_action "NGINX HTTP/3: off"
+    success "HTTP/3 is off — 443/udp is closed, the apps answer over TCP"
+    echo -e "  ${DIM}A browser that remembers HTTP/3 (for a day at most) finds the port closed and goes on over TCP.${NC}"
+}
+
+# ── status ────────────────────────────────────────────────────
+
+# Both, as JSON: `protocols` in `cipi firewall status --json` (the panel's
+# Firewall tab), and each half in `cipi nginx http2|http3 status --json`.
+#   available, reason   whether this nginx can do it, and why not
+#   elsewhere           config files Cipi did not write that turn it on
+#   http3.https_vhosts  app vhosts on HTTPS; http3.vhosts: those that answer
+#                       HTTP/3; http3.without: the apps of the difference
+#   http3.udp           443/udp in the firewall: open, closed, no-firewall
+#   http3.held_by       who keeps 80/443 — and 443/udp with them — closed to
+#                       the world: cloudflare, tailscale, netbird
+#   nginx               its version, where it stands (patched, vulnerable,
+#                       distro), the floor, and autoupdate: whether it gets
+#                       its patch releases every night (cipi autoupdate)
+_nginx_protocols_json() {
+    local why2 why3 else2 else3 https=0 h3=0 without="" udp held state ver
+    why2=$(_nginx_proto_unavailable http2 2>/dev/null) || why2=""
+    why3=$(_nginx_proto_unavailable http3 2>/dev/null) || why3=""
+    else2=$(nginx_http2_foreign 2>/dev/null | jq -R -s -c 'split("\n") | map(select(length > 0))' 2>/dev/null) || else2=""
+    else3=$(nginx_http3_foreign 2>/dev/null | jq -R -s -c 'split("\n") | map(select(length > 0))' 2>/dev/null) || else3=""
+    held=$(http_lock_holders 2>/dev/null | jq -R -s -c 'split("\n") | map(select(length > 0))' 2>/dev/null) || held=""
+    [[ -n "$else2" ]] || else2='[]'
+    [[ -n "$else3" ]] || else3='[]'
+    [[ -n "$held" ]] || held='[]'
+    read -r https h3 without <<< "$(_nginx_http3_vhosts)"
+    udp=$(_nginx_http3_udp_state 2>/dev/null) || udp="closed"
+    read -r state ver <<< "$(nginx_security_state)"
+    jq -n -c \
+        --argjson nightly "$(_nginx_proto_nightly && echo true || echo false)" \
+        --argjson on2 "$(nginx_http2_enabled && echo true || echo false)" \
+        --argjson on3 "$(nginx_http3_enabled && echo true || echo false)" \
+        --arg why2 "$why2" --arg why3 "$why3" --argjson else2 "$else2" --argjson else3 "$else3" \
+        --argjson https "${https:-0}" --argjson h3 "${h3:-0}" --arg without "$without" \
+        --arg udp "$udp" --argjson held "$held" --arg state "$state" --arg ver "$ver" --arg floor "$(nginx_security_floor)" '
+        { nginx: { version: (if $ver == "-" or $ver == "" then null else $ver end), security: $state, floor: $floor,
+                   autoupdate: $nightly },
+          http2: { enabled: $on2, available: ($why2 == ""), reason: (if $why2 == "" then null else $why2 end),
+                   elsewhere: $else2 },
+          http3: { enabled: $on3, available: ($why3 == ""), reason: (if $why3 == "" then null else $why3 end),
+                   elsewhere: $else3, https_vhosts: $https, vhosts: $h3,
+                   without: ($without | split(" ") | map(select(length > 0))),
+                   udp: $udp, held_by: $held } }'
+}
+
+_nginx_protocol_status() {
+    local proto="$1"; shift
+    parse_args "$@"
+    local s
+    s=$(_nginx_protocols_json)
+    if [[ "${ARG_json:-}" == "true" ]]; then
+        jq --arg p "$proto" '.[$p] + {nginx: .nginx}' <<< "$s"
+        return 0
+    fi
+    echo -e "\n${BOLD}nginx — $([[ "$proto" == "http3" ]] && echo "HTTP/3" || echo "HTTP/2")${NC}"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    if [[ "$proto" == "http2" ]]; then
+        if nginx_http2_enabled; then
+            printf "  %-14s %b\n" "HTTP/2" "${GREEN}on${NC} — every HTTPS vhost of this server"
+            printf "  %-14s %s\n" "File" "$CIPI_NGINX_HTTP2_CONF"
+        else
+            printf "  %-14s %b\n" "HTTP/2" "${DIM}off${NC} — HTTP/1.1 over TLS"
+        fi
+        jq -r '.http2.elsewhere[] | "  Also on in     \(.)  (not written by Cipi)"' <<< "$s"
+        if ! nginx_http2_enabled; then
+            if [[ "$(jq -r '.http2.available' <<< "$s")" == "true" ]]; then
+                echo -e "\n  ${DIM}Turn it on with:${NC} ${CYAN}cipi nginx http2 on${NC}"
+            else
+                echo -e "\n  ${YELLOW}$(jq -r '.http2.reason' <<< "$s")${NC}"
+            fi
+        fi
+    else
+        if nginx_http3_enabled; then
+            printf "  %-14s %b\n" "HTTP/3" "${GREEN}on${NC} — $(jq -r '"\(.http3.vhosts) of \(.http3.https_vhosts)"' <<< "$s") app vhost(s) on HTTPS answer it"
+            jq -r 'if (.http3.without | length) > 0 then "  Without it     \(.http3.without | join(" "))  (vhost not as Cipi writes it)" else empty end' <<< "$s"
+            printf "  %-14s %s\n" "443/udp" "$(jq -r '
+                def lab: if . == "cloudflare" then "Cloudflare" elif . == "tailscale" then "Tailscale" elif . == "netbird" then "NetBird" else . end;
+                if .http3.udp == "open" then "open in the firewall"
+                elif .http3.udp == "no-firewall" then "UFW is not active — nothing filters it on this server"
+                elif (.http3.held_by | length) > 0 then "closed — Zero Trust keeps 80/443 (\([.http3.held_by[] | lab] | join(" + ")))"
+                else "CLOSED in the firewall — HTTP/3 cannot be reached" end' <<< "$s")"
+            printf "  %-14s %s\n" "HTTP/2" "$(nginx_http2_enabled && echo "on — what a visitor without UDP gets" || echo "off — a visitor without UDP gets HTTP/1.1 (cipi nginx http2 on)")"
+            printf "  %-14s %s\n" "File" "$CIPI_NGINX_HTTP3_CONF"
+        else
+            printf "  %-14s %b\n" "HTTP/3" "${DIM}off${NC} — the apps answer over TCP only"
+        fi
+        jq -r '.http3.elsewhere[] | "  QUIC also in   \(.)  (not written by Cipi)"' <<< "$s"
+        if ! nginx_http3_enabled; then
+            if [[ "$(jq -r '.http3.available' <<< "$s")" == "true" ]]; then
+                echo -e "\n  ${DIM}Turn it on with:${NC} ${CYAN}cipi nginx http3 on${NC}"
+            else
+                echo -e "\n  ${YELLOW}$(jq -r '.http3.reason' <<< "$s")${NC}"
+            fi
+        fi
+    fi
     echo ""
 }
 

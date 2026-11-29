@@ -10,6 +10,9 @@
 #   remove <port> [--from=]   drop an allow (--deny: a deny)
 #   block / unblock <ip|cidr> refuse every port to an address, ahead of
 #                             every allow
+# 5.22.0 — `status --json` carries `protocols`: HTTP/2 and HTTP/3 (cipi nginx
+# http2|http3). 443/udp is HTTP/3's port: its rule is that command's to make
+# and remove ("cipi-http3"), and a Zero Trust lock closes it with 80/443.
 # The ports this server is reached on (its SSH port, 80, 443) are never
 # closed to everyone or removed from here, a block never takes in the SSH
 # session that runs it, and an allow to everyone never undoes a Zero Trust
@@ -371,6 +374,12 @@ _firewall_remove() {
         spec=(from "$from" to any port "$p")
         [[ "$proto" == "any" ]] || spec+=(proto "$proto")
     else
+        # 443/udp is HTTP/3's: the command that opened it closes it, with the rest of HTTP/3.
+        if [[ "$action" == "allow" && "$p" == "443" && "$proto" == "udp" ]] && nginx_http3_enabled && ! _firewall_forced; then
+            error "443/udp is HTTP/3's port (cipi nginx http3): it is not closed from here"
+            echo "  It closes, with the rest of HTTP/3, with: cipi nginx http3 off"
+            exit 1
+        fi
         if [[ "$action" == "allow" ]] && _firewall_touches_protected "$p" && ! _firewall_forced; then
             error "Port ${p} is how this server is reached (SSH, HTTP, HTTPS): it is not closed from here"
             echo "  To close it to the world, Zero Trust keeps it working: cipi zt lock http|ssh"
@@ -492,6 +501,7 @@ _firewall_rules_json() {
             | .comment as $c
             | . + {
                 managed_by: (if ($c | startswith("cipi-zt")) then "zero-trust"
+                             elif ($c | startswith("cipi-http3")) then "http3"
                              elif ($c | startswith("cipi metrics")) then "metrics"
                              elif ($c | startswith("cipi-crowdsec")) then "crowdsec"
                              elif ($c | startswith("cipi")) then "cipi"
@@ -767,18 +777,23 @@ _firewall_status_json() {
     declare -f _zt_apply_realip >/dev/null 2>&1 || source "${CIPI_LIB}/zt.sh"
     realip=$(_nginx_realip_json 2>/dev/null) || realip=""
     [[ -n "$realip" ]] || realip='null'
+    # HTTP/2 and HTTP/3 (cipi nginx http2|http3): HTTP/3 is a port of this
+    # firewall, 443/udp, closed by the same locks — shown and changed here too.
+    local protocols=""
+    protocols=$(_nginx_protocols_json 2>/dev/null) || protocols=""
+    [[ -n "$protocols" ]] || protocols='null'
     jq -n -c --argjson installed "$installed" --argjson active "$active" --arg incoming "$incoming" \
         --arg outgoing "$outgoing" --argjson rules "$rules" --arg protected "$protected" \
         --argjson f2b "$f2b" --argjson cs "$cs" --argjson lockh "$lockh" --argjson lockssh "$lockssh" \
         --argjson byh "$by_http" --argjson bys "$by_ssh" \
-        --argjson realip "$realip" '
+        --argjson realip "$realip" --argjson protocols "$protocols" '
         { ufw: { installed: $installed, active: $active,
                  default_incoming: (if $incoming == "" then null else $incoming end),
                  default_outgoing: (if $outgoing == "" then null else $outgoing end),
                  rules: $rules },
           protected_ports: ($protected | split(" ") | map(select(length > 0) | tonumber) | unique),
           zero_trust: { lock_http: $lockh, lock_ssh: $lockssh, by: { http: $byh, ssh: $bys } },
-          fail2ban: $f2b, crowdsec: $cs, real_ip: $realip }'
+          fail2ban: $f2b, crowdsec: $cs, real_ip: $realip, protocols: $protocols }'
 }
 
 _firewall_status() {
@@ -798,6 +813,12 @@ _firewall_status() {
         (if .ufw.installed | not then "  UFW                 not installed"
          else "  UFW                 \(if .ufw.active then "active" else "INACTIVE" end) · default \(.ufw.default_incoming // "?") incoming · \(.ufw.rules | length) rule(s)" end),
         "  Kept open           \(.protected_ports | map(tostring) | join(", "))\(if .zero_trust.lock_http then " · 80/443 \([(.zero_trust.by.http // ["cloudflare"])[] | lab] | join(" + ")) only (Zero Trust)" else "" end)\(if .zero_trust.lock_ssh then " · SSH closed (Zero Trust)" else "" end)",
+        (if .protocols.http3.enabled == true then
+            "  HTTP/3              443/udp \(if .protocols.http3.udp == "open" then "open"
+                elif .protocols.http3.udp == "no-firewall" then "not filtered (UFW is not active)"
+                elif (.protocols.http3.held_by | length) > 0 then "closed with 80/443 (Zero Trust)"
+                else "CLOSED — cipi nginx http3 on opens it" end)"
+         else empty end),
         "  Blocked addresses   \([.ufw.rules[] | select(.kind == "block")] | length)",
         (if .fail2ban.running then "  fail2ban            running · \(.fail2ban.attempts) failed SSH logins → ban \(.fail2ban.bantime | dur)"
          elif .fail2ban.installed then "  fail2ban            STOPPED — nobody is being banned"

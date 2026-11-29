@@ -1945,6 +1945,10 @@ _zt_ufw_drop_world_http() {
     yes | ufw delete allow 443/tcp >/dev/null 2>&1 || true
     yes | ufw delete allow 80 >/dev/null 2>&1 || true
     yes | ufw delete allow 443 >/dev/null 2>&1 || true
+    # HTTP/3's port (cipi nginx http3) is closed with them: Cloudflare reaches
+    # an origin over TCP only, and 443/udp left open would be a way to the
+    # apps around the lock.
+    nginx_http3_ufw_close
 }
 
 _zt_lock_http_cf_ips() {
@@ -1995,6 +1999,9 @@ _zt_lock_http() {
         "Ports 80/443 are no longer world-open (${mode}). Let's Encrypt HTTP-01 cannot renew. Use DNS-01 or cipi zt origin-cert.\nTime: $(notify_now)" \
         zt_lock_http
     success "HTTP locked (${mode})"
+    if nginx_http3_enabled; then
+        info "HTTP/3 (cipi nginx http3): 443/udp is closed with them — behind Cloudflare, visitors get HTTP/3 from its edge"
+    fi
 }
 
 _zt_lock_ssh() {
@@ -2044,6 +2051,8 @@ _zt_unlock_http_apply() {
     if _zt_mesh_holds http; then return 0; fi
     ufw allow 80/tcp >/dev/null 2>&1 || true
     ufw allow 443/tcp >/dev/null 2>&1 || true
+    # And 443/udp, where HTTP/3 is on (cipi nginx http3).
+    if nginx_http3_enabled; then nginx_http3_ufw_open; fi
 }
 
 _zt_unlock_ssh_apply() {

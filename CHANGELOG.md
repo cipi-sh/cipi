@@ -4,6 +4,40 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.22.0] — 2026-11-29
+
+**HTTP/2 and HTTP/3, when you ask for them.** A vhost of Cipi is `listen 443 ssl;`: HTTP/1.1 over TLS, with nginx's HTTP/2 and HTTP/3 code out of reach — which is why most of nginx's security releases of this year did not concern a server Cipi set up. That stays the default. Each of the two is now one setting for the whole server, off until someone turns it on (#575).
+
+### Added
+
+- **`cipi nginx http2 on|off|status [--json]`**: one file, `/etc/nginx/conf.d/cipi-http2.conf` (`http2 on;`). Every HTTPS vhost nginx loads — the apps, the panel, its API — answers HTTP/2 to a client that asks for it and HTTP/1.1 to the others. No vhost is written, so there is nothing a later rewrite could lose.
+- **`cipi nginx http3 on|off|status [--json]`**: QUIC on 443/udp, for every app with a certificate.
+  - **The socket**: `/etc/nginx/conf.d/cipi-http3.conf`, a server block that holds 443/udp with its options (`reuseport`, which nginx takes once per address — so not in a vhost, which may go away) and is its default server: a QUIC connection that names no app is refused in the handshake, as `cipi nginx default-server` does for TCP.
+  - **The vhosts**: each server block Cipi put on :443 gets `listen 443 quic;` and `listen [::]:443 quic;` next to `listen 443 ssl;`, and `Alt-Svc: h3=":443"; ma=86400` — the header a browser learns HTTP/3 from, since its first request is always over TCP. The header is at server level and, where a location has headers of its own (the HTML and the build assets of a static or SPA Node app), after those too: nginx gives a location its server's headers only when it sets none itself.
+  - **Kept across rewrites**: the lines are written by one function (`nginx_vhost_http3`, `lib/common.sh`) at `http3 on` and whenever a vhost is written again (`nginx_vhost_apply_tls`) — a new alias, a PHP switch, a certificate, the page cache. An app that gets its certificate later answers HTTP/3 from then on. `off` takes the lines out and gives back each vhost byte for byte.
+  - **The firewall**: 443/udp is opened in UFW as HTTP/3's own rule (`cipi-http3`) and closed by `off`. `cipi firewall remove 443 --proto=udp` names the command that closes it.
+  - **What it leaves alone**: the panel and its API (their vhosts are certbot's; HTTP/2 reaches them, HTTP/3 does not); an app without a certificate; a vhost on HTTPS that is not written the way Cipi writes it, which is named in the output and in `status` (`without`).
+- **Not on an nginx that lacks the fixes.** Turned on, nginx's HTTP/2 and HTTP/3 fixes are what stands between a stranger and the server: both are refused on an nginx below its security floor and on the Ubuntu archive's build (which has no `http2` directive and no HTTP/3 at all, and which Cipi's nightly update does not reach) — `cipi nginx upgrade` first. `--force` gets past the floor at the server's shell, never from the panel.
+- **Every change is tested before nginx reloads.** `nginx -t` refuses: every file is put back as it was and nginx's reason is shown. QUIC already configured by hand, or `http2 on;` in a file of your own, is found and named instead of being written over. And one thing `nginx -t` cannot see: 443/udp held by another program is found only by the reload, which then keeps the configuration it had and says so in its error log alone — so after the reload Cipi asks who listens on 443/udp, and when it is not nginx every file goes back.
+- **A Zero Trust lock closes 443/udp with 80/443.** `cipi zt lock http` and `cipi zt tailscale|netbird lock http` dropped the TCP rules only: with HTTP/3 on, 443/udp left open would have been a way to the apps around the lock. Every lock now closes it, every unlock (and `cipi zt disable`) opens it again where HTTP/3 is on, `cipi nginx http3 on` under a lock leaves it closed and says who holds it, and `cipi firewall allow 443 --proto=udp` is refused under a lock as 443/tcp always was. Nothing is lost: Cloudflare reaches an origin over TCP only and gives visitors HTTP/3 from its edge, and the mesh interface is open as a whole.
+- **`cipi firewall status --json` carries `protocols`**, for the panel's Firewall tab (cipi/api 1.51.0, cipi/gui 4.13.0): `http2` and `http3`, each with `enabled`, `available` and the `reason` when this nginx cannot do it, and `elsewhere` (config files Cipi did not write that turn it on); for HTTP/3 also `https_vhosts`, `vhosts` and `without`, `udp` (`open`, `closed`, or `no-firewall` when UFW is not active) and `held_by` (`cloudflare`, `tailscale`, `netbird`); and `nginx` (version, `patched` | `vulnerable` | `distro`, the floor, and `autoupdate`: whether it gets its patch releases every night). The 443/udp rule reads `managed_by: "http3"`. The panel's sudoers allow `nginx http2|http3 status --json`, `on` and `off`, each spelled out, nothing after them. `cipi firewall status` has a line for HTTP/3's port while it is on.
+- **`cipi nginx security`** says of each whether it is on and by whom (Cipi's switch, or configuration Cipi did not write, named), has a red line when either is on over an nginx that is not at the floor, and a line when either is on while nginx's nightly update (`cipi autoupdate`) is off — `on` says that too, when it is the case.
+
+### Changed
+
+- `cipi nginx default-server`: a default server for QUIC does not count as the one of :443 — it is another socket's — so the catch-all for TCP is still written, and still reported, with HTTP/3 on.
+
+### Notes
+
+- **No migration, and nothing changes until one of the two is turned on**: a server installed or updated to this release is `listen 443 ssl;`, as before. `cipi self-update` rewrites the panel's sudoers, as it does at every update.
+- **Which to turn on.** HTTP/3 without HTTP/2 works, but a visitor whose network blocks UDP then gets HTTP/1.1: the two are usually turned on together, and `http3 on` says so while HTTP/2 is off. A domain proxied by Cloudflare gets HTTP/2 and HTTP/3 from Cloudflare's edge whatever the origin speaks.
+- **In front of the server.** A provider's firewall (a cloud firewall, a security group) has to let 443/udp through too; UFW is only the server's own. `status` says when UFW is not active.
+- **A reload and HTTP/3.** At a reload (a certificate renewed, a vhost changed) new workers take over 443/udp, and an HTTP/3 connection open at that moment can be cut: the browser opens it again. Connections over TCP finish on their old worker, as before.
+- **Bans.** `cipi firewall block` and CrowdSec refuse every protocol to an address. fail2ban's bans are over TCP — its jails here are SSH's — so an address it banned for SSH still reaches the sites over HTTP/3, as it reaches nothing over TCP.
+- `tests/verify-5.22.0.sh` (104 checks) runs both commands against stubs of nginx (which refuses what nginx refuses about these files: `http2` twice, the socket's options twice), systemctl, ss and ufw: the lines of a vhost on, twice, off and written again; an nginx that cannot or should not; refusals, a port taken and a failed reload with every file back; both kinds of lock; the firewall's JSON; the sudoers. Not run there: nginx itself — the configuration it writes is what nginx's own documentation gives for HTTP/2 and HTTP/3.
+
+---
+
 ## [5.21.0] — 2026-11-29
 
 **OPcache, sized to the server — and given to a pool only when its user may read the file.** PHP's own OPcache is the same on a 1 GB VPS and on a 64 GB server, and a full one says nothing: PHP stops caching what does not fit and compiles it at every request, for every app on that PHP version. Cipi now sizes it for the server's RAM, shows how full it is, and warns when it is full. Looking at it showed something else: the cache of a PHP-FPM is one for all its pools, and PHP gave a script in it to any of them.

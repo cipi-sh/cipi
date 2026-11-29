@@ -570,6 +570,9 @@ _mesh_ufw_close_http() {
     yes | ufw delete allow 443/tcp >/dev/null 2>&1 || true
     yes | ufw delete allow 80 >/dev/null 2>&1 || true
     yes | ufw delete allow 443 >/dev/null 2>&1 || true
+    # HTTP/3's port (cipi nginx http3) with them: on the mesh interface every
+    # port is open already, so HTTP/3 keeps answering there.
+    nginx_http3_ufw_close
     return 0
 }
 
@@ -577,6 +580,7 @@ _mesh_ufw_open_http() {
     command -v ufw >/dev/null 2>&1 || return 0
     ufw allow 80/tcp >/dev/null 2>&1 || true
     ufw allow 443/tcp >/dev/null 2>&1 || true
+    if nginx_http3_enabled; then nginx_http3_ufw_open; fi
     return 0
 }
 
@@ -1386,6 +1390,9 @@ _mesh_lock_http() {
         "Ports 80/443 are closed to the world: the sites, the panel and the API answer on the ${label} network only (${ip}). Let's Encrypt HTTP-01 cannot renew — DNS-01 can. Unlock with: cipi zt ${p} unlock http\nTime: $(notify_now)" \
         zt_lock_http
     success "HTTP locked: 80/443 answer on the ${label} network only (${ip}). Unlock: cipi zt ${p} unlock http"
+    if nginx_http3_enabled; then
+        info "HTTP/3 (cipi nginx http3): 443/udp is closed to the world with them, and answers on the ${label} network"
+    fi
 }
 
 _mesh_unlock_http() {

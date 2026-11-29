@@ -5,6 +5,12 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.22.0 adds HTTP/2 and HTTP/3 (`nginx http2`, `nginx http3`) to the panel's
+# Firewall tab: on, off, and the state of each. Each with its arguments
+# spelled out, nothing after them — so no --force: an nginx below its
+# security floor is refused for the panel as it is at the shell, and from
+# www-data --force would be ignored anyway (lib/nginx.sh).
+#
 # 5.18.0 also adds `cipi sync` for the panel's transfer wizard: this server's
 # sync key (`pubkey --raw`), whether a target accepts it (`check`), trusting
 # and no longer trusting the key of another server (`trust --key=`, `untrust
@@ -202,6 +208,12 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi nginx real-ip cloudflare, \
                                /usr/local/bin/cipi nginx real-ip refresh, \
                                /usr/local/bin/cipi nginx real-ip off --yes, \
+                               /usr/local/bin/cipi nginx http2 status --json, \
+                               /usr/local/bin/cipi nginx http2 on, \
+                               /usr/local/bin/cipi nginx http2 off, \
+                               /usr/local/bin/cipi nginx http3 status --json, \
+                               /usr/local/bin/cipi nginx http3 on, \
+                               /usr/local/bin/cipi nginx http3 off, \
                                /usr/local/bin/cipi node list, \
                                /usr/local/bin/cipi node status *, \
                                /usr/local/bin/cipi node restart *, \

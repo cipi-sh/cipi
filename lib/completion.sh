@@ -471,9 +471,10 @@ _cipi_complete() {
 
         nginx)
             case $pos in
-                1) sub="show edit set reset real-ip default-server upgrade security" ;;
+                1) sub="show edit set reset http2 http3 real-ip default-server upgrade security" ;;
                 2) case "$w1" in
                        default-server) sub="status on off" ;;
+                       http2|http3)    sub="on off status" ;;
                        real-ip)        sub="cloudflare status refresh off" ;;
                        upgrade)        sub="--yes" ;;
                        show|edit|set|reset) sub="$(_cipi_apps)" ;;
@@ -481,6 +482,7 @@ _cipi_complete() {
                 3) case "$w1" in
                        show) sub="--json" ;;
                        set)  sub="--file=" ;;
+                       http2|http3) [[ "$w2" == status ]] && sub="--json" ;;
                    esac ;;
             esac ;;
 

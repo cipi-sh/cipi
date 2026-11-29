@@ -15,6 +15,14 @@
 #    or the disk), nothing changed, and no bash line number;
 #  - the same on a server where nothing is read-only: as in 5.22.0.
 # nginx, systemctl, ss and ufw are stubs, as in tests/verify-5.22.0.sh.
+# And the PHP-FPM error log of an app, which PHP creates at the first error
+# only — the panel's PHP-FPM filter found no file and told to update:
+#  - app_php_error_log: created empty as the app user, 0644; a file or a link
+#    already there left as it is (a link to a file of root's is not followed);
+#  - written with the pool (_create_fpm_pool);
+#  - `cipi app logs read <app> --type=php` then gives the file, 0 lines;
+#  - migration 5.22.1: every PHP app, no Node app, none named; never fails.
+# Those use real users (useradd) under /home, removed at the end: root only.
 # Run from repo root, as root for the mount checks: bash tests/verify-5.22.1.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,7 +36,9 @@ echo "=== Cipi 5.22.1 regression checks ==="
 
 v=$(tr -d "[:space:]" < "${ROOT}/version.md"); [[ "$(printf "%s\n%s\n" 5.22.1 "$v" | sort -V | head -1)" == 5.22.1 ]] && pass "version.md >= 5.22.1" || fail "version.md"
 grep -q '^## \[5.22.1\]' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG 5.22.1" || fail "CHANGELOG"
-bash -n "${LIB}/nginx.sh" && pass "nginx.sh parses" || fail "nginx.sh parse"
+for f in "${LIB}/nginx.sh" "${LIB}/common.sh" "${LIB}/app.sh" "${LIB}/migrations/5.22.1.sh"; do
+    bash -n "$f" && pass "$(basename "$f") parses" || fail "$(basename "$f") parse"
+done
 command -v jq >/dev/null 2>&1 || { echo "  (jq not installed)"; exit 1; }
 
 # ── the code ─────────────────────────────────────────────────
@@ -183,6 +193,65 @@ else
     [[ $rc -ne 0 && $rc -ne 99 && ! -e "$H3" && "$o" == *"Cannot write in ${S}: it is read-only"* ]] \
         && pass "http3 on, only the vhosts read-only: refused before conf.d is written" || fail "http3 on, sites ro (rc ${rc}): ${o}"
     rm -f "${B}/mount"
+fi
+
+# ── the PHP-FPM error log of an app ──────────────────────────
+echo "--- php-fpm-error.log, there from the start"
+sed -n '/^_create_fpm_pool() {/,/^}/p' "${LIB}/app.sh" | grep -q 'app_php_error_log "\$app"' \
+    && pass "_create_fpm_pool creates it with the pool (app create, PHP switch, limits)" || fail "_create_fpm_pool: no app_php_error_log"
+USERS=()
+if [[ $EUID -ne 0 ]] || ! command -v useradd >/dev/null 2>&1 || ! command -v sudo >/dev/null 2>&1; then
+    pass "(not root, or no useradd/sudo: the checks with real app users are not run)"
+else
+    mkuser() {   # <name> [no-logs] — an app user with its home under /home, as Cipi makes it
+        useradd -M -d "/home/$1" -s /usr/sbin/nologin "$1" >/dev/null 2>&1 || return 1
+        USERS+=("$1")
+        mkdir -p "/home/$1"; [[ "${2:-}" == no-logs ]] || mkdir -p "/home/$1/logs"
+        chown -R "$1:$1" "/home/$1"; chmod 750 "/home/$1"
+    }
+    cleanup_users() { local u; for u in "${USERS[@]}"; do userdel "$u" >/dev/null 2>&1 || true; rm -rf "/home/${u:?}"; done; rm -rf "${TMP:?}"; }
+    trap cleanup_users EXIT
+    if mkuser t5221php && mkuser t5221has && mkuser t5221lnk && mkuser t5221node && mkuser t5221nol no-logs; then
+        o=$(L 'app_php_error_log t5221php'); rc=$?
+        f=/home/t5221php/logs/php-fpm-error.log
+        [[ $rc -eq 0 && -f "$f" && ! -s "$f" && "$(stat -c '%U:%G %a' "$f")" == "t5221php:t5221php 644" ]] \
+            && pass "app_php_error_log: an empty file of the app user's, 0644 — the mode PHP gives it" || fail "created (rc ${rc}): ${o} / $(stat -c '%U:%G %a' "$f" 2>&1)"
+        printf 'PHP Warning: kept\n' > /home/t5221has/logs/php-fpm-error.log; chown t5221has: /home/t5221has/logs/php-fpm-error.log
+        L 'app_php_error_log t5221has' >/dev/null
+        [[ "$(cat /home/t5221has/logs/php-fpm-error.log)" == "PHP Warning: kept" ]] && pass "…a file already there is left as it is" || fail "existing file changed"
+        printf 'root only\n' > "${TMP}/secret"; chmod 600 "${TMP}/secret"
+        sudo -u t5221lnk ln -s "${TMP}/secret" /home/t5221lnk/logs/php-fpm-error.log
+        L 'app_php_error_log t5221lnk' >/dev/null
+        [[ -L /home/t5221lnk/logs/php-fpm-error.log && "$(cat "${TMP}/secret")" == "root only" && "$(stat -c '%U %a' "${TMP}/secret")" == "root 600" ]] \
+            && pass "…a link the app put there is not followed: the file of root's it names is untouched" || fail "link followed: $(stat -c '%U %a' "${TMP}/secret")"
+        L 'app_php_error_log t5221nol'; rc=$?
+        [[ $rc -ne 0 && ! -e /home/t5221nol/logs ]] && pass "…no ~/logs: nothing made, and it says so (1)" || fail "no logs dir (rc ${rc})"
+        L 'app_php_error_log ../etc'; [[ $? -ne 0 ]] && pass "…a name that is not an app user's: refused" || fail "bad name accepted"
+
+        # What the panel reads: `cipi app logs read <app> --type=php`.
+        echo '{"t5221php":{"domain":"a.test","php":"8.3"},"t5221has":{"domain":"b.test","php":"8.3"},"t5221lnk":{"domain":"c.test","php":"8.3"},"t5221node":{"domain":"d.test","runtime":"node"},"t5221nol":{"domain":"e.test","php":"8.3"}}' > "${CFG}/apps.json"
+        o=$(PATH="${B}:${PATH}" bash -c "${RUNC}"$'\nsource "$CIPI_LIB/app.sh"\napp_logs_read t5221php --type=php --page=1 --per-page=20' 2>&1)
+        [[ "$o" == *"===CIPI_LOG_FILE:/home/t5221php/logs/php-fpm-error.log:0==="*"===CIPI_LOG_END==="* ]] \
+            && pass "cipi app logs read --type=php: the file, 0 lines — no longer nothing at all" || fail "logs read: ${o}"
+
+        # Migration 5.22.1, as cipi self-update runs it.
+        rm -f /home/t5221php/logs/php-fpm-error.log
+        o=$(PATH="${B}:${PATH}" bash "${LIB}/migrations/5.22.1.sh" 2>&1); rc=$?
+        [[ $rc -eq 0 && -f /home/t5221php/logs/php-fpm-error.log && "$(stat -c '%U' /home/t5221php/logs/php-fpm-error.log)" == t5221php ]] \
+            && pass "migration 5.22.1: created for a PHP app that had none, as the app user" || fail "migration (rc ${rc}): ${o}"
+        [[ ! -e /home/t5221node/logs/php-fpm-error.log ]] && pass "…not for a Node app (no pool)" || fail "node app got one"
+        [[ "$(cat /home/t5221has/logs/php-fpm-error.log)" == "PHP Warning: kept" && -L /home/t5221lnk/logs/php-fpm-error.log ]] \
+            && pass "…a file or a link already there left as it is" || fail "migration touched an existing one"
+        [[ "$o" == *"created for 1 app(s), already there for 2"* && "$o" != *WARNING* ]] && pass "…and says how many: 1 made, 2 there; no app without ~/logs counted" || fail "migration output: ${o}"
+        ! grep -qE 't5221|bugsy' "${LIB}/migrations/5.22.1.sh" && pass "…no app is named in it" || fail "an app is named in the migration"
+        o=$(PATH="${B}:${PATH}" bash "${LIB}/migrations/5.22.1.sh" 2>&1); rc=$?
+        [[ $rc -eq 0 && "$o" == *"created for 0 app(s), already there for 3"* ]] && pass "…run again: nothing to make" || fail "migration twice (rc ${rc}): ${o}"
+        echo 'not json' > "${CFG}/apps.json"
+        o=$(PATH="${B}:${PATH}" bash "${LIB}/migrations/5.22.1.sh" 2>&1); rc=$?
+        [[ $rc -eq 0 ]] && pass "…apps.json unreadable: the update is not stopped" || fail "migration on bad apps.json (rc ${rc}): ${o}"
+    else
+        pass "(useradd refused here: the checks with real app users are skipped)"
+    fi
 fi
 
 echo ""

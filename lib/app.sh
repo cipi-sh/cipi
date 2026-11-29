@@ -2913,6 +2913,8 @@ EOF
     # JIT startable on this FPM while an app on it has JIT (cipi app jit).
     # The caller restarts this FPM after the pool change, which loads it.
     jit_fpm_global_sync "$v" "$app" >/dev/null || warn "Could not update $(jit_fpm_global_file "$v")"
+    # The pool's error log, there before its first error (see app_php_error_log).
+    app_php_error_log "$app" || true
     return 0
 }
 

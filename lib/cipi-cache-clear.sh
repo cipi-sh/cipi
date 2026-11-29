@@ -1,6 +1,7 @@
 #!/bin/bash
 #############################################
-# Cipi — empty an app's nginx page cache (sudoers-restricted)
+# Cipi — empty an app's nginx page cache, or read how it is set up
+# (sudoers-restricted)
 #
 # The pages nginx keeps for an app (cipi cache <app> on) belong to nginx's
 # user: the app's own user cannot delete them. This is the one thing it may
@@ -10,6 +11,19 @@
 #
 #   sudo /usr/local/bin/cipi-cache-clear <app>                    every page
 #   sudo /usr/local/bin/cipi-cache-clear <app> /blog/post/ /blog/*  some pages
+#
+# …and so that the plugin can say how the cache it purges is set up — on or
+# off, the time a page is kept, the size, on disk or in memory, the paths
+# kept out, the pages it holds now:
+#
+#   sudo /usr/local/bin/cipi-cache-clear <app> --status            JSON, one line
+#
+# --status reads and nothing else: it deletes nothing, writes nothing, logs
+# nothing, and answers with the cache off too. What it prints is the app's
+# own part of `cipi cache <app> --json` and the version of Cipi — nothing of
+# the server (its RAM, its paths) or of the other apps. It goes alone:
+# `--status` next to a page is refused. No rule of its own in sudoers: the
+# one for some pages (`cipi-cache-clear <app> *`) allows it already.
 #
 # Deploys run by Cipi (cipi deploy, the Git webhook, the panel) empty it by
 # themselves; this is for everything else — a Deployer recipe of your own, a
@@ -21,6 +35,7 @@
 # nothing and says so. Prints the number of pages deleted.
 #
 # Usage: cipi-cache-clear <app> [<path|url>…]   (a trailing * : every page under it)
+#        cipi-cache-clear <app> --status        how the cache is set up, as JSON
 #############################################
 set -uo pipefail
 
@@ -31,16 +46,27 @@ if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
 fi
 
 APP="${1:-}"
-[[ $# -ge 1 && -n "$APP" ]] || { echo "Usage: cipi-cache-clear <app> [<path|url>…]" >&2; exit 2; }
+[[ $# -ge 1 && -n "$APP" ]] || { echo "Usage: cipi-cache-clear <app> [<path|url>…] | <app> --status" >&2; exit 2; }
 shift
 TARGETS=("$@")
 [[ "$APP" =~ ^[a-z][a-z0-9]{2,31}$ ]] || { echo "cipi-cache-clear: invalid app name" >&2; exit 2; }
+# --status: how the cache is set up. Alone — never with a page to purge.
+STATUS=false
+for t in "$@"; do
+    [[ "$t" == "--status" ]] || continue
+    [[ $# -eq 1 ]] || { echo "cipi-cache-clear: --status goes alone — cipi-cache-clear ${APP} --status" >&2; exit 2; }
+    STATUS=true
+done
 if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" && "${SUDO_USER}" != "$APP" ]]; then
-    echo "cipi-cache-clear: only '${APP}' (or root) may empty the cache of '${APP}'" >&2
+    if [[ "$STATUS" == true ]]; then
+        echo "cipi-cache-clear: only '${APP}' (or root) may read the cache of '${APP}'" >&2
+    else
+        echo "cipi-cache-clear: only '${APP}' (or root) may empty the cache of '${APP}'" >&2
+    fi
     exit 2
 fi
 if [[ "$(id -u)" -ne 0 ]]; then
-    echo "cipi-cache-clear: run it with sudo — sudo /usr/local/bin/cipi-cache-clear ${APP}" >&2
+    echo "cipi-cache-clear: run it with sudo — sudo /usr/local/bin/cipi-cache-clear ${APP}$([[ "$STATUS" == true ]] && echo ' --status')" >&2
     exit 2
 fi
 
@@ -53,6 +79,13 @@ source "${CIPI_LIB}/vault.sh" || { echo "cipi-cache-clear: Cipi's libraries are 
 app_get() { vault_read apps.json | jq -r --arg a "$1" --arg k "$2" '.[$a][$k] // empty'; }
 # shellcheck source=/dev/null
 source "${CIPI_LIB}/cache.sh" || { echo "cipi-cache-clear: lib/cache.sh is missing — cipi self-update" >&2; exit 1; }
+
+if [[ "$STATUS" == true ]]; then
+    vault_read apps.json 2>/dev/null | jq -e --arg a "$APP" 'type == "object" and has($a)' >/dev/null 2>&1 \
+        || { echo "cipi-cache-clear: no app called '${APP}'" >&2; exit 2; }
+    cache_status_own_json "$APP" || { echo "cipi-cache-clear: could not read the cache of '${APP}'" >&2; exit 1; }
+    exit 0
+fi
 
 if ! cache_enabled "$APP"; then
     echo "The page cache of '${APP}' is off — nothing to empty (cipi cache ${APP} on)"

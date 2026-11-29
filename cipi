@@ -301,6 +301,7 @@ show_help_topic() {
             _help_note "cipi cache <app> exclude add '/cart*' '/feed'   (* is anything; without it, the path itself)"
             _help_note "Emptied after every successful deploy and rollback. In a recipe or a script of your own,"
             _help_note "as the app's user: sudo /usr/local/bin/cipi-cache-clear <app> [<path|url>…]  — the WordPress plugin: github.com/cipi-sh/cache-wp"
+            _help_note "The same user reads how its cache is set up (JSON): sudo /usr/local/bin/cipi-cache-clear <app> --status"
             _help_note "X-Cache-Status in the response says HIT, MISS, BYPASS, EXPIRED or STALE."
             echo ""
             ;;

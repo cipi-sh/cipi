@@ -731,6 +731,14 @@ BASH
         source "${CIPI_LIB}/valkey.sh"
         valkey_sync_adopt "$app" || true
     fi
+    # A WordPress with its object cache on (5.20.0): its wp-config.php names
+    # the instance it had on the server it left.
+    if [[ -f "${CIPI_LIB}/object-cache.sh" && "$(app_get "$app" custom)" == "true" ]] \
+       && [[ "$(vault_read apps.json | jq -r --arg a "$app" '.[$a].object_cache.enabled // false | tostring')" == "true" ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/object-cache.sh"
+        ocache_sync_adopt "$app" || true
+    fi
 
     # 11. PHP-FPM (skipped for Octane apps)
     local sync_octane sync_octane_port

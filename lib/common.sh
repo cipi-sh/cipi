@@ -1969,6 +1969,22 @@ reload_supervisor() {
 # the app user too.
 app_log_dir() { echo "/var/log/cipi-apps/${1:-}"; }
 
+# The PHP-FPM error log of an app, there from the start. PHP creates it at
+# the first error a request raises, and a Laravel app — whose errors go to
+# storage/logs — may never raise one: the panel's PHP-FPM filter then found
+# no file and read that as a server to update. Created empty, as the app user
+# (~/logs is the app's: root does not create files there), with the mode PHP
+# itself gives it (0644, the pool's umask). An existing file or link is left
+# as it is. Never fails the caller: returns 1 when the file is not there after.
+app_php_error_log() {   # <app>
+    local app="${1:-}"
+    [[ "$app" =~ ^[a-z][a-z0-9]{2,31}$ ]] || return 1
+    [[ -d "/home/${app}/logs" ]] || return 1
+    id "$app" &>/dev/null || return 1
+    _app_as "$app" 'umask 022; f="$1"; [[ -e "$f" || -L "$f" ]] || : > "$f"' "/home/${app}/logs/php-fpm-error.log"
+    [[ -e "/home/${app}/logs/php-fpm-error.log" || -L "/home/${app}/logs/php-fpm-error.log" ]]
+}
+
 # Run a bash script as the app user, from / (root's working directory may be
 # one the app user cannot enter). Never fails the caller.
 _app_as() {   # <app> <script> [args…]

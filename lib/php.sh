@@ -82,7 +82,11 @@ php_command() {
         switch)  _php_switch "$@" ;;
         upgrade) _php_upgrade "$@" ;;
         list|ls) _php_list "$@" ;;
-        *) error "Use: install remove switch upgrade list"; exit 1 ;;
+        opcache)
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/opcache.sh"
+            opcache_command "$@" ;;
+        *) error "Use: install remove switch upgrade list opcache"; exit 1 ;;
     esac
 }
 
@@ -347,6 +351,11 @@ max_input_time = 300
 expose_php = Off
 $(php_fpm_ini_hardening)
 EOF
+    # OPcache for this server's RAM, and given to a pool only when its user may
+    # read the file (lib/opcache.sh) — under 99-cipi.ini, where cipi ini writes.
+    # shellcheck source=/dev/null
+    declare -f opcache_defaults_write >/dev/null 2>&1 || source "${CIPI_LIB}/opcache.sh"
+    opcache_defaults_write "$v" >/dev/null || warn "Could not write $(opcache_file "$v") — OPcache keeps PHP's own sizes (cipi php opcache tune ${v})"
     # Placeholder pool (same as setup.sh): no vhost uses it, socket 0600 so
     # only www-data itself can reach a pool that runs without open_basedir.
     cat > "/etc/php/${v}/fpm/pool.d/www.conf" <<POOLEOF

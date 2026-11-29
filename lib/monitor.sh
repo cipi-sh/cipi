@@ -30,6 +30,7 @@ workers|Queue workers / Horizon
 http_5xx|HTTP 5xx spike
 fs|Filesystem read-only
 load|Load average
+opcache|PHP OPcache
 tunnel|Cloudflare Tunnel
 mesh|Mesh network
 EOF
@@ -70,6 +71,7 @@ _mon_default_config() {
             http_5xx: {enabled: true, count: 20, ratio: 5},
             fs:       {enabled: true},
             load:     {enabled: true, factor: 4, runs: 2},
+            opcache:  {enabled: true},
             tunnel:   {enabled: true},
             mesh:     {enabled: true, days: 14}
         }
@@ -431,6 +433,42 @@ _mon_check_load() {
     else
         echo 0 > "$consec_file" 2>/dev/null || true
         _mon_result ok "load ${load1} on ${ncpu} CPU(s) (limit $(( factor * ncpu )))"
+    fi
+}
+
+# A full OPcache says nothing: PHP stops caching what does not fit and
+# compiles those files at every request, for every app on that PHP version.
+# Asked of each PHP-FPM (lib/opcache.sh); one that does not answer is the
+# services check's to report, not this one's.
+_mon_check_opcache() {
+    # shellcheck source=/dev/null
+    declare -f opcache_status_json >/dev/null 2>&1 || source "${CIPI_LIB}/opcache.sh" 2>/dev/null \
+        || { _mon_result ok "not checked (lib/opcache.sh missing)"; return 0; }
+    local v j state full="" tight="" seen=0 detail="" line
+    for v in $(opcache_versions); do
+        systemctl is-active --quiet "php${v}-fpm" 2>/dev/null || continue
+        j=$(opcache_status_json "$v" 2>/dev/null) || continue
+        [[ -n "$j" ]] || continue
+        state=$(jq -r '.state // "unknown"' <<< "$j" 2>/dev/null)
+        [[ "$state" == unknown ]] && continue
+        seen=$(( seen + 1 ))
+        case "$state" in
+            full)
+                full="${full} ${v}"
+                detail="${detail}PHP ${v}: OPcache is full — $(jq -r '"\(.cache.memory.used / 1048576 | floor) MB of \(.cache.memory.total / 1048576 | floor) MB, \(.cache.keys) keys of \(.cache.max_keys)"' <<< "$j" 2>/dev/null). What does not fit is compiled at every request, for every app on PHP ${v}.\n"
+                while IFS= read -r line; do
+                    [[ -n "$line" ]] && detail="${detail}  More room: ${line}\n"
+                done < <(opcache_advice "$j")
+                ;;
+            tight) tight="${tight} ${v}" ;;
+        esac
+    done
+    if [[ -n "$full" ]]; then
+        _mon_result warn "OPcache full on PHP${full}" "${detail}Look: cipi php opcache"
+    elif (( seen == 0 )); then
+        _mon_result ok "no PHP-FPM answered about its OPcache"
+    else
+        _mon_result ok "OPcache has room on ${seen} PHP version(s)${tight:+ — nearly full on PHP${tight}}"
     fi
 }
 

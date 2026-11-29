@@ -90,6 +90,17 @@ CACHE_TRACKING_PARAMS=(
     'mtm_[a-z0-9_]+' 'pk_[a-z0-9_]+' _hsenc _hsmi 'hsa_[a-z0-9_]+'
     cn-reloaded usqp fb_action_ids fb_action_types fb_source
 )
+# What the value of such a parameter may be made of, for the link to be one of
+# them. The first click on a link writes the copy every other click gets, and
+# PHP made it with that click's values in front of it: a page that prints
+# utm_source would print the first visitor's to everyone. So only values that
+# say nothing to a browser share the copy — letters, digits, . _ ~ * , : @ ! /
+# + | -, a space or one of those written as %XX, the bytes of an accented
+# letter, and the = that pads the end of an encoded id (igshid=…==). No < > "
+# ' & ( ) ; \ and no % of anything else: a link that carries one is a query
+# string like any other — never cached, PHP answers it. Lower case here; the
+# maps match it whatever the case.
+CACHE_TRACKING_VALUE='(?:[a-z0-9._~*,:@!/+|-]|%(?:2[01a-f]|3a|40|5f|7[ce]|[89a-f][0-9a-f]))*(?:={1,2}|(?:%3d){1,2})?'
 # What the path of such a link is kept under, instead of its query string: a
 # query string no request can send as tracking only (no "="), so the copy is
 # found by nothing else, and `purge /page/` takes it along with the page.
@@ -246,11 +257,12 @@ map $request_uri $cipi_cache_skip_uri {
     "~*^/(wp-admin(/|$)|wp-login\.php|wp-cron\.php|xmlrpc\.php|wp-comments-post\.php|wp-json(/|$)|cipi/)" 1;
 }
 
-# A query string — unless it is made of tracking parameters only.
+# A query string — unless it is made of tracking parameters only, with
+# values that say nothing to a browser (CACHE_TRACKING_VALUE in lib/cache.sh).
 map $args $cipi_cache_skip_args {
     default 1;
     "" 0;
-    "~*^(@TRACKING@=[^&]*(&|$))+$" 0;
+    "~*^(@TRACKING@=@VALUE@(&|$))+$" 0;
 }
 
 # An API token, basic auth.
@@ -267,7 +279,7 @@ map $http_authorization $cipi_cache_skip_auth {
 # /index.php already (try_files), and every page would share one key.
 map $args $cipi_cache_tracking_only {
     default 0;
-    "~*^(@TRACKING@=[^&]*(&|$))+$" 1;
+    "~*^(@TRACKING@=@VALUE@(&|$))+$" 1;
 }
 
 map $request_uri $cipi_cache_path {
@@ -281,6 +293,7 @@ map $cipi_cache_tracking_only $cipi_cache_key_uri {
 EOF
 )
     text="${text//@TRACKING@/$tracking}"
+    text="${text//@VALUE@/$CACHE_TRACKING_VALUE}"
     printf '%s\n' "${text//@MARK@/$CACHE_TRACKING_MARK}"
 }
 

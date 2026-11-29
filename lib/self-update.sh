@@ -432,6 +432,10 @@ selfupdate_command() {
     if [[ -f "${tmp}/lib/cipi-webhook.php" ]]; then
         install -d -m 755 /usr/local/share/cipi && install -m 644 "${tmp}/lib/cipi-webhook.php" /usr/local/share/cipi/webhook.php
     fi
+    # Read by PHP-FPM (cipi php opcache): root's, 0644.
+    if [[ -f "${tmp}/lib/cipi-opcache-probe.php" ]]; then
+        install -d -m 755 /usr/local/share/cipi && install -o root -g root -m 644 "${tmp}/lib/cipi-opcache-probe.php" /usr/local/share/cipi/opcache-probe.php
+    fi
     [[ -f "${tmp}/lib/cipi-health-check.sh" ]] && cp "${tmp}/lib/cipi-health-check.sh" /usr/local/bin/cipi-health-check && chmod 700 /usr/local/bin/cipi-health-check
     # Refresh unconditionally: _mon_ensure_cron only installs the helper when it
     # is missing, so without this the 5.3.0 copy would never be updated again.

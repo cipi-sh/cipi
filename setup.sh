@@ -1329,6 +1329,15 @@ install_cipi() {
     chmod 755 /usr/local/bin/cipi-node-run
     install -d -m 755 /usr/local/share/cipi
     install -m 644 cipi-install/lib/cipi-webhook.php /usr/local/share/cipi/webhook.php
+    # What a PHP-FPM's OPcache holds (cipi php opcache): PHP-FPM reads it, root owns it.
+    install -m 644 cipi-install/lib/cipi-opcache-probe.php /usr/local/share/cipi/opcache-probe.php
+    # OPcache sized to this server's RAM for the PHP installed above, and given
+    # to a pool only when its user may read the file (lib/opcache.sh).
+    if [ -n "${PHP_INSTALLED:-}" ]; then
+        if ( CIPI_LIB=/opt/cipi/lib; . /opt/cipi/lib/opcache.sh && opcache_defaults_write "$PHP_INSTALLED" >/dev/null ); then
+            systemctl restart "php${PHP_INSTALLED}-fpm" 2>/dev/null || true
+        fi
+    fi
 
     cp cipi-install/lib/cipi-read-app-logs.sh /usr/local/bin/cipi-read-app-logs
     chmod 755 /usr/local/bin/cipi-read-app-logs

@@ -5069,8 +5069,15 @@ app_limits() {
 
     if [[ -n "${ARG_fpm_max_children:-}" ]]; then
         [[ "${ARG_fpm_max_children}" =~ ^[0-9]+$ ]] || { error "--fpm-max-children must be a number"; exit 1; }
-        (( ARG_fpm_max_children > 50 )) && ARG_fpm_max_children=50
-        (( ARG_fpm_max_children < 1 )) && ARG_fpm_max_children=1
+        # Not in silence: what is written is not what was asked.
+        if (( ARG_fpm_max_children > 50 )); then
+            warn "--fpm-max-children=${ARG_fpm_max_children} is over what a pool may have: 50 is set" >&2
+            ARG_fpm_max_children=50
+        fi
+        if (( ARG_fpm_max_children < 1 )); then
+            warn "--fpm-max-children=${ARG_fpm_max_children}: a pool has one process at least — 1 is set" >&2
+            ARG_fpm_max_children=1
+        fi
         limits=$(echo "$limits" | jq -c --argjson n "${ARG_fpm_max_children}" '.fpm_max_children = $n')
         changed=true
     fi
@@ -5081,15 +5088,27 @@ app_limits() {
     fi
     if [[ -n "${ARG_octane_workers:-}" ]]; then
         [[ "${ARG_octane_workers}" =~ ^[0-9]+$ ]] || { error "--octane-workers must be a number"; exit 1; }
-        (( ARG_octane_workers > 16 )) && ARG_octane_workers=16
-        (( ARG_octane_workers < 1 )) && ARG_octane_workers=1
+        if (( ARG_octane_workers > 16 )); then
+            warn "--octane-workers=${ARG_octane_workers} is over what an app may have: 16 is set" >&2
+            ARG_octane_workers=16
+        fi
+        if (( ARG_octane_workers < 1 )); then
+            warn "--octane-workers=${ARG_octane_workers}: one worker at least — 1 is set" >&2
+            ARG_octane_workers=1
+        fi
         limits=$(echo "$limits" | jq -c --argjson n "${ARG_octane_workers}" '.octane_workers = $n')
         changed=true
     fi
     if [[ -n "${ARG_worker_procs:-}" ]]; then
         [[ "${ARG_worker_procs}" =~ ^[0-9]+$ ]] || { error "--worker-procs must be a number"; exit 1; }
-        (( ARG_worker_procs > 20 )) && ARG_worker_procs=20
-        (( ARG_worker_procs < 1 )) && ARG_worker_procs=1
+        if (( ARG_worker_procs > 20 )); then
+            warn "--worker-procs=${ARG_worker_procs} is over what an app may have: 20 is set" >&2
+            ARG_worker_procs=20
+        fi
+        if (( ARG_worker_procs < 1 )); then
+            warn "--worker-procs=${ARG_worker_procs}: one process at least — 1 is set" >&2
+            ARG_worker_procs=1
+        fi
         limits=$(echo "$limits" | jq -c --argjson n "${ARG_worker_procs}" '.worker_procs = $n')
         changed=true
     fi

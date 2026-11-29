@@ -39,6 +39,12 @@
 #############################################
 set -uo pipefail
 
+# sudo lets the caller's language through (LANG, LC_*), and in some of them
+# [a-z] is more letters than these twenty-six. What is checked below — a name,
+# a host, a path — is checked against the alphabet written here.
+export LC_ALL=C
+unset LANGUAGE
+
 # Called through sudo by an app user: nothing from that environment is trusted.
 if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
     unset CIPI_LIB CIPI_CONFIG CIPI_LOG CACHE_ROOT CACHE_CONF_DIR CACHE_NGINX_CONF CACHE_SITES_DIR \

@@ -246,6 +246,19 @@ _ini_effective() {
     if [[ -n "$val" ]]; then
         _INI_SOURCE="global"; _INI_VALUE="$val"; return 0
     fi
+    # OPcache's sizes: Cipi's file for the server's RAM (lib/opcache.sh), read
+    # by PHP-FPM before 99-cipi.ini. The php command below would answer with
+    # its own, which are not PHP-FPM's.
+    case "$key" in
+        opcache.memory_consumption|opcache.interned_strings_buffer|opcache.max_accelerated_files)
+            # shellcheck source=/dev/null
+            declare -f opcache_default_read >/dev/null 2>&1 || source "${CIPI_LIB}/opcache.sh" 2>/dev/null || true
+            val=$(opcache_default_read "$ver" "$key" 2>/dev/null || true)
+            if [[ -n "$val" ]]; then
+                _INI_SOURCE="cipi (the server's RAM)"; _INI_VALUE="$val"; return 0
+            fi
+            ;;
+    esac
     if command -v "php${ver}" >/dev/null 2>&1; then
         val=$("php${ver}" -r 'echo ini_get($argv[1]);' "$key" 2>/dev/null || true)
         if [[ -n "$val" ]]; then

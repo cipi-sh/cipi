@@ -57,6 +57,7 @@ monitor_workers|Monitor|Queue worker / Horizon not running
 monitor_http_5xx|Monitor|HTTP 5xx spike in access logs
 monitor_fs|Monitor|Filesystem read-only / config not writable
 monitor_load|Monitor|Load average over threshold
+monitor_opcache|Monitor|OPcache of a PHP version is full
 monitor_tunnel|Monitor|Cloudflare Tunnel down or degraded
 monitor_mesh|Monitor|Mesh network (Tailscale, NetBird) down or its key expiring
 monitor_ok|Monitor|Monitor check recovered

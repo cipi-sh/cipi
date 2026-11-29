@@ -308,7 +308,12 @@ _cipi_complete() {
                    esac ;;
             esac ;;
 
-        php)      [[ $pos -eq 1 ]] && sub="list install switch upgrade" ;;
+        php)
+            case $pos in
+                1) sub="list install switch upgrade opcache" ;;
+                2) [[ "$w1" == opcache ]] && sub="tune 8.3 8.4 8.5 8.6 --json" ;;
+                3) [[ "$w1" == opcache && "$w2" == tune ]] && sub="8.3 8.4 8.5 8.6" ;;
+            esac ;;
         frankenphp|franken)
             case $pos in
                 1) sub="status php upgrade restart use fetch import adopt remove prune" ;;

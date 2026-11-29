@@ -24,7 +24,10 @@
 #  - `cipi backup run` in every form, `profile list`, `status` and the other
 #    backup commands through the cipi binary — with its `set -e`, which is
 #    what ended them — over a sandbox; the same run over the function as it
-#    was, which stops as the issue reports.
+#    was, which stops as the issue reports;
+#  - migration 5.22.0, as `cipi self-update` runs it: the profiles that are
+#    behind are run, one after the other; nothing from another version, for a
+#    profile that had its turn or is running; it never fails the update.
 # Run from repo root: bash tests/verify-5.22.0.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,7 +41,7 @@ echo "=== Cipi 5.22.0 regression checks ==="
 
 v=$(tr -d "[:space:]" < "${ROOT}/version.md"); [[ "$(printf "%s\n%s\n" 5.22.0 "$v" | sort -V | head -1)" == 5.22.0 ]] && pass "version.md >= 5.22.0" || fail "version.md"
 grep -q '^## \[5.22.0\]' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG 5.22.0" || fail "CHANGELOG"
-for f in "${ROOT}/cipi" "${LIB}/common.sh" "${LIB}/nginx.sh" "${LIB}/firewall.sh" "${LIB}/zt.sh" "${LIB}/zt-mesh.sh" "${LIB}/cipi-api-sudoers.sh" "${LIB}/completion.sh" "${LIB}/backup.sh"; do
+for f in "${ROOT}/cipi" "${LIB}/common.sh" "${LIB}/nginx.sh" "${LIB}/firewall.sh" "${LIB}/zt.sh" "${LIB}/zt-mesh.sh" "${LIB}/cipi-api-sudoers.sh" "${LIB}/completion.sh" "${LIB}/backup.sh" "${LIB}/migrations/5.22.0.sh"; do
     bash -n "$f" && pass "$(basename "$f") parses" || fail "$(basename "$f") parse"
 done
 command -v jq >/dev/null 2>&1 || { echo "  (jq not installed)"; exit 1; }
@@ -129,6 +132,107 @@ o=$(bk "${BK}/cipi-5.21" profile list); r=$?
     && pass "_bk_ensure_default_profile answers 0 when there is nothing to make" || fail "_bk_ensure_default_profile returns a non-zero status"
 grep -q '_bk_ensure_default_profile "\${added\[@\]}"$' "${LIB}/backup.sh" && grep -q 'local created="\$_BK_DEFAULT_CREATED"' "${LIB}/backup.sh" \
     && pass "configure reads whether the profile was made from _BK_DEFAULT_CREATED, not from the status" || fail "configure: created"
+
+# ── migration 5.22.0: the profiles that are behind are run ───
+echo "--- migration 5.22.0: the backups that did not run"
+MG="${TMP}/mig577"; mkdir -p "${MG}/cfg" "${MG}/log" "${MG}/bin" "${MG}/going"
+# cipi as the migration starts it: what it ran, and when it began and ended.
+cat > "${MG}/bin/cipi" <<EOS
+#!/bin/bash
+echo "start \$*" >> '${MG}/ran'; sleep 0.3; echo "end \$*" >> '${MG}/ran'
+EOS
+chmod +x "${MG}/bin/cipi"
+now=$(date +%s)
+mg_profiles() {   # the profiles of a server, and their last runs
+    jq -n --argjson n "$now" '
+        def p($i; $c): {scope: "all", cron: "0 2 * * *", interval_seconds: $i, enabled: true, destinations: ["local"], created_at: $c};
+        {local_dir: "/var/backups/cipi", profiles: {
+            "default":   p(86400;  $n - 2592000),
+            "hourly-db": (p(7200;  $n - 2592000) + {scope: "db", cron: "0 */2 * * *"}),
+            "weekly":    (p(604800; $n - 5184000) + {cron: "0 3 * * 0"}),
+            "off":       (p(86400;  $n - 2592000) + {enabled: false}),
+            "fresh":     p(86400;  $n - 3600),
+            "old-never": p(86400;  $n - 259200),
+            "failed":    p(86400;  $n - 2592000),
+            "by-hand":   (p(86400;  $n - 2592000) + {cron: ""})
+        }}' > "${MG}/cfg/backup.json"
+    jq -n --argjson n "$now" '{
+        "default":   {status: "ok",    last_epoch: ($n - 108000), last_success_epoch: ($n - 108000)},
+        "hourly-db": {status: "ok",    last_epoch: ($n - 10800),  last_success_epoch: ($n - 10800)},
+        "weekly":    {status: "ok",    last_epoch: ($n - 172800), last_success_epoch: ($n - 172800)},
+        "off":       {status: "ok",    last_epoch: ($n - 864000), last_success_epoch: ($n - 864000)},
+        "failed":    {status: "error", last_epoch: ($n - 3600),   last_success_epoch: ($n - 864000)}
+    }' > "${MG}/cfg/backup-state.json"
+}
+mig() {   # <version the server comes from> — as cipi self-update runs it
+    if [[ -n "$1" ]]; then echo "$1" > "${MG}/cfg/version"; else rm -f "${MG}/cfg/version"; fi
+    rm -f "${MG}/ran"
+    ( set -euo pipefail; CIPI_LIB="$LIB" CIPI_CONFIG="${MG}/cfg" CIPI_LOG="${MG}/log" CIPI_BIN="${MIG_BIN:-${MG}/bin/cipi}" bash "${LIB}/migrations/5.22.0.sh" ) 2>&1
+}
+ran_wait() {   # <runs expected> — until that many have ended
+    for _ in $(seq 1 60); do [[ "$(grep -c '^end ' "${MG}/ran" 2>/dev/null || true)" -ge "$1" ]] && return 0; sleep 0.2; done; return 1
+}
+started() { [[ -e "${MG}/ran" ]]; }
+
+mg_profiles
+o=$(mig 5.21.0); r=$?
+[[ $r -eq 0 && "$o" == *"3 profile(s) did not run while this server was on v5.21.0"*"default hourly-db old-never"* && "$o" == *"Migration 5.22.0 complete"* ]] \
+    && pass "from 5.21.0: the three profiles that are behind are started, and the update goes on" || fail "migration from 5.21.0 (exit ${r}): ${o}"
+ran_wait 3 || fail "the runs did not end: $(cat "${MG}/ran" 2>/dev/null)"
+[[ "$(cat "${MG}/ran" 2>/dev/null)" == "start backup run --profile=default
+end backup run --profile=default
+start backup run --profile=hourly-db
+end backup run --profile=hourly-db
+start backup run --profile=old-never
+end backup run --profile=old-never" ]] && pass "…each as cipi backup run --profile=<name>, one after the other, never two at once" || fail "the runs: $(cat "${MG}/ran" 2>/dev/null)"
+grep -q 'MIGRATION 5.22.0: backups behind since v5.21.0, started in the background: default hourly-db old-never' "${MG}/log/cipi.log" 2>/dev/null \
+    && pass "…and written in cipi.log" || fail "cipi.log: $(cat "${MG}/log/cipi.log" 2>/dev/null)"
+[[ "$o" != *"weekly"* && "$o" != *" off"* && "$o" != *"fresh"* && "$o" != *"failed"* && "$o" != *"by-hand"* ]] \
+    && pass "not run: a profile within its interval, a disabled one, one made an hour ago, one that ran and failed, one with no schedule" || fail "ran too much: ${o}"
+for v in 5.19.1 5.19.2 5.20.0 5.20.1; do
+    o=$(mig "$v"); r=$?; ran_wait 3
+    [[ $r -eq 0 && "$o" == *"3 profile(s) did not run while this server was on v${v}"* ]] || fail "migration from ${v} (exit ${r}): ${o}"
+done && pass "the same from 5.19.1, 5.19.2, 5.20.0 and 5.20.1"
+for v in 5.18.0 5.19.0 5.9.1 5.22.0 6.0.0 "" unknown; do
+    o=$(mig "$v"); r=$?; sleep 0.3
+    [[ $r -eq 0 && "$(sed -n 2p <<< "$o")" == *"does not come from 5.19.1 – 5.21.0"* && "$(sed -n 3p <<< "$o")" == "Migration 5.22.0 complete" && "$(wc -l <<< "$o")" -eq 3 ]] && ! started || fail "migration from '${v}' (exit ${r}): ${o} / $(cat "${MG}/ran" 2>/dev/null)"
+done && pass "a server from 5.19.0 or before, from 5.22.0 on, or of no known version: nothing is run — its backups ran"
+
+# A run of one of them going: it has it.
+printf '#!/bin/bash\nsleep 30\n' > "${MG}/going/cipi"; chmod +x "${MG}/going/cipi"
+"${MG}/going/cipi" backup run --profile=default & going=$!
+sleep 0.3
+o=$(mig 5.21.0); r=$?; ran_wait 2
+[[ $r -eq 0 && "$o" == *"2 profile(s) did not run"*": hourly-db old-never"* ]] && ! grep -q 'profile=default' "${MG}/ran" 2>/dev/null \
+    && pass "a profile that is running now is left to that run" || fail "running profile (exit ${r}): ${o}"
+kill "$going" 2>/dev/null; wait "$going" 2>/dev/null
+"${MG}/going/cipi" backup run & going=$!
+sleep 0.3
+o=$(mig 5.21.0); r=$?; sleep 0.3
+[[ $r -eq 0 && "$o" == *"no profile is behind"* ]] && ! started && pass "a run of every profile going: nothing is added to it" || fail "run of all going (exit ${r}): ${o}"
+kill "$going" 2>/dev/null; wait "$going" 2>/dev/null
+
+# Nothing behind, nothing to read, nothing to start with: the update goes on.
+jq --argjson n "$now" 'with_entries(.value.last_epoch = ($n - 600))' "${MG}/cfg/backup-state.json" > "${MG}/cfg/s.tmp" && mv "${MG}/cfg/s.tmp" "${MG}/cfg/backup-state.json"
+jq --argjson n "$now" '.profiles["old-never"].created_at = ($n - 600)' "${MG}/cfg/backup.json" > "${MG}/cfg/b.tmp" && mv "${MG}/cfg/b.tmp" "${MG}/cfg/backup.json"
+o=$(mig 5.21.0); r=$?; sleep 0.3
+[[ $r -eq 0 && "$o" == *"no profile is behind"* ]] && ! started && pass "every profile within its interval: nothing is run" || fail "nothing behind (exit ${r}): ${o}"
+mg_profiles
+o=$(MIG_BIN="${MG}/bin/nope" mig 5.21.0); r=$?
+[[ $r -eq 0 && "$o" == *"WARNING: 3 profile(s) are behind and could not be started here: default hourly-db old-never"*"cipi backup run"* && "$o" == *"Migration 5.22.0 complete"* ]] \
+    && pass "no cipi to start them with: said, with the command — and the update goes on" || fail "no binary (exit ${r}): ${o}"
+echo 'not json, and not the vault either' > "${MG}/cfg/backup.json"
+o=$(mig 5.21.0); r=$?; sleep 0.3
+[[ $r -eq 0 && "$o" == *"Migration 5.22.0 complete"* ]] && ! started && pass "a backup.json that cannot be read: nothing started, the update goes on" || fail "unreadable (exit ${r}): ${o}"
+echo '{"local_dir":"/var/backups/cipi"}' > "${MG}/cfg/backup.json"; echo '[1,2]' > "${MG}/cfg/backup-state.json"
+o=$(mig 5.21.0); r=$?; sleep 0.3
+[[ $r -eq 0 && "$o" == *"no profile is behind"* ]] && ! started && pass "no profile at all, a state that is not one: the same" || fail "no profiles (exit ${r}): ${o}"
+rm -f "${MG}/cfg/backup.json" "${MG}/cfg/backup-state.json"
+o=$(mig 5.21.0); r=$?; sleep 0.3
+[[ $r -eq 0 && "$o" == *"backups: not set up on this server"* ]] && ! started && pass "backups not set up: nothing to do" || fail "not set up (exit ${r}): ${o}"
+# shellcheck disable=SC2016
+grep -qF 'for m in $(ls "${tmp}/lib/migrations/"*.sh 2>/dev/null|sort -V)' "${LIB}/self-update.sh" && [[ -f "${LIB}/migrations/5.22.0.sh" ]] \
+    && pass "cipi self-update runs it for a server below 5.22.0" || fail "self-update does not pick the migration up"
 
 command -v python3 >/dev/null 2>&1 || { echo "  (python3 not installed: the ufw stub cannot run)"; echo "=== ${PASS} passed, ${FAIL} failed ==="; [[ $FAIL -eq 0 ]]; exit; }
 

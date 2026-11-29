@@ -26,7 +26,8 @@ set -uo pipefail
 
 # Called through sudo by an app user: nothing from that environment is trusted.
 if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
-    unset CIPI_LIB CIPI_CONFIG CIPI_LOG CACHE_ROOT CACHE_CONF_DIR CACHE_NGINX_CONF
+    unset CIPI_LIB CIPI_CONFIG CIPI_LOG CACHE_ROOT CACHE_CONF_DIR CACHE_NGINX_CONF CACHE_SITES_DIR \
+          CACHE_UNIT_DIR CACHE_MEMINFO CACHE_TRASH_SYNC CACHE_SUDOERS_DIR
 fi
 
 APP="${1:-}"

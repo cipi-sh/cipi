@@ -603,6 +603,8 @@ EOF
 cat > "$CG/h.sh" <<CACHEHARNESS
 export CIPI_LIB="${LIB}" CIPI_CONFIG="$CG/cfg" CIPI_LOG="$CG/log" PATH="$CG/bin:\$PATH"
 export CACHE_CONF_DIR="$CG/confd" CACHE_ROOT="$CG/root" CACHE_NGINX_CONF="$CG/nginx.conf" CACHE_SITES_DIR="$CG/sites" CACHE_SUDOERS_DIR="$CG/sudoers"
+# 5.20.0: a clear moves the folder aside and deletes it afterwards; here, at once.
+export CACHE_TRASH_SYNC=1 CACHE_UNIT_DIR="$CG/units"
 RED=; GREEN=; YELLOW=; CYAN=; DIM=; NC=; BOLD=
 source "${LIB}/common.sh" 2>/dev/null
 vault_read() { cat "$CG/apps.json"; }
@@ -645,7 +647,7 @@ skip='$cipi_cache_skip_cookie $cipi_cache_skip_uri $cipi_cache_skip_args $cipi_c
 grep -qxF "        fastcgi_cache_bypass ${skip};" "$V" && grep -qxF "        fastcgi_no_cache ${skip};" "$V" \
     && pass "bypass and no_cache both: a private page is neither read from the cache nor written to it" || fail "bypass/no_cache"
 ! grep -q 'ignore_headers' "$V" "$Z" "$M" && pass "no fastcgi_ignore_headers: Set-Cookie and Cache-Control: private keep a response out" || fail "ignore_headers present"
-grep -qxF '        fastcgi_cache_key "$scheme$request_method$host$request_uri";' "$V" && grep -qx '        fastcgi_cache_use_stale updating error timeout http_500 http_503;' "$V" \
+grep -qxF '        fastcgi_cache_key "$scheme$request_method$host$cipi_cache_key_uri";' "$V" && grep -qx '        fastcgi_cache_use_stale updating error timeout http_500 http_503;' "$V" \
     && grep -qx '        fastcgi_cache_lock on;' "$V" && grep -qx '        fastcgi_cache_background_update on;' "$V" && pass "key, lock, stale while updating and when PHP is down" || fail "key/lock/stale"
 awk '/location ~ \\.php\$ \{/ { p = 1 } p && /fastcgi_cache cipi_wpress;/ { ok = 1 } p && /^    }/ { p = 0 } END { exit !ok }' "$V" && pass "…inside the location that reaches PHP" || fail "cache lines outside the PHP location"
 grep -qxF '    add_header X-Cache-Status $upstream_cache_status always;' "$V" && [[ "$(grep -c 'add_header' "$V")" == 4 ]] \
@@ -748,13 +750,13 @@ out=$(cache wpress exclude frobnicate); [[ $? -ne 0 ]] && grep -q 'exclude \[add
 mkdir -p "$CG/root/wpress/a/bc" "$CG/root/wpress/d/ef"; echo page > "$CG/root/wpress/a/bc/k1"; echo page > "$CG/root/wpress/d/ef/k2"; echo page > "$CG/root/wpress/d/ef/k3"
 ln -s /etc/hostname "$CG/root/wpress/d/link"
 [[ "$(cache wpress --json | jq -r '.files')" == 3 ]] && pass "status counts the pages (3)" || fail "files: $(cache wpress --json | jq -r '.files')"
-out=$(cache wpress clear); [[ $? -eq 0 ]] && grep -q '3 page(s)' <<< "$out" && [[ -z "$(find "$CG/root/wpress" -type f)" && -d "$CG/root/wpress/a/bc" ]] \
-    && pass "cache wpress clear: the pages are gone, nginx's directories stay" || fail "clear: ${out} $(find "$CG/root/wpress" -type f)"
-[[ -f /etc/hostname ]] && [[ -L "$CG/root/wpress/d/link" ]] && pass "…a symlink in the cache is not followed" || fail "symlink"
-echo page > "$CG/root/wpress/a/bc/k1"
+out=$(cache wpress clear); [[ $? -eq 0 ]] && grep -q '3 page(s)' <<< "$out" && [[ -z "$(find "$CG/root/wpress" -type f)" && -d "$CG/root/wpress" ]] \
+    && pass "cache wpress clear: the pages are gone, the app's folder is there (empty: 5.20.0 moves it aside)" || fail "clear: ${out} $(find "$CG/root/wpress" -type f)"
+[[ -f /etc/hostname && -z "$(ls -A "$CG/root" | grep '^\.trash-')" ]] && pass "…a symlink in the cache is not followed (the link goes, not what it names)" || fail "symlink"
+mkdir -p "$CG/root/wpress/a/bc"; echo page > "$CG/root/wpress/a/bc/k1"
 out=$(bash -c "$CH cache_after_deploy wpress"); [[ "$out" == "Page cache: emptied (1 page(s))" && -z "$(find "$CG/root/wpress" -type f)" ]] && pass "after a deploy: emptied, and said in one line" || fail "after deploy: ${out}"
 [[ -z "$(bash -c "$CH cache_after_deploy shop")" ]] && pass "…nothing for an app whose cache is off" || fail "after deploy, cache off"
-cache wpress on --no-deploy-clear >/dev/null; echo page > "$CG/root/wpress/a/bc/k1"
+cache wpress on --no-deploy-clear >/dev/null; mkdir -p "$CG/root/wpress/a/bc"; echo page > "$CG/root/wpress/a/bc/k1"
 [[ -z "$(bash -c "$CH cache_after_deploy wpress")" && -f "$CG/root/wpress/a/bc/k1" ]] && pass "on --no-deploy-clear: a deploy leaves the pages" || fail "no-deploy-clear"
 cache wpress on --deploy-clear >/dev/null
 grep -q 'cache_after_deploy "$app"' "${LIB}/deploy.sh" && [[ "$(grep -c 'cache_after_deploy' "${LIB}/deploy.sh")" -ge 4 ]] && grep -q 'CACHE_LINE=$(cache_after_deploy "$APP"' "${LIB}/cipi-app-notify.sh" \

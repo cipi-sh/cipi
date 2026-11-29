@@ -15,17 +15,20 @@
 # PHP pool. It does nothing for pages that are different for each visitor,
 # and it is not asked to: those are never cached.
 #
-#   cipi cache <app> on [--ttl=10m] [--size=256m]
+#   cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory]
 #   cipi cache <app> off
 #   cipi cache <app> ttl 10m
 #   cipi cache <app> size 512m
+#   cipi cache <app> storage memory|disk
 #   cipi cache <app> clear
 #   cipi cache <app> exclude [add|remove|set <path>…]
+#   cipi cache <app> object [on|off|memory|flush|status]   (WordPress: lib/object-cache.sh)
 #   cipi cache <app> [status] [--json]
 #   cipi cache [list] [--json]
 #
 # One zone per app (fastcgi_cache for PHP-FPM, proxy_cache for Octane), its
-# files in /var/cache/nginx/cipi/<app>. Off unless turned on.
+# files in /var/cache/nginx/cipi/<app> — on disk, or in a tmpfs of its own
+# (storage memory). Off unless turned on.
 #
 # What is never cached — every rule fails towards "not cached", a page that
 # is slower, never towards a private page shown to someone else:
@@ -37,8 +40,11 @@
 #   - /wp-admin, wp-login.php, xmlrpc.php, wp-cron.php, /wp-json and the
 #     routes of cipi/agent;
 #   - a URL with a query string, unless it only carries tracking parameters
-#     (utm_*, fbclid, gclid…): searches, filters and previews stay live, the
-#     link a newsletter sends to everybody is cached;
+#     (utm_*, fbclid, gclid… — CACHE_TRACKING_PARAMS): searches, filters and
+#     previews stay live. The links of a campaign are cached, and as one page:
+#     /?fbclid=AAA and /?fbclid=BBB are the same copy (the path and a mark of
+#     its own, never the page without parameters — what PHP made for an ad
+#     click is not shown to the visitors who came without one);
 #   - a response that sets a cookie, or says Cache-Control: private, no-cache
 #     or no-store. The app's headers are respected — nothing here ignores
 #     them — so what WordPress and WooCommerce mark as private stays private,
@@ -71,6 +77,22 @@ CACHE_DEFAULT_TTL="10m"
 CACHE_DEFAULT_SIZE="256m"
 # Paths of its own an app may keep out of its cache.
 CACHE_EXCLUDE_MAX=50
+# The parameters a link carries for an analytics or an ad platform, and that
+# change nothing in the page: a URL whose query string is made of these only
+# is cached, as one copy for all of them. Each is a name, or a name and
+# [a-z0-9_]+ for a family (utm_source, utm_medium…). What a page reads to
+# change itself is not here: ref and aff (affiliate plugins read them on the
+# server and set a cookie), ao_noptimize (Autoptimize), age-verified, s, p.
+CACHE_TRACKING_PARAMS=(
+    'utm_[a-z0-9_]+' fbclid gclid gbraid wbraid dclid msclkid yclid twclid ttclid
+    li_fat_id srsltid epik igshid igsh _kx mc_cid mc_eid _ga _gl
+    'mtm_[a-z0-9_]+' 'pk_[a-z0-9_]+' _hsenc _hsmi 'hsa_[a-z0-9_]+'
+    cn-reloaded usqp fb_action_ids fb_action_types fb_source
+)
+# What the path of such a link is kept under, instead of its query string: a
+# query string no request can send as tracking only (no "="), so the copy is
+# found by nothing else, and `purge /page/` takes it along with the page.
+CACHE_TRACKING_MARK="cipi-tracking"
 # Set by cache_render for the vhost being written.
 CACHE_FPM_BLOCK=""
 CACHE_PROXY_BLOCK=""
@@ -189,13 +211,26 @@ cache_excludes() {   # <app>
 
 # ── what nginx reads ─────────────────────────────────────────
 
+# "(utm_[a-z0-9_]+|fbclid|…)": the names of CACHE_TRACKING_PARAMS as one
+# alternation. Only names nginx's regular expression reads as they are.
+_cache_tracking_alternation() {
+    local p out=""
+    for p in "${CACHE_TRACKING_PARAMS[@]}"; do
+        [[ "$p" =~ ^[a-z_][a-z0-9_-]*(\[a-z0-9_\]\+)?$ ]] || continue
+        out+="${out:+|}${p}"
+    done
+    printf '(%s)' "$out"
+}
+
 # The rules that keep a request out of the cache, once for the server: a map
 # is global in nginx, so it cannot be written in each vhost.
 _cache_maps_text() {
-    cat <<'EOF'
+    local text tracking
+    tracking=$(_cache_tracking_alternation)
+    text=$(cat <<'EOF'
 # Managed by Cipi (cipi cache) — rewritten on update, do not edit.
-# A request any of these maps answers 1 for is neither served from an app's
-# page cache nor stored in it.
+# A request any of the cipi_cache_skip_ maps answers 1 for is neither served
+# from an app's page cache nor stored in it.
 
 # A session or a login: WordPress, WooCommerce, PHP's own session, Laravel.
 map $http_cookie $cipi_cache_skip_cookie {
@@ -214,7 +249,7 @@ map $request_uri $cipi_cache_skip_uri {
 map $args $cipi_cache_skip_args {
     default 1;
     "" 0;
-    "~*^((utm_[a-z0-9_]+|fbclid|gclid|gbraid|wbraid|msclkid|mc_cid|mc_eid|_ga|_gl)=[^&]*(&|$))+$" 0;
+    "~*^(@TRACKING@=[^&]*(&|$))+$" 0;
 }
 
 # An API token, basic auth.
@@ -222,7 +257,30 @@ map $http_authorization $cipi_cache_skip_auth {
     default 1;
     "" 0;
 }
+
+# What a page is kept under. A link with tracking parameters only — one value
+# of fbclid for every click on an ad — is the path and a mark of its own: one
+# copy for all of them, apart from the page without parameters. Anything
+# else is the URI as the browser sent it. The path is taken from
+# $request_uri, never from $uri: in the location that reaches PHP, $uri is
+# /index.php already (try_files), and every page would share one key.
+map $args $cipi_cache_tracking_only {
+    default 0;
+    "~*^(@TRACKING@=[^&]*(&|$))+$" 1;
+}
+
+map $request_uri $cipi_cache_path {
+    "~^(?<cipi_cache_p>[^?]*)" $cipi_cache_p;
+}
+
+map $cipi_cache_tracking_only $cipi_cache_key_uri {
+    default $request_uri;
+    1 "$cipi_cache_path?@MARK@";
+}
 EOF
+)
+    text="${text//@TRACKING@/$tracking}"
+    printf '%s\n' "${text//@MARK@/$CACHE_TRACKING_MARK}"
 }
 
 _cache_maps_ensure() {
@@ -243,13 +301,16 @@ _cache_maps_ensure() {
 # time to live when that is longer. With it, the map of the paths the app
 # keeps out of its cache — a map of its own, since a map is global in nginx.
 _cache_zone_ensure() {   # <app> <fastcgi|proxy>
-    local app="$1" kind="$2" file dir size ttl_s inactive nuser tmp excludes ex
+    local app="$1" kind="$2" file dir size ttl_s inactive nuser tmp excludes ex min_free=""
     file=$(_cache_zone_file "$app"); dir=$(_cache_dir "$app")
     excludes=$(cache_excludes "$app")
     size=$(cache_size "$app")
     ttl_s=$(cache_ttl_seconds "$(cache_ttl "$app")")
     inactive=3600; (( ttl_s > inactive )) && inactive="$ttl_s"
     nuser=$(_cache_nginx_user)
+    # In memory: the cache manager deletes the oldest pages before the tmpfs
+    # is full, whatever max_size thinks is there.
+    if _cache_is_mount "$dir"; then min_free=" min_free=$(_cache_tmpfs_margin_mb "$size")m"; fi
     # nginx makes the last directory itself, not its parents.
     install -d -m 755 "$CACHE_ROOT" 2>/dev/null || return 1
     if [[ ! -d "$dir" ]]; then
@@ -258,7 +319,7 @@ _cache_zone_ensure() {   # <app> <fastcgi|proxy>
     tmp=$(mktemp) || return 1
     {
         echo "# Managed by Cipi (cipi cache ${app}) — rewritten with the app's vhost."
-        echo "${kind}_cache_path ${dir} levels=1:2 keys_zone=cipi_${app}:10m max_size=${size} inactive=${inactive}s use_temp_path=off;"
+        echo "${kind}_cache_path ${dir} levels=1:2 keys_zone=cipi_${app}:10m max_size=${size}${min_free} inactive=${inactive}s use_temp_path=off;"
         # The paths the app keeps out of its cache (cipi cache <app> exclude).
         if [[ -n "$excludes" ]]; then
             echo
@@ -278,6 +339,14 @@ _cache_zone_ensure() {   # <app> <fastcgi|proxy>
     rm -f "$tmp"
 }
 
+# A cache that is off keeps nothing in memory. Only a unit file left says
+# there is something to undo: the check costs nothing for the other apps.
+_cache_render_off_storage() {   # <app>
+    local f; f=$(_cache_unit_file "$1" 2>/dev/null) || return 0
+    if [[ -e "$f" || -L "$f" ]]; then _cache_storage_unmount "$1"; fi
+    return 0
+}
+
 # For _create_nginx_vhost_http: writes the server's maps and the app's zone,
 # and sets what goes in the vhost —
 #   CACHE_HEADER_LINE   in the server block (X-Cache-Status: HIT, MISS, BYPASS…);
@@ -294,14 +363,19 @@ cache_render() {   # <app>
     # Off for almost every app: one read of the settings, and done.
     if ! cache_enabled "$app"; then
         rm -f "$file" 2>/dev/null || true
+        _cache_render_off_storage "$app"
         return 0
     fi
     kind=$(cache_app_kind "$app")
     if [[ -z "$kind" ]]; then
         rm -f "$file" 2>/dev/null || true
+        _cache_render_off_storage "$app"
         return 0
     fi
     _cache_maps_ensure || return 1
+    if ! _cache_storage_ensure "$app"; then
+        warn "The page cache of '${app}' could not be put in memory — it is kept on disk meanwhile (cipi cache ${app} storage)"
+    fi
     _cache_zone_ensure "$app" "$kind" || return 1
     ttl_s=$(cache_ttl_seconds "$(cache_ttl "$app")")
     # A page that is not there is cached for a minute at most: bots ask for
@@ -312,7 +386,7 @@ cache_render() {   # <app>
     CACHE_HEADER_LINE='    add_header X-Cache-Status $upstream_cache_status always;'$'\n'
     if [[ "$kind" == fastcgi ]]; then
         CACHE_FPM_BLOCK="        fastcgi_cache cipi_${app};
-        fastcgi_cache_key \"\$scheme\$request_method\$host\$request_uri\";
+        fastcgi_cache_key \"\$scheme\$request_method\$host\$cipi_cache_key_uri\";
         fastcgi_cache_valid 200 301 ${ttl_s}s;
         fastcgi_cache_valid 404 ${nf}s;
         fastcgi_cache_bypass ${skip};
@@ -325,7 +399,7 @@ cache_render() {   # <app>
     else
         # \$http_upgrade: a WebSocket handshake is not a page.
         CACHE_PROXY_BLOCK="        proxy_cache cipi_${app};
-        proxy_cache_key \"\$scheme\$request_method\$host\$request_uri\";
+        proxy_cache_key \"\$scheme\$request_method\$host\$cipi_cache_key_uri\";
         proxy_cache_valid 200 301 ${ttl_s}s;
         proxy_cache_valid 404 ${nf}s;
         proxy_cache_bypass ${skip} \$http_upgrade;
@@ -366,31 +440,333 @@ cache_usage() {   # <app>
     echo "${files} ${bytes}"
 }
 
+# A mount point: the folder of an app whose pages are in memory.
+_cache_is_mount() {   # <dir>
+    [[ -d "${1:-}" && ! -L "${1:-}" ]] || return 1
+    if command -v mountpoint >/dev/null 2>&1; then
+        mountpoint -q -- "$1" 2>/dev/null
+    else
+        [[ "$(stat -c %d -- "$1" 2>/dev/null)" != "$(stat -c %d -- "$1/.." 2>/dev/null)" ]]
+    fi
+}
+
 # Deletes every page nginx holds for the app and prints how many there were.
 # nginx finds a page gone the next time it is asked for and fetches it again:
 # nothing to reload. Safe to call for an app without a cache.
+#
+# On disk the folder is not emptied file by file while the visitors wait: it
+# is moved aside in one rename — in CACHE_ROOT, which only root writes — an
+# empty one takes its place, and what was moved is deleted afterwards, as
+# nginx's user, at the lowest CPU and disk priority (cache_trash_sweep). A
+# cache of a hundred thousand pages is empty at once, after a deploy too, and
+# its deletions do not compete with the database for a slow disk. In memory
+# (storage memory) the files are deleted where they are: a mount point is not
+# moved, and deleting in RAM costs nothing.
 cache_clear() {   # <app>
-    local app="${1:-}" dir files=0
+    local app="${1:-}" dir files=0 trash
     _cache_app_ok "$app" || return 1
     dir=$(_cache_dir "$app")
     if [[ -d "$dir" && ! -L "$dir" ]]; then
-        files=$(_cache_as_nginx find "$dir" -xdev -type f 2>/dev/null | wc -l | tr -d ' ' || echo 0)
-        _cache_as_nginx find "$dir" -xdev -mindepth 1 -type f -delete 2>/dev/null || true
+        if trash=$(_cache_trash_move "$app" .counting); then
+            # Counted under a name no sweep takes, then handed to the sweep.
+            files=$(_cache_as_nginx find "$trash" -xdev -type f 2>/dev/null | wc -l | tr -d ' ' || echo 0)
+            mv -T -- "$trash" "${trash/\/.counting-//.trash-}" 2>/dev/null || true
+            _cache_trash_sweep_later
+        else
+            files=$(_cache_as_nginx find "$dir" -xdev -type f 2>/dev/null | wc -l | tr -d ' ' || echo 0)
+            _cache_as_nginx find "$dir" -xdev -mindepth 1 -type f -delete 2>/dev/null || true
+        fi
     fi
     [[ "$files" =~ ^[0-9]+$ ]] || files=0
     echo "$files"
 }
 
+# Moves the app's folder aside and puts an empty one in its place; prints
+# where it went: .trash-<app>-…, which the sweep deletes, or .counting-<app>-…
+# for a caller that reads it first. 1 when it cannot be moved — a mount point,
+# a folder that is not there, a CACHE_ROOT this user cannot write: the caller
+# deletes in place. The name starts with a dot, which no app name does.
+_cache_trash_move() {   # <app> [.trash|.counting]
+    local app="$1" kind="${2:-.trash}" dir trash nuser
+    [[ "$kind" == .trash || "$kind" == .counting ]] || return 1
+    dir=$(_cache_dir "$app")
+    [[ -d "$dir" && ! -L "$dir" ]] || return 1
+    _cache_is_mount "$dir" && return 1
+    trash="${CACHE_ROOT}/${kind}-${app}-$(date +%s%N)-$$"
+    mv -T -- "$dir" "$trash" 2>/dev/null || return 1
+    nuser=$(_cache_nginx_user)
+    install -d -m 700 -o "$nuser" -g "$nuser" "$dir" 2>/dev/null || install -d -m 700 "$dir" 2>/dev/null || true
+    printf '%s\n' "$trash"
+}
+
+# Deletes what the clears moved aside, folder after folder until none is left
+# (one moved meanwhile included): the files as nginx's user, the empty folder
+# as root, which owns CACHE_ROOT. One sweep at a time; a second one finds the
+# lock taken and leaves the work to the first.
+cache_trash_sweep() {
+    local d pass pri=() found
+    [[ -d "$CACHE_ROOT" && ! -L "$CACHE_ROOT" ]] || return 0
+    command -v nice >/dev/null 2>&1 && pri+=(nice -n 19)
+    command -v ionice >/dev/null 2>&1 && pri+=(ionice -c 3)
+    (
+        if command -v flock >/dev/null 2>&1; then flock -n 9 || exit 0; fi
+        # A clear stopped while it counted (an hour ago) left its folder.
+        while IFS= read -r d; do
+            if [[ -n "$d" && -d "$d" && ! -L "$d" ]]; then mv -T -- "$d" "${d/\/.counting-//.trash-}" 2>/dev/null || true; fi
+        done < <(find "$CACHE_ROOT" -mindepth 1 -maxdepth 1 -type d -name '.counting-*' -mmin +60 2>/dev/null || true)
+        for pass in 1 2 3 4 5 6 7 8 9 10; do
+            found=0
+            for d in "${CACHE_ROOT}"/.trash-*; do
+                [[ -d "$d" && ! -L "$d" ]] || continue
+                found=1
+                _cache_as_nginx "${pri[@]}" find "$d" -xdev -mindepth 1 -delete 2>/dev/null || true
+                rmdir -- "$d" 2>/dev/null || true
+            done
+            (( found )) || break
+        done
+        exit 0
+    ) 9> "${CACHE_ROOT}/.trash.lock"
+    return 0
+}
+
+# The sweep, detached: a deploy, the panel or a WordPress plugin that empties
+# the cache does not wait for the deletions. A transient systemd unit of its
+# own, so that it is not a child of the PHP-FPM worker that asked (whose
+# output pipe it would hold open, and whose restart would stop it).
+_cache_trash_sweep_later() {
+    local lib="${CIPI_LIB:-/opt/cipi/lib}"
+    if [[ -n "${CACHE_TRASH_SYNC:-}" ]]; then cache_trash_sweep; return 0; fi
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]] && command -v systemd-run >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        if systemd-run --quiet --collect --no-block --unit="cipi-cache-sweep-$(date +%s%N)" \
+                -p Nice=19 -p IOSchedulingClass=idle \
+                --setenv=CACHE_ROOT="$CACHE_ROOT" --setenv=CACHE_NGINX_CONF="$CACHE_NGINX_CONF" \
+                /bin/bash -c 'source "$1" && cache_trash_sweep' _ "${lib}/cache.sh" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    ( setsid /bin/bash -c 'source "$1" && cache_trash_sweep' _ "${lib}/cache.sh" </dev/null >/dev/null 2>&1 & ) 2>/dev/null || true
+    return 0
+}
+
+# ── storage: disk or memory ──────────────────────────────────
+#
+# A page that is read often is in RAM already — the kernel keeps it there —
+# so on a fast disk the page cache gains little from memory. It does on a slow
+# or shared disk (a small VPS, network storage), where every MISS is a write
+# that waits next to MariaDB's. `cipi cache <app> storage memory` mounts a
+# tmpfs of its own on the app's folder: the path does not change, nor do the
+# zone, the purge, cipi-cache-clear or the WordPress plugin.
+#
+#   one per app      what one app fills does not stop the others from caching,
+#                    and the RAM it may take is the size it was given;
+#   the size + 25%   (32 MB at least): room for what nginx writes before its
+#                    cache manager deletes the oldest pages; with min_free on
+#                    the zone, the manager makes room before the tmpfs is full
+#                    — a full one would stop the caching ("No space left");
+#   systemd          var-cache-nginx-cipi-<app>.mount, before nginx, mounted
+#                    again at boot (empty: a cache may be); LazyUnmount, so it
+#                    goes even while nginx has files open; noexec, nosuid,
+#                    nodev, 0700 and nginx's user, like the folder on disk;
+#   the RAM          every cache Cipi keeps in memory — page caches and
+#                    WordPress object caches — together, at most a quarter of
+#                    the server's (CACHE_MEMORY_SHARE): what is in a tmpfs is
+#                    taken from PHP-FPM and MariaDB, and without swap it
+#                    cannot be moved out.
+# Disk is the default. What was on disk is moved aside before the mount (it
+# would stay hidden under it, taking space).
+
+CACHE_MEMORY_SHARE=25
+[[ -z "${CACHE_UNIT_DIR:-}" ]] && CACHE_UNIT_DIR="/etc/systemd/system"
+[[ -z "${CACHE_MEMINFO:-}" ]] && CACHE_MEMINFO="/proc/meminfo"
+
+cache_storage() { [[ "$(_cache_setting "$1" storage)" == "memory" ]] && echo memory || echo disk; }
+
+# Megabytes of a size as `cipi cache` writes it ("256m", "2g") or Valkey does
+# ("64mb", "1gb"). 0 when it is neither.
+_cache_size_mb() {   # <size>
+    local s="${1:-}"
+    if [[ "$s" =~ ^([1-9][0-9]{0,6})(m|mb)$ ]]; then echo "${BASH_REMATCH[1]}"
+    elif [[ "$s" =~ ^([1-9][0-9]{0,4})(g|gb)$ ]]; then echo $(( BASH_REMATCH[1] * 1024 ))
+    else echo 0; fi
+}
+
+_cache_tmpfs_margin_mb() {   # <size>
+    local mb m; mb=$(_cache_size_mb "$1"); m=$(( mb / 4 ))
+    (( m < 32 )) && m=32
+    echo "$m"
+}
+
+_cache_tmpfs_mb() {   # <size>
+    echo $(( $(_cache_size_mb "$1") + $(_cache_tmpfs_margin_mb "$1") ))
+}
+
+_cache_ram_mb()  { awk '/^MemTotal:/ { printf "%d", $2 / 1024; exit }' "$CACHE_MEMINFO" 2>/dev/null || echo 0; }
+_cache_swap_mb() { awk '/^SwapTotal:/ { printf "%d", $2 / 1024; exit }' "$CACHE_MEMINFO" 2>/dev/null || echo 0; }
+cache_memory_limit_mb() { local r; r=$(_cache_ram_mb); echo $(( ${r:-0} * CACHE_MEMORY_SHARE / 100 )); }
+
+# MB of RAM the caches Cipi keeps in memory take, every app's page cache in
+# memory (its tmpfs) and WordPress object cache (its Valkey's maxmemory) —
+# but the one of <app> that is being changed (page or object), so that it can
+# be counted at its new size.
+cache_memory_committed_mb() {   # [<app> <page|object>]
+    local skip="${1:-}" kind="${2:-}" total=0 a p o
+    # "|", not a tab: read joins empty fields between tabs (whitespace).
+    while IFS='|' read -r a p o; do
+        [[ -n "$a" ]] || continue
+        if [[ -n "$p" && ! ( "$a" == "$skip" && "$kind" == page ) ]]; then total=$(( total + $(_cache_tmpfs_mb "$p") )); fi
+        if [[ -n "$o" && ! ( "$a" == "$skip" && "$kind" == object ) ]]; then total=$(( total + $(_cache_size_mb "$o") )); fi
+    done < <(vault_read apps.json 2>/dev/null | jq -r 'to_entries[] | [.key,
+            (if ((.value.page_cache.enabled // false) == true and (.value.page_cache.storage // "") == "memory") then (.value.page_cache.size // "256m") else "" end),
+            (if ((.value.object_cache.enabled // false) == true) then (.value.object_cache.memory // "64mb") else "" end)] | map(tostring) | join("|")' 2>/dev/null || true)
+    echo "$total"
+}
+
+# Whether <need> MB more fit in the share of the RAM for caches: says why
+# not and returns 1; warns about a small server or one without swap. Quiet
+# with --quiet (a vhost written again, an import).
+cache_memory_check() {   # <app> <page|object> <need MB> [--quiet]
+    local app="$1" kind="$2" need="$3" quiet="${4:-}" ram limit others total
+    ram=$(_cache_ram_mb); [[ "$ram" =~ ^[0-9]+$ ]] || ram=0
+    (( ram > 0 )) || return 0
+    limit=$(( ram * CACHE_MEMORY_SHARE / 100 ))
+    others=$(cache_memory_committed_mb "$app" "$kind")
+    total=$(( others + need ))
+    if (( total > limit )); then
+        [[ "$quiet" == --quiet ]] || error "In memory, the caches of this server would take ${total} MB of its ${ram} MB of RAM — more than the ${CACHE_MEMORY_SHARE}% (${limit} MB) Cipi lets them have. Give it less (${need} MB asked, ${others} MB taken by the others) or keep it on disk"
+        return 1
+    fi
+    if [[ "$quiet" != --quiet ]]; then
+        (( ram < 2048 )) && warn "This server has ${ram} MB of RAM: what a cache keeps in memory is taken from PHP-FPM and MariaDB"
+        [[ "$(_cache_swap_mb)" == 0 ]] && warn "No swap on this server: what is in memory cannot be moved out when the RAM runs short"
+    fi
+    return 0
+}
+
+# The name systemd gives the mount of the app's folder: var-cache-nginx-cipi-<app>.mount.
+_cache_unit_name() {   # <app>
+    local p; p=$(_cache_dir "$1"); p="${p#/}"
+    if [[ "$p" =~ ^[A-Za-z0-9_/]+$ ]]; then printf '%s.mount\n' "${p//\//-}"; return 0; fi
+    command -v systemd-escape >/dev/null 2>&1 || return 1
+    systemd-escape --path --suffix=mount -- "/${p}"
+}
+
+_cache_unit_file() {   # <app>
+    local n; n=$(_cache_unit_name "$1") || return 1
+    printf '%s/%s\n' "$CACHE_UNIT_DIR" "$n"
+}
+
+_cache_wants_memory() {   # <app>
+    cache_enabled "$1" && [[ "$(cache_storage "$1")" == memory && -n "$(cache_app_kind "$1")" ]]
+}
+
+_cache_mount_unit_text() {   # <app>
+    local app="$1" dir mb uid gid nuser
+    dir=$(_cache_dir "$app"); nuser=$(_cache_nginx_user)
+    uid=$(id -u "$nuser" 2>/dev/null) || return 1
+    gid=$(id -g "$nuser" 2>/dev/null) || return 1
+    mb=$(_cache_tmpfs_mb "$(cache_size "$app")")
+    cat <<EOF
+# Managed by Cipi (cipi cache ${app} storage memory) — removed by
+# \`cipi cache ${app} storage disk\`, \`off\` and with the app. The page cache
+# of ${app} in RAM: ${mb} MB at most, its size and room for what nginx writes
+# before its cache manager deletes the oldest pages. Empty after a reboot.
+[Unit]
+Description=Cipi page cache of ${app}, in memory
+Documentation=https://cipi.sh/docs/page-cache
+Before=nginx.service
+
+[Mount]
+What=tmpfs
+Where=${dir}
+Type=tmpfs
+Options=size=${mb}m,mode=0700,uid=${uid},gid=${gid},noexec,nosuid,nodev
+LazyUnmount=yes
+
+[Install]
+WantedBy=local-fs.target
+EOF
+}
+
+# Unmounts the app's tmpfs and removes its unit. What it held goes with it.
+_cache_storage_unmount() {   # <app>
+    local app="$1" dir file unit
+    dir=$(_cache_dir "$app")
+    file=$(_cache_unit_file "$app" 2>/dev/null) || file=""
+    unit="${file##*/}"
+    if [[ -n "$file" && ( -f "$file" || -L "$file" ) ]]; then
+        systemctl disable --now "$unit" >/dev/null 2>&1 || true
+        rm -f -- "$file"
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    if _cache_is_mount "$dir"; then
+        umount -l -- "$dir" 2>/dev/null || true
+    fi
+    return 0
+}
+
+# The tmpfs is there when the app keeps its pages in memory, and gone when it
+# does not; called each time the vhost is written (cache_render), before the
+# zone, which says min_free when the folder is a tmpfs. Idempotent. 1 when it
+# should be mounted and is not: the pages are kept on disk meanwhile.
+_cache_storage_ensure() {   # <app>
+    local app="$1" dir file unit tmp changed=0 need
+    dir=$(_cache_dir "$app")
+    if ! _cache_wants_memory "$app"; then
+        _cache_storage_unmount "$app"
+        return 0
+    fi
+    command -v systemctl >/dev/null 2>&1 || return 1
+    file=$(_cache_unit_file "$app") || return 1
+    unit="${file##*/}"
+    if ! _cache_is_mount "$dir"; then
+        # A first mount: on this server's RAM (an imported app, a size given
+        # elsewhere), quietly — the explicit commands said why already.
+        need=$(_cache_tmpfs_mb "$(cache_size "$app")")
+        cache_memory_check "$app" page "$need" --quiet || return 1
+    fi
+    tmp=$(mktemp) || return 1
+    if ! _cache_mount_unit_text "$app" > "$tmp"; then rm -f "$tmp"; return 1; fi
+    if [[ -L "$file" ]] || ! cmp -s "$tmp" "$file" 2>/dev/null; then
+        rm -f -- "$file"
+        install -d -m 755 "$CACHE_UNIT_DIR" 2>/dev/null || true
+        install -m 644 "$tmp" "$file" 2>/dev/null || { rm -f "$tmp"; return 1; }
+        changed=1
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    rm -f "$tmp"
+    if _cache_is_mount "$dir"; then
+        # Mounted already: only the size can be new, and a remount keeps the
+        # pages. One that does not fit what is there now (a smaller size) is
+        # made after emptying it.
+        if (( changed )); then
+            if ! systemctl reload "$unit" >/dev/null 2>&1; then
+                _cache_as_nginx find "$dir" -xdev -mindepth 1 -delete 2>/dev/null || true
+                systemctl reload "$unit" >/dev/null 2>&1 || true
+            fi
+        fi
+        systemctl enable "$unit" >/dev/null 2>&1 || true
+        return 0
+    fi
+    # What was cached on disk would stay under the mount, hidden, taking space.
+    if [[ -d "$dir" && ! -L "$dir" && -n "$(ls -A -- "$dir" 2>/dev/null)" ]]; then
+        if _cache_trash_move "$app" >/dev/null; then _cache_trash_sweep_later; fi
+    fi
+    systemctl enable --now "$unit" >/dev/null 2>&1 || true
+    _cache_is_mount "$dir"
+}
+
 # ── purge: some pages, not all ───────────────────────────────
 #
-# A page is kept under the key  $scheme$request_method$host$request_uri  and
-# every file of the zone starts with a "KEY: …" line. A purge deletes the
-# files whose key is one of the pages asked for:
+# A page is kept under the key  $scheme$request_method$host$cipi_cache_key_uri
+# — the URI as it was asked for, or the path and ?cipi-tracking for a link
+# with tracking parameters only — and every file of the zone starts with a
+# "KEY: …" line. A purge deletes the files whose key is one of the pages
+# asked for:
 #
 #   /blog/hello-world/          that page — http and https, GET and HEAD, every
 #                               domain and alias of the app, and its variants
-#                               with a query string (a link with ?utm_source=…
-#                               is kept apart, and is the same page)
+#                               with a query string (the copy that answers its
+#                               links with ?fbclid=…, ?utm_source=…)
 #   /blog/*                     every page whose path starts so
 #   https://www.example.com/x/  that page on that host only (a host of the app)
 #
@@ -488,6 +864,7 @@ cache_after_deploy() {   # <app>
 cache_remove_app() {   # <app>
     _cache_app_ok "${1:-}" || return 0
     rm -f "$(_cache_zone_file "$1")" 2>/dev/null || true
+    _cache_storage_unmount "$1"
     rm -rf "${CACHE_ROOT:?}/${1}" 2>/dev/null || true
 }
 
@@ -520,11 +897,17 @@ _cache_excludes_json() {   # <app>
 }
 
 _cache_status_json() {   # <app>
-    local app="$1" kind files bytes active=false
+    local app="$1" kind files bytes active=false storage in_memory=false
     kind=$(cache_app_kind "$app")
     read -r files bytes <<< "$(cache_usage "$app")"
     cache_enabled "$app" && grep -qE "(fastcgi|proxy)_cache cipi_${app};" "${CACHE_SITES_DIR}/${app}" 2>/dev/null && active=true
+    storage=$(cache_storage "$app")
+    _cache_is_mount "$(_cache_dir "$app")" && in_memory=true
     jq -n --arg app "$app" --arg kind "$kind" --arg ttl "$(cache_ttl "$app")" --arg size "$(cache_size "$app")" \
+        --arg storage "$storage" --argjson in_memory "$in_memory" \
+        --argjson memory_mb "$(_cache_tmpfs_mb "$(cache_size "$app")")" \
+        --argjson ram_mb "$(_cache_ram_mb)" --argjson limit_mb "$(cache_memory_limit_mb)" \
+        --argjson committed_mb "$(cache_memory_committed_mb "$app" page)" --argjson share "$CACHE_MEMORY_SHARE" \
         --argjson enabled "$(cache_enabled "$app" && echo true || echo false)" \
         --argjson cod "$(cache_clear_on_deploy "$app" && echo true || echo false)" \
         --argjson active "$active" --argjson files "$files" --argjson bytes "$bytes" \
@@ -534,6 +917,8 @@ _cache_status_json() {   # <app>
         --argjson exclude "$(_cache_excludes_json "$app")" --argjson exmax "$CACHE_EXCLUDE_MAX" \
         '{app: $app, supported: ($kind != ""), kind: (if $kind == "" then null else $kind end),
           enabled: $enabled, active: $active, ttl: $ttl, ttl_seconds: $ttl_s, size: $size,
+          storage: $storage, in_memory: $in_memory,
+          memory: {tmpfs_mb: $memory_mb, ram_mb: $ram_mb, share_percent: $share, limit_mb: $limit_mb, others_mb: $committed_mb},
           clear_on_deploy: $cod, exclude: $exclude, exclude_max: $exmax,
           files: $files, bytes: $bytes, path: $dir, suspended: $suspended,
           clear_command: ("sudo /usr/local/bin/cipi-cache-clear " + $app),
@@ -561,8 +946,15 @@ _cache_status() {   # <app> [--json]
         return 0
     fi
     read -r files bytes <<< "$(cache_usage "$app")"
-    echo -e "  ${GREEN}on${NC}   pages kept ${BOLD}$(cache_ttl "$app")${NC}, up to $(cache_size "$app") on disk  ${DIM}(${kind}_cache, $(_cache_dir "$app"))${NC}"
+    local where="on disk"
+    if [[ "$(cache_storage "$app")" == memory ]]; then
+        if _cache_is_mount "$(_cache_dir "$app")"; then where="in memory"; else where="on disk ${YELLOW}(memory asked, not mounted)${NC}"; fi
+    fi
+    echo -e "  ${GREEN}on${NC}   pages kept ${BOLD}$(cache_ttl "$app")${NC}, up to $(cache_size "$app") ${where}  ${DIM}(${kind}_cache, $(_cache_dir "$app"))${NC}"
     echo -e "  Now: ${files} page(s), $(_cache_human "$bytes")"
+    if [[ "$where" == "in memory" ]]; then
+        echo -e "  ${DIM}A tmpfs of $(_cache_tmpfs_mb "$(cache_size "$app")") MB, empty after a reboot — back on disk: cipi cache ${app} storage disk${NC}"
+    fi
     if cache_clear_on_deploy "$app"; then
         echo -e "  Emptied after every successful deploy and rollback"
     else
@@ -593,19 +985,24 @@ _cache_list() {
         echo -e "  ${DIM}No apps.${NC}\n"; return 0
     fi
     tbl_start
-    tbl_head "APP" "CACHE" "KEPT" "PAGES" "ON DISK"
-    local en ttl files bytes sup
-    while IFS=$'\t' read -r app en ttl files bytes sup; do
+    tbl_head "APP" "CACHE" "KEPT" "IN" "PAGES" "SIZE"
+    local en ttl files bytes sup store inmem where
+    while IFS=$'\t' read -r app en ttl files bytes sup store inmem; do
         if [[ "$sup" != "true" ]]; then
-            tbl_row "$app" "${DIM}n/a (Node)${NC}" "—" "—" "—"
+            tbl_row "$app" "${DIM}n/a (Node)${NC}" "—" "—" "—" "—"
         elif [[ "$en" == "true" ]]; then
-            tbl_row "$app" "${GREEN}on${NC}" "$ttl" "$files" "$(_cache_human "$bytes")"
+            where="disk"
+            if [[ "$store" == memory ]]; then if [[ "$inmem" == true ]]; then where="memory"; else where="${YELLOW}disk*${NC}"; fi; fi
+            tbl_row "$app" "${GREEN}on${NC}" "$ttl" "$where" "$files" "$(_cache_human "$bytes")"
         else
-            tbl_row "$app" "${DIM}off${NC}" "—" "—" "—"
+            tbl_row "$app" "${DIM}off${NC}" "—" "—" "—" "—"
         fi
-    done < <(jq -r '.[] | [.app, (.enabled | tostring), .ttl, (.files | tostring), (.bytes | tostring), (.supported | tostring)] | @tsv' <<< "$rows")
+    done < <(jq -r '.[] | [.app, (.enabled | tostring), .ttl, (.files | tostring), (.bytes | tostring), (.supported | tostring), (.storage // "disk"), (.in_memory // false | tostring)] | @tsv' <<< "$rows")
     tbl_print
-    echo -e "  ${DIM}cipi cache <app> on [--ttl=10m] · off · ttl <time> · clear · exclude add '/cart*'${NC}\n"
+    if jq -e 'any(.[]; .enabled == true and .storage == "memory" and .in_memory != true)' <<< "$rows" >/dev/null 2>&1; then
+        echo -e "  ${YELLOW}disk*${NC} ${DIM}memory asked, not mounted — the pages are kept on disk meanwhile (cipi cache <app> storage)${NC}"
+    fi
+    echo -e "  ${DIM}cipi cache <app> on [--ttl=10m] · off · ttl <time> · storage memory|disk · clear · exclude add '/cart*'${NC}\n"
 }
 
 # Saves the settings ($2: a jq filter on the app's page_cache), writes the
@@ -638,12 +1035,32 @@ _cache_need_supported() {
     fi
 }
 
+# "on disk", "in memory": where <storage> keeps the pages, for a message.
+_cache_where() { [[ "${1:-}" == memory ]] && echo "in memory" || echo "on disk"; }
+
+# "memory", "disk" from what a user may type; nothing when it is neither.
+_cache_storage_word() {
+    case "${1:-}" in
+        memory|ram|tmpfs) echo memory ;;
+        disk) echo disk ;;
+    esac
+}
+
+# Before the pages go in memory: systemd is there to mount it, the RAM has room.
+_cache_memory_preflight() {   # <app> <size>
+    if ! command -v systemctl >/dev/null 2>&1; then
+        error "The page cache in memory is a tmpfs mounted by systemd, and this server has no systemctl — keep it on disk"
+        return 1
+    fi
+    cache_memory_check "$1" page "$(_cache_tmpfs_mb "$2")"
+}
+
 _cache_on() {
     local app="$1"; shift
-    unset ARG_ttl ARG_size ARG_deploy_clear ARG_no_deploy_clear ARG_exclude 2>/dev/null || true
+    unset ARG_ttl ARG_size ARG_deploy_clear ARG_no_deploy_clear ARG_exclude ARG_storage 2>/dev/null || true
     parse_args "$@"
     _cache_need_supported "$app"
-    local ttl size cod was=false ex ex_now
+    local ttl size cod was=false ex ex_now storage storage_now
     ex_now=$(_cache_excludes_json "$app"); ex="$ex_now"
     # --exclude=/cart*,/checkout* is the whole list; --exclude= is none.
     if [[ -n "${ARG_exclude+x}" ]]; then
@@ -656,30 +1073,43 @@ _cache_on() {
     cod=$(cache_clear_on_deploy "$app" && echo true || echo false)
     [[ "${ARG_deploy_clear:-}" == "true" ]] && cod=true
     [[ "${ARG_no_deploy_clear:-}" == "true" ]] && cod=false
+    storage_now=$(cache_storage "$app"); storage="$storage_now"
+    if [[ -n "${ARG_storage:-}" ]]; then
+        storage=$(_cache_storage_word "$ARG_storage")
+        [[ -n "$storage" ]] || { error "Invalid --storage '${ARG_storage}' — memory or disk"; exit 1; }
+    fi
     cache_enabled "$app" && was=true
     if [[ "$was" == true && "$ttl" == "$(cache_ttl "$app")" && "$size" == "$(cache_size "$app")" && "$ex" == "$ex_now" \
-          && "$cod" == "$(cache_clear_on_deploy "$app" && echo true || echo false)" ]]; then
-        info "The page cache of '${app}' is on already (pages kept ${ttl})"
+          && "$storage" == "$storage_now" && "$cod" == "$(cache_clear_on_deploy "$app" && echo true || echo false)" ]]; then
+        info "The page cache of '${app}' is on already (pages kept ${ttl}, $(_cache_where "$storage"))"
         return 0
     fi
-    _cache_apply "$app" '.enabled = true | .ttl = $ttl | .size = $size | .clear_on_deploy = $cod | .exclude = $ex' \
-        --arg ttl "$ttl" --arg size "$size" --argjson cod "$cod" --argjson ex "$ex" || exit 1
+    if [[ "$storage" == memory ]]; then _cache_memory_preflight "$app" "$size" || exit 1; fi
+    _cache_apply "$app" '.enabled = true | .ttl = $ttl | .size = $size | .clear_on_deploy = $cod | .exclude = $ex | .storage = $storage' \
+        --arg ttl "$ttl" --arg size "$size" --argjson cod "$cod" --argjson ex "$ex" --arg storage "$storage" || exit 1
+    if [[ "$storage" == memory ]] && ! _cache_is_mount "$(_cache_dir "$app")"; then
+        _cache_apply "$app" '.storage = "disk"' >/dev/null 2>&1 || true
+        storage=disk
+        warn "The memory for the cache of '${app}' could not be mounted (journalctl -u $(_cache_unit_name "$app")) — its pages are kept on disk"
+    fi
     _cache_sudoers_ensure "$app" || warn "Could not add cipi-cache-clear to /etc/sudoers.d/cipi-${app} — the app's user cannot empty the cache itself (cipi cache ${app} clear still does)"
-    log_action "PAGE CACHE ON: ${app} ttl=${ttl} size=${size} exclude=$(jq -r 'join(",")' <<< "$ex")"
+    log_action "PAGE CACHE ON: ${app} ttl=${ttl} size=${size} storage=${storage} exclude=$(jq -r 'join(",")' <<< "$ex")"
     if [[ "$was" == true ]]; then
-        success "Page cache of '${app}': pages kept ${ttl}, up to ${size} on disk$(_cache_exclude_tail "$ex")"
+        success "Page cache of '${app}': pages kept ${ttl}, up to ${size} $(_cache_where "$storage")$(_cache_exclude_tail "$ex")"
         return 0
     fi
     cipi_notify \
         "Cipi page cache on: ${app} on $(hostname)" \
         "The nginx page cache was turned on for an app.\n\nServer: $(hostname)\nApp: ${app}\nDomain: $(app_get "$app" domain)\nPages kept: ${ttl}\nTime: $(notify_now)" \
         app_cache
-    success "Page cache on for '${app}' — pages kept ${ttl}, up to ${size} on disk$(_cache_exclude_tail "$ex")"
+    success "Page cache on for '${app}' — pages kept ${ttl}, up to ${size} $(_cache_where "$storage")$(_cache_exclude_tail "$ex")"
     echo -e "  ${DIM}Not cached: signed-in visitors, carts, admin pages, query strings, anything the app marks private.${NC}"
     echo -e "  ${DIM}A path of your own to keep out: ${CYAN}cipi cache ${app} exclude add '/cart*'${NC}"
     echo -e "  ${DIM}Check: curl -sI https://$(app_get "$app" domain)/ | grep -i x-cache-status   (MISS first, HIT after)${NC}"
     if [[ "$(app_get "$app" custom)" != "true" ]]; then
         echo -e "  ${DIM}A Laravel app marks its responses \"no-cache, private\": only those it marks public are cached (the cache.headers middleware).${NC}"
+    elif [[ "$(app_get "$app" runtime)" != "node" ]]; then
+        echo -e "  ${DIM}WordPress: the plugin that purges what a change touches — github.com/cipi-sh/cache-wp; and for what is never cached (wp-admin, carts): ${CYAN}cipi cache ${app} object on${NC}"
     fi
     if [[ "$(app_get "$app" suspended)" == "true" ]]; then warn "'${app}' is suspended — the cache starts with: cipi app unsuspend ${app}"; fi
 }
@@ -690,8 +1120,10 @@ _cache_off() {
         info "The page cache of '${app}' is off already"
         return 0
     fi
+    # Counted first: a cache in memory is unmounted with the vhost.
+    read -r n _ <<< "$(cache_usage "$app")"
     _cache_apply "$app" '.enabled = false' || exit 1
-    n=$(cache_clear "$app" 2>/dev/null || echo 0)
+    cache_clear "$app" >/dev/null 2>&1 || true
     rm -rf "${CACHE_ROOT:?}/${app}" 2>/dev/null || true
     log_action "PAGE CACHE OFF: ${app}"
     cipi_notify \
@@ -699,6 +1131,49 @@ _cache_off() {
         "The nginx page cache was turned off for an app.\n\nServer: $(hostname)\nApp: ${app}\nDomain: $(app_get "$app" domain)\nTime: $(notify_now)" \
         app_cache
     success "Page cache off for '${app}' — ${n} cached page(s) deleted, every request runs PHP again"
+}
+
+# cipi cache <app> storage [memory|disk]: where the pages are kept. With the
+# cache off it is kept for when it is turned on.
+_cache_storage_cmd() {   # <app> [memory|disk]
+    local app="$1" arg="${2:-}" want now dir
+    now=$(cache_storage "$app"); dir=$(_cache_dir "$app")
+    if [[ -z "$arg" || "$arg" == --* ]]; then
+        echo -e "  The page cache of '${app}' is kept ${BOLD}$(_cache_where "$now")${NC}$(cache_enabled "$app" || echo " ${DIM}(the cache is off)${NC}")"
+        if [[ "$now" == memory ]] && cache_enabled "$app" && ! _cache_is_mount "$dir"; then
+            warn "Memory was asked and is not mounted: the pages are on disk meanwhile (journalctl -u $(_cache_unit_name "$app"))"
+        fi
+        echo -e "  ${DIM}cipi cache ${app} storage memory   — a tmpfs of its own: for a slow or shared disk${NC}"
+        echo -e "  ${DIM}cipi cache ${app} storage disk     — the default: the kernel keeps the pages read most in RAM already${NC}"
+        return 0
+    fi
+    want=$(_cache_storage_word "$arg")
+    [[ -n "$want" ]] || { error "Use: cipi cache ${app} storage memory|disk"; exit 1; }
+    _cache_need_supported "$app"
+    if [[ "$want" == "$now" ]] && { [[ "$want" == disk ]] || ! cache_enabled "$app" || _cache_is_mount "$dir"; }; then
+        info "The page cache of '${app}' is kept $(_cache_where "$want") already"
+        return 0
+    fi
+    if [[ "$want" == memory ]]; then _cache_memory_preflight "$app" "$(cache_size "$app")" || exit 1; fi
+    if cache_enabled "$app"; then
+        _cache_apply "$app" '.storage = $s' --arg s "$want" || exit 1
+        if [[ "$want" == memory ]] && ! _cache_is_mount "$dir"; then
+            _cache_apply "$app" '.storage = "disk"' >/dev/null 2>&1 || true
+            error "Could not mount the memory for the cache of '${app}' (journalctl -u $(_cache_unit_name "$app")) — its pages stay on disk"
+            exit 1
+        fi
+    else
+        vault_read apps.json | jq --arg a "$app" --arg s "$want" '.[$a].page_cache = ((.[$a].page_cache // {}) | .storage = $s)' | vault_write apps.json
+        ensure_apps_json_api_access
+    fi
+    log_action "PAGE CACHE STORAGE: ${app} ${want}"
+    if ! cache_enabled "$app"; then
+        success "The page cache of '${app}' will keep its pages $(_cache_where "$want") — when it is turned on (cipi cache ${app} on)"
+    elif [[ "$want" == memory ]]; then
+        success "The page cache of '${app}' is in memory — a tmpfs of $(_cache_tmpfs_mb "$(cache_size "$app")") MB, empty now and after a reboot"
+    else
+        success "The page cache of '${app}' is on disk again — its memory was freed, the pages are cached again as they are asked for"
+    fi
 }
 
 _cache_ttl_cmd() {
@@ -724,12 +1199,16 @@ _cache_ttl_cmd() {
 
 _cache_size_cmd() {
     local app="$1" size="${2:-}"
+    local where; where=$(_cache_where "$(cache_storage "$app")")
     if [[ -z "$size" || "$size" == --* ]]; then
-        echo -e "  The cache of '${app}' may take ${BOLD}$(cache_size "$app")${NC} on disk"
+        echo -e "  The cache of '${app}' may take ${BOLD}$(cache_size "$app")${NC} ${where}"
         return 0
     fi
     cache_size_valid "$size" || { error "Invalid size '${size}' — megabytes or gigabytes, 16m to 100g (256m, 2g)"; exit 1; }
     [[ "$size" == "$(cache_size "$app")" ]] && { info "The cache of '${app}' may take ${size} already"; return 0; }
+    if cache_enabled "$app" && [[ "$(cache_storage "$app")" == memory ]]; then
+        cache_memory_check "$app" page "$(_cache_tmpfs_mb "$size")" || exit 1
+    fi
     if cache_enabled "$app"; then
         _cache_apply "$app" '.size = $size' --arg size "$size" || exit 1
     else
@@ -737,7 +1216,7 @@ _cache_size_cmd() {
         ensure_apps_json_api_access
     fi
     log_action "PAGE CACHE SIZE: ${app} ${size}"
-    success "The cache of '${app}' may take ${size} on disk"
+    success "The cache of '${app}' may take ${size} ${where}"
 }
 
 # ", never cached: /cart* /feed" — or nothing.
@@ -942,6 +1421,11 @@ cache_command() {
         clear|flush)          _cache_clear_cmd "$app" ;;
         purge)                _cache_purge_cmd "$app" "$@" ;;
         exclude|excludes)     _cache_exclude_cmd "$app" "$@" ;;
-        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | clear | purge <path|url>… | exclude [add|remove|set <path>…] | status [--json]"; exit 1 ;;
+        storage)              _cache_storage_cmd "$app" "$@" ;;
+        object|object-cache)
+            # shellcheck source=/dev/null
+            declare -f ocache_command >/dev/null 2>&1 || source "${CIPI_LIB}/object-cache.sh"
+            ocache_command "$app" "$@" ;;
+        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | storage memory|disk | clear | purge <path|url>… | exclude [add|remove|set <path>…] | object [on|off|memory|flush|status] | status [--json]"; exit 1 ;;
     esac
 }

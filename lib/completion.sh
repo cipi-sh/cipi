@@ -443,17 +443,24 @@ _cipi_complete() {
         cache)
             case $pos in
                 1) sub="list $(_cipi_apps) --json" ;;
-                2) sub="on off ttl size clear exclude status --json" ;;
+                2) sub="on off ttl size storage clear purge exclude object status --json" ;;
                 3) case "$w2" in
-                       on)      sub="--ttl= --size= --exclude= --no-deploy-clear --deploy-clear" ;;
+                       on)      sub="--ttl= --size= --storage= --exclude= --no-deploy-clear --deploy-clear" ;;
                        ttl)     sub="30s 5m 10m 1h 1d" ;;
                        size)    sub="128m 256m 512m 1g" ;;
+                       storage) sub="memory disk" ;;
                        exclude) sub="add remove set --json" ;;
+                       object)  sub="on off memory flush status --json" ;;
                        status)  sub="--json" ;;
                    esac ;;
                 *) case "$w2" in
-                       on)      sub="--ttl= --size= --exclude= --no-deploy-clear --deploy-clear" ;;
+                       on)      sub="--ttl= --size= --storage= --exclude= --no-deploy-clear --deploy-clear" ;;
                        exclude) [[ "${words[vi+3]:-}" == remove ]] && sub="--all" ;;
+                       object)  case "${words[vi+3]:-}" in
+                                    on) sub="--memory=" ;;
+                                    memory) sub="64mb 128mb 256mb 512mb 1gb" ;;
+                                    status) sub="--json" ;;
+                                esac ;;
                    esac ;;
             esac ;;
 

@@ -61,7 +61,8 @@
 #
 # Emptied by `cipi cache <app> clear`, by the panel, after every successful
 # deploy and rollback, and — as the app's own user, for a recipe, a script or
-# a plugin — by `sudo /usr/local/bin/cipi-cache-clear <app>`.
+# a plugin — by `sudo /usr/local/bin/cipi-cache-clear <app>`. The same user
+# reads how its cache is set up with `… cipi-cache-clear <app> --status`.
 #############################################
 
 # The time of a notification is common.sh's (and follows `cipi notification
@@ -923,6 +924,36 @@ _cache_status_json() {   # <app>
           files: $files, bytes: $bytes, path: $dir, suspended: $suspended,
           clear_command: ("sudo /usr/local/bin/cipi-cache-clear " + $app),
           purge_command: ("sudo /usr/local/bin/cipi-cache-clear " + $app + " /a-page/ /a-section/*")}'
+}
+
+# What an app may read about its own cache, as its own user, through
+# `sudo /usr/local/bin/cipi-cache-clear <app> --status`: how it is set up and
+# what it holds now — for a plugin to show, for a script to check. The app's
+# own part of the status and nothing else: not the server's RAM, not what the
+# other apps keep in memory, no path of the server. It reads, and only reads:
+# the app's settings, its vhost, its folder (counted as nginx's user).
+cache_status_own_json() {   # <app>
+    local app="$1" kind files bytes active=false in_memory=false version
+    _cache_app_ok "$app" || return 1
+    kind=$(cache_app_kind "$app")
+    read -r files bytes <<< "$(cache_usage "$app")"
+    cache_enabled "$app" && grep -qE "(fastcgi|proxy)_cache cipi_${app};" "${CACHE_SITES_DIR}/${app}" 2>/dev/null && active=true
+    _cache_is_mount "$(_cache_dir "$app")" && in_memory=true
+    version=$(tr -d '[:space:]' < "${CIPI_CONFIG:-/etc/cipi}/version" 2>/dev/null || true)
+    [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || version=""
+    jq -nc --arg app "$app" --arg version "$version" --arg kind "$kind" \
+        --arg ttl "$(cache_ttl "$app")" --argjson ttl_s "$(cache_ttl_seconds "$(cache_ttl "$app")")" \
+        --arg size "$(cache_size "$app")" --arg storage "$(cache_storage "$app")" --argjson in_memory "$in_memory" \
+        --argjson enabled "$(cache_enabled "$app" && echo true || echo false)" --argjson active "$active" \
+        --argjson cod "$(cache_clear_on_deploy "$app" && echo true || echo false)" \
+        --argjson exclude "$(_cache_excludes_json "$app")" --argjson exmax "$CACHE_EXCLUDE_MAX" \
+        --argjson files "$files" --argjson bytes "$bytes" \
+        --argjson suspended "$([[ "$(app_get "$app" suspended)" == "true" ]] && echo true || echo false)" \
+        '{app: $app, cipi: (if $version == "" then null else $version end),
+          supported: ($kind != ""), kind: (if $kind == "" then null else $kind end),
+          enabled: $enabled, active: $active, ttl: $ttl, ttl_seconds: $ttl_s, size: $size,
+          storage: $storage, in_memory: $in_memory, clear_on_deploy: $cod,
+          exclude: $exclude, exclude_max: $exmax, files: $files, bytes: $bytes, suspended: $suspended}'
 }
 
 _cache_human() {   # <bytes>

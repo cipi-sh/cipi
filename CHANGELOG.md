@@ -4,6 +4,21 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.22.1] — 2026-11-29
+
+**HTTP/2 and HTTP/3 turn on from the panel.** On some servers *Turn on* in the Firewall tab ended with `/opt/cipi/lib/nginx.sh: line 995: /etc/nginx/conf.d/cipi-http2.conf.tmp: Read-only file system` and `Could not write /etc/nginx/conf.d/cipi-http2.conf`, and nothing changed. HTTP/3 the same.
+
+### Fixed
+
+- **`cipi nginx http2|http3 on|off` on a read-only `/etc/nginx`.** The panel runs `sudo cipi …` from php-fpm. Where that unit sees `/etc` read-only — systemd's `ProtectSystem=` or `ReadOnlyPaths=` give it a mount namespace of its own, where `/etc` is read-only for it alone and fine from a shell — or where the kernel remounted `/` read-only after a disk error, every other command of Cipi that writes there tries a remount first (`vault_write`, `cipi basicauth`, `cipi smtp`, `cipi php switch`, `cipi api ip-whitelist`). These four wrote at once.
+  - They now check `conf.d` (and HTTP/3 the vhosts' directory) before the first file, with the same remount (`_cipi_remount_rw`).
+  - When the remount cannot happen: one error that names the directory, the mount, the remount's own words and the cause — the unit whose sandbox it is, with `systemctl show <unit> -p ProtectSystem -p ReadOnlyPaths`, or the disk, with `dmesg` and `mount -o remount,rw /`. Nothing written, nginx not reloaded, and no bash line number.
+- No change to the panel or its API: the message reaches the Firewall tab as soon as the server runs this release (`sudo cipi self-update`, or the nightly update).
+
+### Tests
+
+- `tests/verify-5.22.1.sh` (new): on and off of both over a real read-only bind mount in a mount namespace of its own (`unshare -m`, what `ProtectSystem` makes); a remount that is refused, in a namespace and on the disk; only the vhosts' directory read-only; and the same commands where nothing is read-only. The mount checks need root.
+
 ## [5.22.0] — 2026-11-29
 
 **Backups run again.** From 5.19.1 to 5.21.0 `cipi backup run` stopped at its first step on a server that had a backup profile: on those versions no backup was made — not the scheduled ones, not one started by hand or from the panel (#577). This release fixes it, and at the update runs the profiles that are behind.

@@ -988,6 +988,45 @@ _nginx_proto_reason() {
         | tr -d '\000-\010\013-\037\177' | cut -c1-300 | sed 's/^/  /' >&2 || true
 }
 
+# ── Where nginx's files are written ───────────────────────────
+# `nginx http2|http3 on|off` write in conf.d (and HTTP/3 in sites-available).
+# When that cannot happen the answer is not bash's "Read-only file system" and
+# a line number: the first thing tried is what the other commands try (the
+# kernel remounts / read-only after a disk error — remount it), and what is
+# left is told with its cause. Two causes look the same from inside (EROFS):
+# a root filesystem gone read-only, or a caller in a mount namespace of its
+# own — a systemd unit with ProtectSystem= / ReadOnlyPaths= (php-fpm
+# hardened by hand: the panel runs `sudo cipi …` from it) — where /etc is
+# read-only for that process alone, and fine from a shell on the same server.
+_nginx_proto_writable() {   # <dir> … — 0 when every one takes a file; says why when one does not
+    local d mine init unit mnt
+    for d in "$@"; do
+        _cipi_path_writable "$d" && continue
+        _cipi_remount_rw "$d" >/dev/null 2>&1 || _cipi_remount_rw / >/dev/null 2>&1 || true
+        _cipi_path_writable "$d" && continue
+        error "Cannot write in ${d}: it is read-only — nothing changed"
+        if command -v findmnt >/dev/null 2>&1; then
+            mnt=$(findmnt -n -o SOURCE,TARGET,OPTIONS --target "$d" 2>/dev/null | head -1) || true
+            [[ -n "$mnt" ]] && echo "  Mount: ${mnt}" >&2
+        fi
+        [[ -n "${_CIPI_REMOUNT_ERR:-}" ]] && echo "  Remount read-write failed: ${_CIPI_REMOUNT_ERR}" >&2
+        mine=$(readlink "${_NGINX_PROC}/self/ns/mnt" 2>/dev/null) || mine=""
+        init=$(readlink "${_NGINX_PROC}/1/ns/mnt" 2>/dev/null) || init=""
+        if [[ -n "$mine" && -n "$init" && "$mine" != "$init" ]]; then
+            unit=$(grep -oE '[^/]+\.service' "${_NGINX_PROC}/self/cgroup" 2>/dev/null | head -1) || unit=""
+            echo "  This command runs in a mount namespace of its own${unit:+ (started by ${unit})}: /etc is read-only for it alone —" >&2
+            echo "  systemd ProtectSystem= or ReadOnlyPaths= on that unit. The panel and its API run cipi from php-fpm, which must" >&2
+            echo "  not sandbox /etc/nginx. Check: systemctl show ${unit:-<unit>} -p ProtectSystem -p ReadOnlyPaths" >&2
+            echo "  (drop-ins: /etc/systemd/system/${unit:-<unit>}.d/), or run this command from a shell on the server." >&2
+        else
+            echo "  The kernel remounts / read-only after a disk error. Check:" >&2
+            echo "    dmesg | grep -iE 'remount|read-only|I/O error'    then    mount -o remount,rw /" >&2
+        fi
+        return 1
+    done
+    return 0
+}
+
 # ── HTTP/2 ────────────────────────────────────────────────────
 
 _nginx_http2_write() {
@@ -1013,6 +1052,7 @@ _nginx_http2_on() {
     if ! nginx -t >/dev/null 2>&1; then
         error "nginx configuration is already invalid — fix it first (nginx -t)"; exit 1
     fi
+    _nginx_proto_writable "$(dirname "$CIPI_NGINX_HTTP2_CONF")" || exit 1
     _nginx_http2_write || { rm -f "${CIPI_NGINX_HTTP2_CONF}.tmp"; error "Could not write ${CIPI_NGINX_HTTP2_CONF}"; exit 1; }
     if ! out=$(nginx -t 2>&1); then
         # Nothing of nginx's is left unable to reload: the file goes, the rest never changed.
@@ -1036,6 +1076,7 @@ _nginx_http2_off() {
     if ! nginx_http2_enabled; then
         info "HTTP/2 is already off"
     else
+        _nginx_proto_writable "$(dirname "$CIPI_NGINX_HTTP2_CONF")" || exit 1
         had=$(cat "$CIPI_NGINX_HTTP2_CONF" 2>/dev/null || true)
         rm -f "$CIPI_NGINX_HTTP2_CONF"
         if ! nginx -t >/dev/null 2>&1; then
@@ -1184,6 +1225,7 @@ _nginx_http3_on() {
         exit 1
     fi
 
+    _nginx_proto_writable "$(dirname "$CIPI_NGINX_HTTP3_CONF")" "$CIPI_NGINX_SITES" || exit 1
     bak=$(mktemp -d) || { error "mktemp failed"; exit 1; }
     _nginx_http3_save "$bak" || { rm -rf "${bak:?}"; error "Could not copy the vhosts aside — nothing changed"; exit 1; }
     if ! _nginx_http3_write; then
@@ -1262,6 +1304,7 @@ _nginx_http3_off() {
         return 0
     fi
 
+    _nginx_proto_writable "$(dirname "$CIPI_NGINX_HTTP3_CONF")" "$CIPI_NGINX_SITES" || exit 1
     bak=$(mktemp -d) || { error "mktemp failed"; exit 1; }
     _nginx_http3_save "$bak" || { rm -rf "${bak:?}"; error "Could not copy the vhosts aside — nothing changed"; exit 1; }
     rm -f "$CIPI_NGINX_HTTP3_CONF"

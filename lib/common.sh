@@ -326,7 +326,116 @@ nginx_vhost_apply_tls() {   # <vhost> <cert> <key> <redirect|plain> [log dir]
         }' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
     [[ -s "$tmp" ]] || { rm -f "$tmp"; return 1; }
     chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$f" || return 1
+    # HTTP/3 is on (cipi nginx http3): the vhost just written answers it too.
+    if nginx_http3_enabled; then nginx_vhost_http3 "$f" on || true; fi
+    return 0
+}
+
+# ── HTTP/2 and HTTP/3 (cipi nginx http2|http3, lib/nginx.sh) ──────
+# Both are off until turned on, and each is one setting for the whole server.
+#   HTTP/2  a file in conf.d with `http2 on;`: every HTTPS vhost nginx loads
+#           has it, and nothing is written in a vhost.
+#   HTTP/3  QUIC, on 443/udp. A file in conf.d opens that socket (its options
+#           are given once per address) and refuses a connection that names
+#           no app; every server block Cipi puts on :443 gets "listen 443
+#           quic;" next to "listen 443 ssl;", and the Alt-Svc header.
+# The lines of a vhost are written here, by one function, at `http3 on` and
+# at every rewrite of the vhost (nginx_vhost_apply_tls): what is on stays on.
+[[ -z "${CIPI_NGINX_HTTP2_CONF:-}" ]] && readonly CIPI_NGINX_HTTP2_CONF="/etc/nginx/conf.d/cipi-http2.conf"
+[[ -z "${CIPI_NGINX_HTTP3_CONF:-}" ]] && readonly CIPI_NGINX_HTTP3_CONF="/etc/nginx/conf.d/cipi-http3.conf"
+# "HTTP/3 answers on port 443 of this same name; remember it for a day." A
+# browser has no other way to find it: its first request is always over TCP.
+[[ -z "${CIPI_NGINX_ALT_SVC:-}" ]] && readonly CIPI_NGINX_ALT_SVC="add_header Alt-Svc 'h3=\":443\"; ma=86400' always;"
+
+nginx_http2_enabled() { [[ -f "$CIPI_NGINX_HTTP2_CONF" ]]; }
+nginx_http3_enabled() { [[ -f "$CIPI_NGINX_HTTP3_CONF" ]]; }
+
+# The HTTP/3 lines of a vhost: put in (on) or taken out (off). Only the server
+# blocks Cipi put on :443 are touched — the ones with "listen 443 ssl;" and
+# "listen [::]:443 ssl;" as nginx_vhost_apply_tls writes them:
+#   - "listen 443 quic;" and "listen [::]:443 quic;" after those two;
+#   - the Alt-Svc header after the include of the TLS settings, and after the
+#     add_header lines of each location that has its own: nginx gives a
+#     location the headers of its server only when it sets none itself (the
+#     HTML and the build assets of a static or SPA Node app).
+# A block on :80 only, and a vhost that is not written that way (by hand, by
+# certbot), are left as they are. Run again, it writes the same file.
+#   0 = the file is as asked, changed or not   1 = not read, or not written
+nginx_vhost_http3() {   # <vhost> on|off
+    local f="$1" want="$2" tmp
+    [[ -f "$f" ]] || return 1
+    [[ "$want" == "on" || "$want" == "off" ]] || return 1
+    tmp="${f}.cipi-h3"
+    awk -v want="$want" -v alt="$CIPI_NGINX_ALT_SVC" -v snip="$CIPI_NGINX_SSL_SNIPPET" '
+        # A line this function wrote: taken out first, so that "on" twice is "on" once.
+        function ours(s,   t) {
+            if (s == "    listen 443 quic;" || s == "    listen [::]:443 quic;") return 1
+            t = s; sub(/^[ ]+/, "", t)
+            return (t == alt)
+        }
+        # add_header inside a location (8 spaces or more).
+        function in_location(s) { return (s ~ /^        [ ]*add_header[ ]/) }
+        { if (!ours($0)) line[++n] = $0 }
+        END {
+            b = 0
+            for (i = 1; i <= n; i++) {
+                if (line[i] == "server {") b++
+                block[i] = b
+                if (i > 1 && line[i] == "    listen [::]:443 ssl;" && line[i - 1] == "    listen 443 ssl;") tls[b] = 1
+            }
+            for (i = 1; i <= n; i++) {
+                print line[i]
+                if (want != "on" || !(block[i] in tls)) continue
+                if (line[i] == "    listen [::]:443 ssl;") {
+                    print "    listen 443 quic;"
+                    print "    listen [::]:443 quic;"
+                } else if (line[i] == "    include " snip ";") {
+                    print "    " alt
+                } else if (in_location(line[i]) && !(i < n && in_location(line[i + 1]))) {
+                    indent = line[i]; sub(/add_header.*$/, "", indent)
+                    print indent alt
+                }
+            }
+        }' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    [[ -s "$tmp" ]] || { rm -f "$tmp"; return 1; }
+    if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 0; fi
+    chmod 644 "$tmp" 2>/dev/null || true
     mv -f "$tmp" "$f"
+}
+
+# 443/udp in the firewall is HTTP/3's, and Cipi's to open and close: open
+# while HTTP/3 is on and 80/443 are open to everyone. A Zero Trust lock (cipi
+# zt lock http, cipi zt tailscale|netbird lock http) closes it with them —
+# Cloudflare reaches an origin over TCP only, and the mesh interface is open
+# as a whole, so nothing is lost; left open, it would be a way to the apps
+# around the lock. Every lock closes it and every unlock opens it again.
+nginx_http3_ufw_open() {
+    command -v ufw >/dev/null 2>&1 || return 0
+    ufw allow 443/udp comment 'cipi-http3' >/dev/null 2>&1 || true
+    return 0
+}
+
+nginx_http3_ufw_close() {
+    command -v ufw >/dev/null 2>&1 || return 0
+    yes | ufw delete allow 443/udp >/dev/null 2>&1 || true
+    return 0
+}
+
+# Who keeps 80/443 closed to the world, one per line: cloudflare, or the mesh
+# by its name (tailscale, netbird). Nothing when nobody does.
+http_lock_holders() {
+    local st
+    declare -f vault_read >/dev/null 2>&1 || return 0
+    st=$(vault_read zt.json 2>/dev/null) || st=""
+    if [[ -n "$st" ]]; then
+        jq -r 'if (.lock_http // false) == true then "cloudflare" else empty end' <<< "$st" 2>/dev/null || true
+    fi
+    st=$(vault_read zt-mesh.json 2>/dev/null) || st=""
+    if [[ -n "$st" ]]; then
+        jq -r 'if (.lock_http // false) == true then (.provider // empty) else empty end' <<< "$st" 2>/dev/null || true
+    fi
+    return 0
 }
 
 # Git branch name. Restricted to a safe charset so it can never break out of

@@ -687,13 +687,23 @@ _bk_profile_save() {
 
 # The nightly profile of a first setup: every app and every database, on this
 # server — plus the destinations given (those added at the same time).
+#
+# Nothing to make is not a failure: the status is 0 whether the profile was
+# made or there was one already, and _BK_DEFAULT_CREATED says which. run,
+# status and profile list call this on a line of its own, and under cipi's
+# `set -e` a status of 1 there ends the command — from 5.19.1 to 5.21.0 it was
+# the answer "there is a profile already", so no backup ran on a server that
+# had one (#577).
+_BK_DEFAULT_CREATED=false
 _bk_ensure_default_profile() {   # [destination...]
-    _bk_configured || return 1
+    _BK_DEFAULT_CREATED=false
+    _bk_configured || return 0
     local n; n=$(_bk_profiles_json | jq 'length')
-    [[ "$n" -gt 0 ]] && return 1
+    [[ "$n" -gt 0 ]] && return 0
     local d; d=$(_bk_default_profile_json)
     [[ $# -gt 0 ]] && d=$(echo "$d" | jq --args '.destinations = (["local"] + $ARGS.positional)' "$@")
     _bk_profile_save default "$d"
+    _BK_DEFAULT_CREATED=true
     info "Created backup profile 'default' (nightly 02:00, kept 28 days, on this server)"
     return 0
 }
@@ -2465,8 +2475,8 @@ _bk_configure() {
         added+=(s3)
     fi
 
-    local created=false
-    _bk_ensure_default_profile "${added[@]}" && created=true
+    _bk_ensure_default_profile "${added[@]}"
+    local created="$_BK_DEFAULT_CREATED"
     _bk_write_cron
     log_action "BACKUP CONFIGURED: local ${cl}"
     [[ "$was_configured" == true ]] || _bk_notify_change "Backups were set up on this server (${cl})"

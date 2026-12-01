@@ -603,6 +603,11 @@ _sync_create_app() {
         warn "'${app}' is a Node app — sync does not recreate those yet. Here: cipi app create --node=… then cipi deploy ${app}"
         return 0
     fi
+    local sync_fw; sync_fw=$(jq -r --arg a "$app" '.[$a].framework // empty' "${dir}/config/apps.json" 2>/dev/null || true)
+    if [[ "$sync_fw" == "wordpress" || "$sync_fw" == "symfony" ]]; then
+        warn "'${app}' is a ${sync_fw} app — sync does not recreate those yet. Here: cipi app create --${sync_fw} …, the .env and shared/ from its backup, then cipi deploy ${app}"
+        return 0
+    fi
     echo -e "\n${BOLD}Creating '${app}'...${NC}"
     echo "────────────────────────────────────────────────"
 
@@ -878,6 +883,10 @@ _sync_update_app() {
 
     if [[ "$(app_get "$app" runtime)" == "node" ]]; then
         warn "'${app}' is a Node app — skipped (sync does not handle Node apps yet)"
+        return 0
+    fi
+    if [[ -n "$(app_framework "$app")" ]]; then
+        warn "'${app}' is a $(app_framework "$app") app — skipped (sync does not handle WordPress and Symfony apps yet)"
         return 0
     fi
     echo -e "\n${BOLD}Updating '${app}'...${NC}"

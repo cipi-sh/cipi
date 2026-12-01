@@ -247,9 +247,10 @@ out=$(pa "--x=\$(touch ${TMP}/pwned)" "--name=a[\$(touch ${TMP}/pwned)]")
 
 # ── 8. static: what root writes for an app is not in the app's home ──
 echo "--- static: app logs in /var/log/cipi-apps"
-[[ "$(grep -c 'access_log /var/log/cipi-apps/\${app}/nginx-access.log;' "${LIB}/app.sh")" -eq 6 \
+# 5.23.0: two more PHP templates, WordPress and Symfony.
+[[ "$(grep -c 'access_log /var/log/cipi-apps/\${app}/nginx-access.log;' "${LIB}/app.sh")" -eq 8 \
    && "$(grep -c 'access_log /var/log/cipi-apps/\${app}/nginx-access.log;' "${LIB}/node.sh")" -eq 2 ]] \
-    && pass "every vhost template (6 PHP, 2 Node) logs to /var/log/cipi-apps/<app>" || fail "a vhost template does not log to /var/log/cipi-apps"
+    && pass "every vhost template (8 PHP, 2 Node) logs to /var/log/cipi-apps/<app>" || fail "a vhost template does not log to /var/log/cipi-apps"
 grep -qE '(access_log|error_log) /home/' "${LIB}/app.sh" "${LIB}/node.sh" \
     && fail "a vhost template still logs under /home" || pass "no vhost template logs under /home"
 grep -q 'stdout_logfile=/home/\|stdout_logfile=\${HOME_DIR}/logs' "${LIB}/common.sh" "${LIB}/cipi-node-switch.sh" \
@@ -258,7 +259,9 @@ grep -q 'stdout_logfile=/home/\|stdout_logfile=\${HOME_DIR}/logs' "${LIB}/common
     && pass "workers, octane, reverb, horizon and the Node slots log to /var/log/cipi-apps/<app>" || fail "supervisor log paths"
 fn deploy.sh deploy_log_file >/dev/null; grep -q '^deploy_log_file() { echo "/var/log/cipi-apps/\${1:-}/deploy.log"; }' "${LIB}/deploy.sh" \
     && pass "cipi deploy (root) writes deploy.log in /var/log/cipi-apps/<app>" || fail "deploy_log_file still under the app's home"
-grep -qF 'php_admin_value[open_basedir] = /home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/' "${LIB}/app.sh" \
+# 5.23.0: the list is built in a variable (a WordPress or Symfony pool adds the webhook's directory).
+{ grep -qF 'php_admin_value[open_basedir] = /home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/' "${LIB}/app.sh" \
+    || { grep -qF 'basedir="/home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/"' "${LIB}/app.sh" && grep -qF 'php_admin_value[open_basedir] = ${basedir}' "${LIB}/app.sh"; }; } \
     && pass "the app's pool may read its own log directory (open_basedir)" || fail "pool open_basedir lacks /var/log/cipi-apps/<app>"
 fn common.sh ensure_app_logs_permissions | grep -qE 'chmod 2775|^[[:space:]]*mkdir -p "\$\{home\}/logs"|chown "\$\{app\}:www-data" "\$\{home\}/logs"' \
     && fail "ensure_app_logs_permissions still runs mkdir/chown/chmod as root on ~/logs" || pass "root no longer runs mkdir, a plain chown or chmod on ~/logs"

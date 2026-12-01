@@ -663,12 +663,61 @@ nginx_command() {
         security) _nginx_security_report ;;
         real-ip|realip) nginx_realip_command "$@" ;;
         http2|http3) nginx_protocol_command "$sub" "$@" ;;
+        wildcards|wildcard) nginx_wildcards_command "$@" ;;
         show)  nginx_custom_show "$@" ;;
         edit)  nginx_custom_edit "$@" ;;
         set)   nginx_custom_set "$@" ;;
         reset|unset|clear) nginx_custom_reset "$@" ;;
-        *) error "Use: cipi nginx show|edit|set|reset <app> | http2 on|off|status | http3 on|off|status | real-ip cloudflare|off|status | default-server on|off|status | security | upgrade [--yes]"; exit 1 ;;
+        *) error "Use: cipi nginx show|edit|set|reset <app> | http2 on|off|status | http3 on|off|status | real-ip cloudflare|off|status | default-server on|off|status | wildcards [--json] | security | upgrade [--yes]"; exit 1 ;;
     esac
+}
+
+# ── Names under another app's wildcard ────────────────────────
+#   cipi nginx wildcards [--json]   what the wildcard guard holds, and why
+#   cipi nginx wildcards sync       write it again from what nginx loads, and reload
+# The guard is written by Cipi before every reload (nginx_wildcard_guard_sync,
+# lib/common.sh): `sync` is for a vhost changed by hand.
+nginx_wildcards_command() {
+    local action="status"
+    case "${1:-}" in sync|status) action="$1"; shift ;; esac
+    parse_args "$@"
+    if [[ "$action" == "sync" ]]; then
+        reload_nginx || exit 1
+        success "Wildcard guard written again from what nginx loads"
+    fi
+    local plan; plan=$(nginx_wildcard_guard_plan)
+    if [[ "${ARG_json:-}" == "true" ]]; then
+        local file="${CIPI_NGINX_AVAILABLE}/${CIPI_WILDCARD_GUARD}" active=false
+        [[ -L "${CIPI_NGINX_ENABLED}/${CIPI_WILDCARD_GUARD}" ]] && active=true
+        printf '%s\n' "$plan" | jq -R -s --arg file "$file" --argjson active "$active" '
+            {file: $file, active: $active,
+             names: [split("\n")[] | select(. != "") | split("\t") |
+                     {name: .[1], wildcard: .[2], vhost: .[3], wildcard_vhost: .[4],
+                      https: (.[0] == "tcp" or .[0] == "both"), http3: (.[0] == "quic" or .[0] == "both")}]}'
+        return 0
+    fi
+    echo -e "\n${BOLD}Names under another app's wildcard${NC} ${DIM}(nginx answers a name with the vhosts of the socket a request came in on)${NC}\n"
+    if [[ -z "$plan" ]]; then
+        echo -e "  ${GREEN}None held${NC} ${DIM}— every name under a wildcard is on the same sockets as the wildcard.${NC}"
+        echo ""
+        return 0
+    fi
+    local s k w fk fw where
+    while IFS=$'\t' read -r s k w fk fw; do
+        [[ -n "$k" ]] || continue
+        case "$s" in
+            tcp)  where="HTTPS" ;;
+            quic) where="HTTP/3" ;;
+            *)    where="HTTPS and HTTP/3" ;;
+        esac
+        printf "  ${CYAN}%-36s${NC} under ${BOLD}%s${NC} (%s) — %s refused, its own vhost (%s) does not answer it\n" "$k" "$w" "$fw" "$where" "$fk"
+        if [[ "$s" != quic ]] && app_exists "$fk" 2>/dev/null; then
+            echo -e "  ${DIM}  HTTPS for it: sudo cipi ssl install ${fk}${NC}"
+        fi
+    done <<< "$plan"
+    echo ""
+    echo -e "  ${DIM}Without the guard those requests were answered by the wildcard's app. Plain HTTP always reached the right one.${NC}"
+    echo ""
 }
 
 # ── The visitor's address behind Cloudflare ───────────────────
@@ -1236,19 +1285,22 @@ _nginx_http3_on() {
         [[ -n "$f" ]] || continue
         nginx_vhost_http3 "$f" on || warn "Could not write ${f} — it stays without HTTP/3"
     done < <(_nginx_app_vhosts)
+    # A name under a wildcard that now answers QUIC, whose own vhost does not
+    # (the panel's, one not written by Cipi), is held there (lib/common.sh).
+    nginx_wildcard_guard_sync
 
     if ! out=$(nginx -t 2>&1); then
-        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"; nginx_wildcard_guard_sync
         error "nginx refused the configuration — nothing changed"
         _nginx_proto_reason "$out"
         exit 1
     fi
     if ! systemctl reload nginx; then
-        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"; nginx_wildcard_guard_sync
         error "systemctl reload nginx failed — the files are back as they were"; exit 1
     fi
     if ! _nginx_http3_listening; then
-        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"; nginx_wildcard_guard_sync
         nginx -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null || true
         error "nginx did not open 443/udp — nothing changed"
         echo "  Another program may hold the port (ss -ulnp | grep ':443 '); nginx says why in /var/log/nginx/error.log." >&2
@@ -1312,12 +1364,14 @@ _nginx_http3_off() {
         [[ -n "$f" ]] || continue
         nginx_vhost_http3 "$f" off || warn "Could not write ${f}"
     done < <(_nginx_app_vhosts)
+    # The guard's QUIC lines go with the socket (lib/common.sh).
+    nginx_wildcard_guard_sync
     if ! nginx -t >/dev/null 2>&1; then
-        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"; nginx_wildcard_guard_sync
         error "nginx refuses its configuration without HTTP/3 — nothing changed (nginx -t)"; exit 1
     fi
     if ! systemctl reload nginx; then
-        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"
+        _nginx_http3_restore "$bak"; rm -rf "${bak:?}"; nginx_wildcard_guard_sync
         error "systemctl reload nginx failed — the files are back as they were"; exit 1
     fi
     rm -rf "${bak:?}"

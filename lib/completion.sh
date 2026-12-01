@@ -144,7 +144,7 @@ _cipi_complete() {
             case $pos in
                 1) sub="create list show edit convert clone reverb limits jit delete suspend unsuspend env logs tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
-                       create) sub="--custom --octane --engine= --valkey= --node= --framework= --node-version= --build= --start= --output= --health-path=" ;;
+                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path=" ;;
                        reverb) sub="enable disable status" ;;
                        run)    sub="--commands" ;;
                        list)   ;;
@@ -471,9 +471,10 @@ _cipi_complete() {
 
         nginx)
             case $pos in
-                1) sub="show edit set reset http2 http3 real-ip default-server upgrade security" ;;
+                1) sub="show edit set reset http2 http3 real-ip default-server upgrade security wildcards" ;;
                 2) case "$w1" in
                        default-server) sub="status on off" ;;
+                       wildcards)      sub="status sync --json" ;;
                        http2|http3)    sub="on off status" ;;
                        real-ip)        sub="cloudflare status refresh off" ;;
                        upgrade)        sub="--yes" ;;

@@ -890,7 +890,7 @@ grep -q 'NGINX CUSTOM SET: shop' "$NG/actions.log" && grep -q 'NGINX CUSTOM RESE
 grep -q '"$(_nginx_custom_file "$app")"; reload_nginx' "${LIB}/app.sh" && pass "app delete removes the app's directives file" || fail "app delete keeps the file"
 sud=$(sed -n '/SUDOEOF/,/^SUDOEOF/p' "${LIB}/cipi-api-sudoers.sh")
 grep -q 'cipi nginx show \*' <<< "$sud" && grep -q 'cipi nginx set \*' <<< "$sud" && grep -q 'cipi nginx reset \*' <<< "$sud" && ! grep -q 'cipi nginx edit\|cipi nginx upgrade\|cipi nginx default-server' <<< "$sud" && pass "the panel's sudoers: nginx show, set, reset — nothing else of nginx" || fail "sudoers nginx"
-grep -q '_help_cmd "cipi nginx edit <app>"' "${ROOT}/cipi" && grep -q 'sub="show edit set reset http2 http3 real-ip default-server upgrade security"' "${LIB}/completion.sh" && pass "help and completion: nginx show, edit, set, reset" || fail "help nginx"
+grep -q '_help_cmd "cipi nginx edit <app>"' "${ROOT}/cipi" && grep -q 'sub="show edit set reset http2 http3 real-ip default-server upgrade security' "${LIB}/completion.sh" && pass "help and completion: nginx show, edit, set, reset" || fail "help nginx"
 bash -n "${LIB}/nginx-lint.sh" && sed -n "/<<'CIPINGINXLINT'/,/^CIPINGINXLINT\$/p" "${LIB}/nginx-lint.sh" | sed '1d;$d' | python3 -c "import ast, sys; ast.parse(sys.stdin.read())" 2>/dev/null && pass "nginx-lint.sh parses, and so does the Python in it" || fail "lint compile"
 [[ ! -e "${LIB}/cipi-nginx-lint.py" ]] && ! ls "${LIB}"/*.py 2>/dev/null | grep -q nginx && pass "the check is in a lib/*.sh: self-update of any version installs it" || fail "the lint is a file self-update does not copy"
 printf '%s' 'if ($http_user_agent ~* "(bot|crawler)") { return 403; }

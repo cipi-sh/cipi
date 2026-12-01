@@ -51,7 +51,9 @@ sudo cipi ssl install myapp   # HTTPS with Let's Encrypt (seconds)
 Not Laravel? One flag, and the PHP version and document root are yours to pick:
 
 ```bash
-sudo cipi app create --custom --user=blog --domain=blog.example.com --db=blog   # WordPress, Symfony, any PHP
+sudo cipi app create --wordpress --user=blog --domain=blog.example.com   # WordPress from Git, zero-downtime releases
+sudo cipi app create --symfony --user=api --domain=api.example.com --db  # Symfony from Git, zero-downtime releases
+sudo cipi app create --custom --user=site --domain=site.example.com --db=site   # any PHP, Git or SFTP
 ```
 
 About 15 minutes from a fresh server to a live app with HTTPS. **[Laravel in 15 minutes →](https://cipi.sh/guides/deploy-laravel-ubuntu-vps)** · [WordPress](https://cipi.sh/guides/deploy-wordpress-custom-app) · [Symfony](https://cipi.sh/guides/deploy-symfony) · [any PHP, static sites and CMSs](https://cipi.sh/guides/custom-apps-php-static-cms)
@@ -65,11 +67,11 @@ Laravel is where Cipi goes deepest. WordPress, Symfony, plain PHP and the fronte
 | | | |
 | --- | --- | --- |
 | **Laravel** | **The full treatment.** Cipi knows the framework, so the release, the `.env`, the queue and the scheduler are ready before your first deploy. Zero-downtime releases with instant and automatic rollback · queues, Horizon, Reverb and the scheduler · Octane on FrankenPHP, next to PHP-FPM apps · push to deploy, previews per branch, `cipi.yml`. | [Laravel on a VPS in 15 minutes](https://cipi.sh/guides/deploy-laravel-ubuntu-vps) |
-| **WordPress & WooCommerce** | **Fast, and walled off.** A plugin that gets hacked can't read the app next door: its own Linux user, PHP pool and database. Nginx page cache, with [a plugin](https://github.com/cipi-sh/cache-wp) that purges what a change touches · Git or SFTP, updates from the dashboard as usual · backups as often as every 30 minutes · nightly malware scans, PHP patched overnight. | [WordPress](https://cipi.sh/guides/deploy-wordpress-custom-app) · [WooCommerce](https://cipi.sh/guides/woocommerce-vps) · [the cache](https://cipi.sh/guides/wordpress-cache) |
-| **Symfony & any PHP** | **Your framework, your rules.** Pick the PHP version and the document root: Cipi serves it and stays out of the way. Symfony, Drupal, Joomla, PrestaShop, plain PHP · Composer and build steps after every deploy, from `cipi.yml` · cron, PHP settings and limits per app. | [Symfony](https://cipi.sh/guides/deploy-symfony) · [Zero-downtime for any PHP app](https://cipi.sh/guides/zero-downtime-php-deploys) |
+| **WordPress & WooCommerce** | **Fast, and walled off.** A plugin that gets hacked can't read the app next door: its own Linux user, PHP pool and database. Nginx page cache, with [a plugin](https://github.com/cipi-sh/cache-wp) that purges what a change touches · from Git with zero-downtime releases (`--wordpress`, Bedrock too), or by SFTP with updates from the dashboard as usual · backups as often as every 30 minutes · nightly malware scans, PHP patched overnight. | [WordPress](https://cipi.sh/guides/deploy-wordpress-custom-app) · [WooCommerce](https://cipi.sh/guides/woocommerce-vps) · [the cache](https://cipi.sh/guides/wordpress-cache) |
+| **Symfony & any PHP** | **Your framework, your rules.** Pick the PHP version and the document root: Cipi serves it and stays out of the way. Symfony with zero-downtime releases (`--symfony`: Composer, AssetMapper, cache warmed, Doctrine migrations), Drupal, Joomla, PrestaShop, plain PHP · Composer and build steps after every deploy, from `cipi.yml` · cron, PHP settings and limits per app. | [Symfony](https://cipi.sh/guides/deploy-symfony) · [Zero-downtime for any PHP app](https://cipi.sh/guides/zero-downtime-php-deploys) |
 | **Node & static sites** | **The frontend lives here too**: built on the server at every deploy, served by Nginx, switched without a dropped request. React, Vue, Svelte, Astro · Next.js, Nuxt, SvelteKit, Remix with blue/green restarts · its own Node version per app · plain HTML over SFTP works too. | [Node apps](https://cipi.sh/docs/node-apps) · [Static sites and CMSs](https://cipi.sh/guides/custom-apps-php-static-cms) |
 
-Zero-downtime releases are **built in for Laravel and Node apps**. WordPress, Symfony and plain PHP deploy from Git or SFTP into their folder, and get atomic releases too with [a recipe of a few lines](https://cipi.sh/guides/zero-downtime-php-deploys) — Deployer, GitHub Actions or GitLab CI.
+Zero-downtime releases are **built in for Laravel, WordPress, Symfony and Node apps**. Any other PHP app deploys from Git or SFTP into its folder, and gets atomic releases too with [a recipe of a few lines](https://cipi.sh/guides/zero-downtime-php-deploys) — Deployer, GitHub Actions or GitLab CI.
 
 <br>
 
@@ -79,7 +81,7 @@ Zero-downtime releases are **built in for Laravel and Node apps**. WordPress, Sy
 | --------------------------------- | -------------------------------------------------------------------------------------------------- |
 | **Every app in its own box**      | Its own Linux user, PHP-FPM pool, database and Valkey. One hacked site can't read the others.      |
 | **Secure from the first boot**    | Key-only SSH, UFW, Fail2ban, optional CrowdSec and Zero Trust (Cloudflare Tunnel, Tailscale, NetBird). PHP CVEs patched overnight; [self-updates](https://cipi.sh/docs/self-update) optionally limited to signed releases, after a delay. |
-| **Deploys that don't break**      | Releases with a symlink swap, health checks, automatic rollback, deploy on `git push` — built in for Laravel and Node, [a few lines away](https://cipi.sh/guides/zero-downtime-php-deploys) for any other PHP app. |
+| **Deploys that don't break**      | Releases with a symlink swap, health checks, automatic rollback, deploy on `git push` — built in for Laravel, WordPress, Symfony and Node, [a few lines away](https://cipi.sh/guides/zero-downtime-php-deploys) for any other PHP app. |
 | **Settings live in your repo**    | One [`cipi.yml`](https://cipi.sh/cipi-yml) for workers, cron, domains, redirects and backups.      |
 | **The whole Laravel stack**       | PHP 8.3 to 8.6, Octane, Horizon, Reverb, Scout with Meilisearch, MariaDB or PostgreSQL, Node frontends. |
 | **Not only Laravel**              | WordPress, WooCommerce, Symfony, Drupal or plain PHP as [custom apps](https://cipi.sh/docs/custom-apps): the same isolation, HTTPS, backups, cron and limits, with the PHP version and document root you choose. |

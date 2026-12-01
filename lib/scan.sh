@@ -179,6 +179,12 @@ _scan_manifest_path() {
 _scan_upload_paths() {
     local app="$1" home="/home/${app}" custom
     custom=$(app_get "$app" custom 2>/dev/null || echo "")
+    # WordPress in releases: the uploads are in shared/ (classic, or Bedrock's web/app).
+    if [[ "$(app_framework "$app" 2>/dev/null || true)" == "wordpress" ]]; then
+        [[ -d "${home}/shared/wp-content/uploads" ]] && printf '%s\n' "${home}/shared/wp-content/uploads"
+        [[ -d "${home}/shared/web/app/uploads" ]] && printf '%s\n' "${home}/shared/web/app/uploads"
+        return 0
+    fi
     if [[ "$custom" == "true" ]]; then
         [[ -d "${home}/htdocs/wp-content/uploads" ]] && printf '%s\n' "${home}/htdocs/wp-content/uploads"
         [[ -d "${home}/htdocs/storage/app" ]] && printf '%s\n' "${home}/htdocs/storage/app"

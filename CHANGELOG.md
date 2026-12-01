@@ -4,6 +4,55 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.23.0] — 2026-12-01
+
+**An exact name is answered by its own app, also under another app's wildcard.** With `*.example.com` on one app and `crm.example.com` on another, `https://crm.example.com` was answered — often, not always — by the wildcard's app.
+
+**WordPress and Symfony, with zero-downtime releases.** `cipi app create --wordpress` and `cipi app create --symfony`: the same releases, shared folder, atomic switch and rollback as a Laravel app, with what each framework needs.
+
+### Fixed
+
+- **A name under another app's wildcard reached the wildcard's app over HTTPS.** nginx chooses a server among the servers of the socket a request came in on, and an exact name wins over a wildcard only when both are there. A vhost of Cipi is on :80 always, on :443 once its app has a certificate, and on 443/udp with HTTP/3 on. So when the app of `*.example.com` had HTTPS and the app of `crm.example.com` had not — no certificate yet, one that failed, or (HTTP/3 on) a vhost that does not answer QUIC, like the panel's, which certbot writes — every HTTPS request for `crm.example.com` was the wildcard's app's, served with its certificate, which is valid for that name. Plain HTTP reached the right app. "Not always": the browser decided — a link typed without `https://` and not upgraded, one with it, a browser that upgrades on its own or remembers HSTS, an HTTP/2 or HTTP/3 connection opened for a tenant and reused for every name its certificate covers.
+  - **The guard**: one file, `/etc/nginx/sites-available/~cipi-wildcard-guard` (enabled with a link), that holds each such name on the socket its own vhost is missing from: the TLS handshake is refused there (a browser goes back to plain HTTP, where the app is) and a request that arrives on a connection opened for another name gets `421 Misdirected Request` (the browser opens a new one). nginx's own matching: `*.example.com` covers every name ending in `.example.com`, at any depth, and not `example.com`; a nested wildcard (`*.crm.example.com`) is held too; names of the wildcard's own file are its app's business and left alone; a name served on another port only is not a web vhost.
+  - **Written from what nginx loads** (sites-enabled and conf.d: Cipi's vhosts, the panel's, any other), before every reload Cipi makes (`reload_nginx`), after every vhost it writes, and with HTTP/3 on and off. A name that gets HTTPS of its own leaves the file; a wildcard that goes takes it with it; nothing to hold, no file.
+  - **It never stops nginx**: a guard nginx would not load is taken out again, with a warning; nothing on an nginx older than 1.19.4 (`ssl_reject_handshake`). The file sorts after every vhost (`~` comes after letters and digits): a vhost that takes a name on 443 before the guard is written again is the one nginx keeps.
+  - **Migration 5.23.0** writes it once and reloads nginx when it changed, naming what it holds. Nothing changes on a server without a wildcard, or where every name under one has HTTPS.
+- **`cipi app webhook recreate <app> --rotate-secret` on a Node app** wrote the new secret to `shared/.env`, which Cipi's receiver does not read: the provider signed with the new one, the receiver checked the old one, and every push was refused until the next branch change. It now writes `~/.cipi/webhook.json` (and does the same for the new WordPress and Symfony apps).
+
+### Added
+
+- **`cipi nginx wildcards [--json]`**: the names the guard holds, under which wildcard, whose vhosts, which sockets — and the command that gives each its own HTTPS (`cipi ssl install <app>`). **`cipi nginx wildcards sync`** writes it again and reloads, for a vhost edited by hand.
+- **`cipi app create --wordpress`** (or `--framework=wordpress`, or *WordPress* in the menu):
+  - **Releases from Git**: the commit in `releases/<n>`, Composer's packages when the repository has a `composer.json`, the asset build when the app has one (`--node-build`), a check that the release has a WordPress to serve (`index.php`, `wp-settings.php`) — then `current` moves. A deploy that fails leaves the site as it was; `cipi deploy <app> --rollback` goes back one release.
+  - **`shared/`**: the uploads (`wp-content/uploads`), the `.env` with the database, the eight salts (64 letters and digits each), `WP_HOME`, `WP_SITEURL`, `WP_ENVIRONMENT_TYPE` — and Cipi's `wp-config.php`, which reads it and is linked into every release in place of any `wp-config.php` of the repository. So `cipi app env <app>` and the panel's `.env` editor change WordPress's configuration.
+  - **Bedrock** (`--docroot=web`, or *Bedrock* in the menu): served from `web/`, WordPress in `web/wp`; `.env` and `web/app/uploads` shared, Bedrock reads the `.env` itself.
+  - **A database** named after the app, on MySQL/MariaDB (WordPress has no other): `--db=NAME` for another name, `--no-db` for none, `--engine=pgsql` refused.
+  - **The code comes from Git**: `DISALLOW_FILE_MODS` and `AUTOMATIC_UPDATER_DISABLED` in the `.env` — a release is replaced whole at the next deploy, and a plugin installed from wp-admin would be gone with it. WordPress's cron runs every minute from the app's crontab (`DISABLE_WP_CRON`), not on page views.
+  - **The vhost**: WordPress's permalinks, `robots.txt` from WordPress when there is no file, no PHP from the uploads (classic or Bedrock), `$realpath_root` so a request is served by one release or the other, never half of each.
+  - **The object cache** (`cipi cache <app> object on`) writes its lines into `shared/wp-config.php`. Not on Bedrock, whose configuration is in Git.
+- **`cipi app create --symfony`** (or `--framework=symfony`, or *Symfony* in the menu):
+  - **Releases from Git**: `composer install --no-dev`, the asset build when the app has one, AssetMapper (`importmap:install`, `asset-map:compile`) when it is installed, the prod cache warmed (`cache:clear`), Doctrine migrations when the bundle is there (`cipi app deploy-config <app> --no-migrate` turns them off) — then `current` moves.
+  - **`shared/`**: the `.env`, linked into each release as `.env.local` — the `.env` committed in the repository keeps its defaults and the server's values win — with `APP_ENV=prod`, an `APP_SECRET`, `DEFAULT_URI` and, with `--db`, `DATABASE_URL` (MySQL/MariaDB or PostgreSQL); `var/log` and `var/sessions` shared, `var/cache` each release's own. A `.env.local.php` in the repository is reported: Symfony would read it instead.
+  - **The vhost**: Symfony's front controller as its documentation writes it — every path that is not a file goes to `index.php`, no other `.php` runs.
+  - `cipi app logs <app> --type=laravel` reads `var/log`, the app's own log.
+- **Both**:
+  - **A Git webhook of Cipi's**, as for Node apps: no package to install in the project. The secret is checked by `/usr/local/share/cipi/webhook.php`, run by the app's own pool, which may read that one folder outside the home (`open_basedir`). The provider's hook is registered at create when its token is saved (`cipi git`).
+  - `cipi app deploy-config <app>` (keep releases, the two clocks, the pre-deploy snapshot of the app's database, the asset build; Symfony: migrations), `cipi app env <app>`, `cipi deploy <app> --rollback`, the deploy audit, the release numbering guard.
+  - **Backups** take `shared/` (uploads, `.env`, logs): the code comes back from Git. The nightly scan looks at the uploads in `shared/`.
+  - In apps.json a custom app — so everything Laravel-only refuses it, as before — with `"framework": "wordpress" | "symfony"` and its `docroot`; `apps-public.json`, the panel's view, carries `framework`. `cipi app list` shows `fpm-wordpress` / `fpm-symfony`, `cipi app show` the type, the webhook and the live release, `cipi domains` the type (and *Node* for Node apps, which were listed as *Custom*).
+
+### Changed
+
+- `_create_fpm_pool` takes the app's framework as a third argument (cipi app create, before apps.json has it); without it, it reads apps.json.
+
+### Notes
+
+- **`cipi sync`** leaves WordPress and Symfony apps out, with a message, as it does with Node apps: create the app here, put its `.env` and `shared/` back from a backup, deploy.
+- **A custom app that runs WordPress from `htdocs` stays as it is**: nothing converts it. The new type is for a WordPress in Git; one updated from wp-admin is a custom app.
+- **The panel**: the new types are created by the API with the same flags (`cipi app create --wordpress …` is allowed by its sudoers already); the GUI's create form and the guard's report come with cipi/api and cipi/gui.
+- `tests/verify-5.23.0.sh` (104 checks): the guard's plan over fixture vhosts (an app without HTTPS, with it, the apex, its own names, deep names, nested wildcards and the longest one, another port, no `listen`, HTTP/3 and the panel's vhost), the file it writes, sync (written once, removed, refused by nginx, nginx refusing something else, old nginx), where it is called, `cipi nginx wildcards --json`, migration 5.23.0 three ways; the `.env` of both types, Cipi's `wp-config.php` run by PHP through a release's link to `shared/`, the four recipes as Cipi writes them (`php -l`, shared paths, migrations on and off, the hooks), both vhosts, the pools, the crontabs, WordPress's database engine, backups, the object cache, the scan. Not run there: nginx itself, Deployer, WordPress and Symfony — the configuration is what their documentation gives.
+- Older tests that count vhost templates or recipes, or match the nginx completion line, count the two new ones (5.2.3, 5.4.0, 5.9.0, 5.14.0, 5.22.0).
+
 ## [5.22.1] — 2026-11-29
 
 **HTTP/2 and HTTP/3 turn on from the panel.** On some servers *Turn on* in the Firewall tab ended with `/opt/cipi/lib/nginx.sh: line 995: /etc/nginx/conf.d/cipi-http2.conf.tmp: Read-only file system` and `Could not write /etc/nginx/conf.d/cipi-http2.conf`, and nothing changed. HTTP/3 the same.

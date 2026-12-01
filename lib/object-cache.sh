@@ -78,26 +78,39 @@ _ocache_memory_norm() {   # <size>
     printf '%s%sb\n' "$n" "$u"
 }
 
-# A PHP app Cipi serves from htdocs — the kind of app WordPress is on Cipi.
+# A PHP app Cipi serves from htdocs — the kind of app WordPress is on Cipi —
+# or a WordPress app in releases (cipi app create --wordpress) whose
+# wp-config.php is Cipi's, in shared/. Not Bedrock: its configuration is in
+# Git (config/application.php), where Cipi's lines would not outlive a deploy.
 ocache_supported() {   # <app>
-    [[ "$(app_get "$1" custom)" == "true" && "$(app_get "$1" runtime)" != "node" ]]
+    [[ "$(app_get "$1" custom)" == "true" && "$(app_get "$1" runtime)" != "node" ]] || return 1
+    case "$(app_framework "$1")" in
+        "") return 0 ;;
+        wordpress) [[ "$(app_get "$1" docroot)" != "web" ]] ;;
+        *) return 1 ;;
+    esac
 }
 
 _ocache_home() { printf '/home/%s\n' "$1"; }
 
-# The folder nginx serves the app from: htdocs, or its docroot inside it.
+# The folder nginx serves the app from: htdocs, or its docroot inside it —
+# the live release for a WordPress app in releases.
 _ocache_root() {   # <app>
-    local d; d=$(app_get "$1" docroot); d="${d#/}"; d="${d%/}"
-    printf '%s/htdocs%s\n' "$(_ocache_home "$1")" "${d:+/$d}"
+    local d base="htdocs"; d=$(app_get "$1" docroot); d="${d#/}"; d="${d%/}"
+    [[ -n "$(app_framework "$1")" ]] && base="current"
+    printf '%s/%s%s\n' "$(_ocache_home "$1")" "$base" "${d:+/$d}"
 }
 
 # The wp-config.php of the app's WordPress — in the folder it is served from,
 # or the one above it, where WordPress looks too — when it is one: it loads
-# wp-settings.php. Nothing, and 1, when the app does not run WordPress.
+# wp-settings.php. Nothing, and 1, when the app does not run WordPress. A
+# WordPress app in releases: the one in shared/, which every release links.
 ocache_wp_config() {   # <app>
     local app="$1" root c
     root=$(_ocache_root "$app")
-    for c in "${root}/wp-config.php" "$(dirname -- "$root")/wp-config.php"; do
+    local -a cands=("${root}/wp-config.php" "$(dirname -- "$root")/wp-config.php")
+    [[ "$(app_framework "$app")" == "wordpress" ]] && cands=("$(_ocache_home "$app")/shared/wp-config.php")
+    for c in "${cands[@]}"; do
         [[ "$c" == "$(_ocache_home "$app")/"* ]] || continue
         app_as "$app" test -f "$c" 2>/dev/null || continue
         if app_as "$app" grep -qs 'wp-settings\.php' -- "$c" 2>/dev/null; then
@@ -232,6 +245,11 @@ _ocache_need_wordpress() {   # <app>
     if ! ocache_supported "$app"; then
         if [[ "$(app_get "$app" runtime)" == "node" ]]; then
             error "'${app}' is a Node app — the object cache is for WordPress"
+        elif [[ "$(app_framework "$app")" == "symfony" ]]; then
+            error "'${app}' is a Symfony app — the object cache is for WordPress. Symfony's cache on Valkey: REDIS_URL in its .env (cipi app env ${app}) and a cache pool on it"
+        elif [[ "$(app_framework "$app")" == "wordpress" ]]; then
+            error "'${app}' is a Bedrock app: its configuration is in Git (config/application.php) — Cipi's lines in it would be gone at the next deploy."
+            echo "  Read WP_REDIS_HOST, WP_REDIS_PORT and WP_REDIS_PASSWORD from .env there (cipi app env ${app}), with the Redis Object Cache plugin." >&2
         else
             error "'${app}' is a Laravel app: its cache, sessions and queues are on Valkey through its .env already — its own instance: sudo cipi valkey isolate ${app}"
         fi

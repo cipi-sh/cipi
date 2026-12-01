@@ -249,7 +249,9 @@ _deploy_predeploy_snapshot() {
     # A Node app has no database named after it: its snapshot is of the
     # databases linked to it (cipi app create --db=, cipi db create --app=,
     # cipi db link). The option was accepted for Node apps and did nothing.
-    if [[ "$(app_get "$app" runtime)" == "node" ]]; then
+    # A WordPress or Symfony app the same: its database is a linked one
+    # (cipi app create makes it with the app).
+    if [[ "$(app_get "$app" runtime)" == "node" || -n "$(app_framework "$app")" ]]; then
         _deploy_predeploy_snapshot_linked "$app" "$required"
         return $?
     fi
@@ -355,7 +357,7 @@ _deploy_run() {
         branch=$(app_get "$app" branch)
         is_custom=$(app_get "$app" custom)
         [[ -z "$php_ver" ]] && { error "App config incomplete (php). Run: cipi app edit $app"; exit 1; }
-        if [[ "$is_custom" != "true" && -z "$repo" ]]; then
+        if [[ ( "$is_custom" != "true" || -n "$(app_framework "$app")" ) && -z "$repo" ]]; then
             error "App config incomplete (repository). Run: cipi app edit $app"
             exit 1
         fi
@@ -1568,8 +1570,8 @@ _deploy_webhook() {
         echo "  Origin / CodeCommit: no per-repo HTTP webhook — run: cipi deploy ${app}"
     fi
     echo ""
-    if [[ "$(app_get "$app" runtime)" == "node" ]]; then
-        echo "  Verified by Cipi itself (no cipi/agent needed for Node apps)."
+    if [[ "$(app_get "$app" runtime)" == "node" || -n "$(app_framework "$app")" ]]; then
+        echo "  Verified by Cipi itself (no cipi/agent needed for Node, WordPress and Symfony apps)."
     else
         echo "  Requires: composer require cipi/agent"
     fi

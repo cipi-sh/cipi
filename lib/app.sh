@@ -153,7 +153,7 @@ _app_docroot_clean() {   # <docroot as given>
 # the engine (--engine=, a menu at a terminal with two engines installed, the
 # server's default) and that no database of that name is there — --db makes
 # one, it does not take one over. Sets APP_CREATE_DB_ENGINE; 1 with the reason.
-_app_create_db_check() {   # <laravel|custom|node> <app> <database>
+_app_create_db_check() {   # <laravel|custom|node|wordpress|symfony> <app> <database>
     local app_type="$1" app="$2" name="$3" engine="${ARG_engine:-}"
     APP_CREATE_DB_ENGINE=""
     if [[ "$app_type" == "laravel" ]]; then
@@ -166,6 +166,14 @@ _app_create_db_check() {   # <laravel|custom|node> <app> <database>
         return 1
     }
     db_ensure_engine_state
+    # WordPress speaks MySQL only: no menu, and PostgreSQL is refused.
+    if [[ "$app_type" == "wordpress" ]]; then
+        if [[ -n "$engine" && "$engine" != "true" ]]; then
+            engine=$(db_normalize_engine "$engine") || { error "Invalid engine. Use: mariadb"; return 1; }
+            [[ "$engine" == "mariadb" ]] || { error "WordPress runs on $(db_mysql_label) only — --engine=mariadb, or leave it out"; return 1; }
+        fi
+        engine="mariadb"
+    fi
     if [[ -z "$engine" || "$engine" == "true" ]]; then
         engine=""
         if [[ -t 0 ]] && db_engine_is_installed mariadb && db_engine_is_installed pgsql; then
@@ -211,20 +219,39 @@ app_create() {
     local db_engine="${ARG_engine:-}"
     local octane_server="" octane_port="" valkey_port=""
 
+    # WordPress and Symfony, deployed in releases (lib/frameworks.sh):
+    # --wordpress, --symfony, or --framework=wordpress|symfony — the Node
+    # frameworks (--framework=next, vite…) stay Node's.
+    local php_fw=""
+    case "${ARG_framework:-}" in
+        wordpress|symfony) php_fw="$ARG_framework"; unset ARG_framework ;;
+    esac
+    if [[ "${ARG_wordpress:-}" == "true" ]]; then
+        [[ "$php_fw" == "symfony" ]] && { error "--wordpress and --symfony exclude each other"; exit 1; }
+        php_fw="wordpress"
+    fi
+    if [[ "${ARG_symfony:-}" == "true" ]]; then
+        [[ "$php_fw" == "wordpress" ]] && { error "--wordpress and --symfony exclude each other"; exit 1; }
+        php_fw="symfony"
+    fi
+
     # Wizard, first step: what kind of app. Asked on a terminal when no flag
-    # already says it (--custom, --octane, --node, --framework); the panel API
-    # passes flags and never sees a menu.
-    if [[ -t 0 && "$is_custom" != "true" && -z "${ARG_octane+x}" && -z "${ARG_node+x}" && -z "${ARG_framework:-}" ]]; then
+    # already says it (--custom, --octane, --node, --framework, --wordpress,
+    # --symfony); the panel API passes flags and never sees a menu.
+    if [[ -t 0 && "$is_custom" != "true" && -z "${ARG_octane+x}" && -z "${ARG_node+x}" && -z "${ARG_framework:-}" && -z "$php_fw" ]]; then
         local kind
         read_choice "App type" "laravel" kind \
             "laravel|Laravel — PHP-FPM or Octane, database, queue worker, scheduler" \
+            "wordpress|WordPress — from Git, zero-downtime releases, uploads kept across deploys" \
+            "symfony|Symfony — from Git, zero-downtime releases, Doctrine migrations" \
             "custom|Plain PHP or static site — Git optional (SFTP only without it)" \
             "spa|Node, client-side app — Vite + React/Vue/Svelte, built and served by nginx" \
             "static|Node, pre-rendered site — Astro, Nuxt generate, Next export" \
             "ssr|Node, server-rendered — Next, Nuxt, SvelteKit, Astro, Remix; blue/green deploys"
         case "$kind" in
-            custom)         is_custom="true" ;;
-            spa|static|ssr) ARG_node="$kind" ;;
+            custom)            is_custom="true" ;;
+            wordpress|symfony) php_fw="$kind" ;;
+            spa|static|ssr)    ARG_node="$kind" ;;
         esac
         if [[ "$kind" == "laravel" ]]; then
             local runtime
@@ -254,9 +281,16 @@ app_create() {
         fi
     fi
 
-    # App type: laravel (default), custom, or node
+    # App type: laravel (default), custom, wordpress, symfony, or node
     local app_type="laravel"
     [[ "$is_custom" == "true" ]] && app_type="custom"
+    if [[ -n "$php_fw" ]]; then
+        [[ "$is_custom" == "true" || -n "${ARG_octane+x}" || -n "${ARG_node+x}" || -n "${ARG_framework:-}" ]] && {
+            error "--${php_fw} cannot be combined with --custom, --octane, --node or a Node --framework"; exit 1; }
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/frameworks.sh"
+        app_type="$php_fw"
+    fi
 
     # Valkey: an instance of its own (default) or the server's shared one.
     case "${ARG_valkey:-own}" in
@@ -320,6 +354,7 @@ app_create() {
         [[ -z "$repository" ]] && read_input "Git repository URL (SSH)" "" repository
     fi
     [[ "$app_type" == "laravel" && -z "$repository" ]] && { error "Git repository is required for Laravel apps"; exit 1; }
+    [[ -n "$php_fw" && -z "$repository" ]] && { error "Git repository is required for $(fw_label "$php_fw") apps: each deploy is a release of it"; exit 1; }
     [[ "$app_type" == "node" && -z "$repository" ]] && { error "Git repository is required for Node apps"; exit 1; }
     if [[ "$app_type" == "custom" && -z "$repository" ]]; then
         branch=""
@@ -342,7 +377,7 @@ app_create() {
     # cipi app edit --node-build. Node apps declare theirs as --build; custom
     # apps have no build step.
     local node_build="${ARG_node_build:-}"
-    if [[ "$app_type" == "laravel" ]]; then
+    if [[ "$app_type" == "laravel" || -n "$php_fw" ]]; then
         if [[ -z "${ARG_node_build+x}" && -t 0 ]]; then
             echo -e "  Asset build on every deploy, e.g. ${CYAN}npm ci && npm run build${NC} — empty for none"
             read_input "Build command" "" node_build
@@ -350,7 +385,7 @@ app_create() {
         _validate_node_build_cmd "$node_build" || {
             error "Invalid build command. Use npm/npx/yarn/pnpm/bun/node and safe characters only."; exit 1; }
     elif [[ -n "$node_build" ]]; then
-        error "--node-build is for Laravel apps (Node apps take --build=; custom apps have no build step)"; exit 1
+        error "--node-build is for Laravel apps, and WordPress and Symfony ones (Node apps take --build=; custom apps have no build step)"; exit 1
     fi
 
     # Custom app: docroot only (Nginx always uses index.php)
@@ -369,6 +404,27 @@ app_create() {
         }
     fi
 
+    # WordPress: the root of the repository, or web/ (Bedrock). Symfony: public/.
+    if [[ -n "$php_fw" ]]; then
+        if [[ "$php_fw" == "wordpress" && -z "${ARG_docroot+x}" && -t 0 ]]; then
+            local wp_layout
+            read_choice "WordPress layout" "classic" wp_layout \
+                "classic|WordPress at the root of the repository (wp-config.php written by Cipi)" \
+                "bedrock|Bedrock (roots.io) — served from web/, configured by .env"
+            [[ "$wp_layout" == "bedrock" ]] && ARG_docroot="web"
+        fi
+        if [[ -n "${ARG_docroot+x}" && "${ARG_docroot}" != "true" ]]; then
+            docroot=$(_app_docroot_clean "${ARG_docroot}") || {
+                error "Invalid docroot. A folder inside the repository: public, web — or / for its root"; exit 1; }
+        else
+            docroot=$(fw_default_docroot "$php_fw")
+        fi
+        if [[ "$php_fw" == "wordpress" && -n "$docroot" ]] && ! fw_wp_is_bedrock "$docroot"; then
+            error "A WordPress app is served from the root of its repository, or from web/ (Bedrock): --docroot=web"
+            exit 1
+        fi
+    fi
+
     # A new database for a custom or a Node app: --db=NAME (--db alone: the
     # app's name), or asked at a terminal — the WordPress of a custom app needs
     # one, and until now it took a second command (cipi db create --name=NAME
@@ -379,6 +435,9 @@ app_create() {
         if [[ -n "${ARG_db+x}" ]]; then
             db_new="${ARG_db}"
             [[ "$db_new" == "true" ]] && db_new="$app_user"
+        elif [[ "$app_type" == "wordpress" ]]; then
+            # WordPress cannot run without one: named after the app, unless --db= or --no-db.
+            db_new="$app_user"
         elif [[ "$app_type" != "laravel" && -t 0 ]]; then
             read_input "New database for this app — its name, or empty for none" "" db_new
         fi
@@ -438,7 +497,7 @@ app_create() {
         db_pass=$(generate_password 40)
         webhook_token=$(generate_token)
         app_key=$(generate_app_key)
-    elif [[ "$app_type" == "node" ]]; then
+    elif [[ "$app_type" == "node" || -n "$php_fw" ]]; then
         webhook_token=$(generate_token)
         app_key=""
     else
@@ -473,6 +532,9 @@ app_create() {
             # its own, so the site that is uploaded replaces it by being there.
             _app_coming_soon_install "$home" "$docroot" "$domain"
         fi
+    elif [[ -n "$php_fw" ]]; then
+        # shared/ (.env, the uploads, var/log…) is written by the app user once the home is its own, below.
+        mkdir -p "${home}"/{shared,logs,.ssh,.deployer,.cipi}
     elif [[ "$app_type" == "laravel" ]]; then
         mkdir -p "${home}"/{shared/storage/{app/public,framework/{cache/data,sessions,views},logs},logs,.ssh,.deployer}
     elif [[ "$app_type" == "node" ]]; then
@@ -501,6 +563,18 @@ export PATH="/usr/local/bin:\$PATH"
 alias ll='ls -al'
 alias php='/usr/bin/php${php_ver}'
 alias composer='/usr/bin/php${php_ver} /usr/local/bin/composer'
+alias deploy='/usr/bin/php${php_ver} /usr/local/bin/dep deploy -f ${home}/.deployer/deploy.php'
+PS1='\[\033[0;32m\]\u\[\033[0m\]@\h:\[\033[0;34m\]\w\[\033[0m\]\$ '
+BASH
+    elif [[ -n "$php_fw" ]]; then
+        local fw_alias=""
+        [[ "$php_fw" == "symfony" ]] && fw_alias="alias console='php ${home}/current/bin/console'"
+        cat > "${home}/.bashrc" <<BASH
+export PATH="/usr/local/bin:\$PATH"
+alias ll='ls -al'
+alias php='/usr/bin/php${php_ver}'
+alias composer='/usr/bin/php${php_ver} /usr/local/bin/composer'
+${fw_alias}
 alias deploy='/usr/bin/php${php_ver} /usr/local/bin/dep deploy -f ${home}/.deployer/deploy.php'
 PS1='\[\033[0;32m\]\u\[\033[0m\]@\h:\[\033[0;34m\]\w\[\033[0m\]\$ '
 BASH
@@ -538,7 +612,7 @@ BASH
     success "Deploy key"
 
     # 3b. Git provider integration (auto-add deploy key; webhook only for Laravel)
-    if [[ "$app_type" == "laravel" || "$app_type" == "node" ]]; then
+    if [[ "$app_type" == "laravel" || "$app_type" == "node" || -n "$php_fw" ]]; then
         git_setup_repo "$app_user" "$repository" "$url_host" "$webhook_token" "$deploy_key"
     else
         git_setup_repo "$app_user" "$repository" "$url_host" "" "$deploy_key" "skip_webhook"
@@ -626,6 +700,26 @@ ENV
         success ".env with DB${redis_env:+, Valkey${valkey_port:+ (own instance, 127.0.0.1:${valkey_port})}} + webhook"
     fi
 
+    # 5b. WordPress / Symfony: shared/ — the .env every release reads, the
+    # folders that outlive a release, and (classic WordPress) wp-config.php.
+    # Written by the app user, in its own home (app_write, lib/common.sh).
+    if [[ -n "$php_fw" ]]; then
+        step "shared/..."
+        fw_make_shared_dirs "$app_user" "$php_fw" "$docroot"
+        if [[ "$php_fw" == "wordpress" ]]; then
+            fw_wordpress_env "$app_user" "$url_host" "$env_label" "$docroot" "${db_new:-}" "${db_new_pass:-}" \
+                | app_write "$app_user" "${home}/shared/.env" 640
+            if ! fw_wp_is_bedrock "$docroot"; then
+                fw_wordpress_config "$app_user" "$docroot" | app_write "$app_user" "${home}/shared/wp-config.php" 640
+            fi
+            success "shared/: .env$(fw_wp_is_bedrock "$docroot" || echo ", wp-config.php"), $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
+        else
+            fw_symfony_env "$app_user" "$url_host" "$env_label" "${db_new_engine:-}" "${db_new:-}" "${db_new_pass:-}" \
+                | app_write "$app_user" "${home}/shared/.env" 640
+            success "shared/: .env (the release's .env.local), $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd', ' -)"
+        fi
+    fi
+
     # 6. PHP-FPM pool (Laravel and custom) — skipped for Octane apps
     if [[ -n "$octane_server" ]]; then
         step "PHP-FPM pool..."
@@ -636,6 +730,12 @@ ENV
         _node_webhook_pool "$app_user" "$php_ver"
         reload_php_fpm "$php_ver"
         success "PHP-FPM ${php_ver} (webhook only)"
+    elif [[ -n "$php_fw" ]]; then
+        step "PHP-FPM pool..."
+        fw_webhook_install_receiver || { error "Missing ${CIPI_LIB}/cipi-webhook.php"; exit 1; }
+        _create_fpm_pool "$app_user" "$php_ver" "$php_fw"
+        reload_php_fpm "$php_ver"
+        success "PHP-FPM ${php_ver} (+ Git webhook)"
     elif [[ "$app_type" == "laravel" || "$app_type" == "custom" ]]; then
         step "PHP-FPM pool..."
         _create_fpm_pool "$app_user" "$php_ver"
@@ -661,6 +761,14 @@ ENV
                else {node_output: $output} end)')"
         _node_state_write "$app_user"
         _node_webhook_config "$app_user"
+    elif [[ -n "$php_fw" ]]; then
+        app_save "$app_user" "$(jq -n \
+            --arg user "$app_user" --arg domain "$domain" --arg repo "$repository" --arg branch "$branch" \
+            --arg env "$env_label" --arg php "$php_ver" --arg fw "$php_fw" --arg docroot "$docroot" \
+            --arg wt "$webhook_token" --arg created "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '
+            {user: $user, domain: $domain, aliases: [], repository: $repo, branch: $branch, env: $env, php: $php,
+             custom: true, framework: $fw, docroot: $docroot, webhook_token: $wt, created_at: $created}')"
+        fw_webhook_config "$app_user"
     elif [[ "$app_type" == "custom" ]]; then
         app_save "$app_user" "$(cat <<JSON
 {
@@ -790,6 +898,9 @@ JSON
 * * * * * test -f ${home}/.deploy-trigger && mv -f ${home}/.deploy-trigger ${home}/.deploy-trigger.run && /usr/local/bin/cipi-app-deploy ${app_user} ${php_ver} webhook >/dev/null 2>&1
 CRON
         success "Deploy trigger"
+    elif [[ -n "$php_fw" ]]; then
+        fw_crontab_write "$app_user" "$php_fw" "$php_ver" "$docroot"
+        if [[ "$php_fw" == "wordpress" ]]; then success "Deploy trigger + WordPress cron"; else success "Deploy trigger"; fi
     elif [[ "$app_type" == "laravel" ]]; then
         cat <<CRON | crontab -u "$app_user" -
 # Laravel Scheduler
@@ -853,6 +964,9 @@ SUDO
         else
             echo -e "  Output:     ${CYAN}${NODE_OPT_OUTPUT}${NC}"
         fi
+    elif [[ -n "$php_fw" ]]; then
+        echo -e "  Runtime:    ${CYAN}$(fw_label "$php_fw") — PHP-FPM, zero-downtime releases${NC}"
+        echo -e "  Docroot:    ${CYAN}${home}/current${docroot:+/${docroot}}${NC}  ${DIM}($(fw_wp_is_bedrock "$docroot" && [[ "$php_fw" == wordpress ]] && echo "Bedrock" || echo "the release being served"))${NC}"
     else
         echo -e "  Runtime:    ${CYAN}PHP-FPM${NC}"
     fi
@@ -905,14 +1019,30 @@ SUDO
             echo -e "        cipi ssl install ${app_user}"
             echo -e "  ${DIM}Add a repo later: cipi app edit ${app_user} --repository=<SSH-URL>${NC}"
         fi
-    elif [[ "$app_type" == "node" ]]; then
+    elif [[ "$app_type" == "node" || -n "$php_fw" ]]; then
         _app_summary_git "$app_user" "$url_host" "$webhook_token" "$repository" "$deploy_key" "Secret"
         _app_summary_repo_access "$app_user" "$branch"
         echo ""
-        echo -e "  ${BOLD}Next:${NC} cipi app env ${app_user}      ${DIM}(build and runtime variables)${NC}"
-        echo -e "        cipi deploy ${app_user}"
-        echo -e "        cipi ssl install ${app_user}"
-        [[ "$NODE_OPT_MODE" == "ssr" ]] && echo -e "  ${DIM}Each deploy starts the new release beside the old one and switches only once it answers on ${NODE_OPT_HEALTH}.${NC}"
+        if [[ "$php_fw" == "wordpress" ]]; then
+            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — DB, salts, WP_HOME (cipi app env ${app_user}); uploads in ~/shared/$(fw_shared_dirs wordpress "$docroot")${NC}"
+            fw_wp_is_bedrock "$docroot" || echo -e "              ${DIM}~/shared/wp-config.php reads that .env and replaces any wp-config.php of the repository${NC}"
+            echo -e "              ${DIM}Plugins, themes and core come from Git (or Composer): wp-admin does not install or update them${NC}"
+            echo ""
+        elif [[ "$php_fw" == "symfony" ]]; then
+            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — each release's .env.local (cipi app env ${app_user}); ~/shared/var/log, ~/shared/var/sessions${NC}"
+            echo ""
+        fi
+        if [[ -n "$php_fw" ]]; then
+            echo -e "  ${BOLD}Next:${NC} cipi deploy ${app_user}"
+            echo -e "        cipi ssl install ${app_user}"
+            [[ "$php_fw" == "wordpress" ]] && echo -e "  ${DIM}After the first deploy: https://${url_host}/wp-admin/install.php${NC}"
+            echo -e "  ${DIM}Each deploy builds a new release beside the live one and switches only once it is complete.${NC}"
+        else
+            echo -e "  ${BOLD}Next:${NC} cipi app env ${app_user}      ${DIM}(build and runtime variables)${NC}"
+            echo -e "        cipi deploy ${app_user}"
+            echo -e "        cipi ssl install ${app_user}"
+            [[ "$NODE_OPT_MODE" == "ssr" ]] && echo -e "  ${DIM}Each deploy starts the new release beside the old one and switches only once it answers on ${NODE_OPT_HEALTH}.${NC}"
+        fi
     elif [[ "$app_type" == "laravel" ]]; then
         _app_summary_git "$app_user" "$url_host" "$webhook_token" "$repository" "$deploy_key" "Token"
         _app_summary_repo_access "$app_user" "$branch"
@@ -1043,8 +1173,9 @@ app_list() {
         [[ "$s" == "true" ]] && st="${YELLOW}●${NC}"
         local suffix=""; [[ "$s" == "true" ]] && suffix=" ${YELLOW}(suspended)${NC}"
         local runtime="fpm"; [[ -n "$o" ]] && runtime="octane"; [[ "$nd" == node-* ]] && runtime="$nd"
+        [[ "$nd" == fpm-* ]] && runtime="$nd"
         tbl_row "$st" "$a" "$d" "$p" "$runtime" "${c:0:10}${suffix}"
-    done < <(echo "$_aj" | jq -r 'to_entries[]|"\(.key)\t\(.value.domain // "-")\t\(.value.php // "-")\t\(.value.created_at // "-")\t\(.value.suspended // "false")\t\(if ((.value.octane // "") | tostring) == "" then "-" else .value.octane end)\t\(if .value.runtime == "node" then "node-" + .value.node_mode else "-" end)"')
+    done < <(echo "$_aj" | jq -r 'to_entries[]|"\(.key)\t\(.value.domain // "-")\t\(.value.php // "-")\t\(.value.created_at // "-")\t\(.value.suspended // "false")\t\(if ((.value.octane // "") | tostring) == "" then "-" else .value.octane end)\t\(if .value.runtime == "node" then "node-" + .value.node_mode elif ((.value.framework // "") | test("^(wordpress|symfony)$")) then "fpm-" + .value.framework else "-" end)"')
     tbl_print
     echo ""
 }
@@ -1067,9 +1198,12 @@ app_show() {
     docroot_show=$(app_get "$app" docroot)
     echo -e "\n${BOLD}${app}${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    local runtime_show; runtime_show=$(app_get "$app" runtime)
+    local runtime_show fw_show; runtime_show=$(app_get "$app" runtime); fw_show=$(app_framework "$app")
     if [[ "$runtime_show" == "node" ]]; then
         printf "  %-14s ${CYAN}%s${NC}\n" "Type" "Node — $(app_get "$app" node_mode)$(f=$(app_get "$app" node_framework); [[ -n "$f" ]] && echo " (${f})")"
+    elif [[ -n "$fw_show" ]]; then
+        declare -f fw_label >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        printf "  %-14s ${CYAN}%s${NC} ${DIM}(zero-downtime releases)${NC}\n" "Type" "$(fw_label "$fw_show")$([[ "$fw_show" == wordpress ]] && fw_wp_is_bedrock "$docroot_show" && echo " — Bedrock")"
     elif [[ "$is_custom" == "true" ]]; then
         printf "  %-14s ${CYAN}%s${NC}\n" "Type" "Custom"
     fi
@@ -1142,6 +1276,11 @@ app_show() {
         local cloned; cloned=$(app_get "$app" cloned_from)
         [[ -n "$cloned" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "Cloned from" "$cloned"
     fi
+    if [[ -n "$fw_show" ]]; then
+        local fnb; fnb=$(app_get "$app" node_build)
+        [[ -n "$fnb" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "Node build" "$fnb"
+        [[ "$(app_get "$app" predeploy_snapshot)" == "true" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "DB snapshot" "pre-deploy on"
+    fi
     # Databases linked to the app (cipi db create --app=, cipi db link). The
     # one created with a Laravel app has the app's name and is not repeated.
     local linked_dbs
@@ -1163,14 +1302,14 @@ app_show() {
     fi
 
     local show_webhook; show_webhook=$(app_get "$app" webhook_token)
-    if [[ -n "$show_webhook" ]] && [[ "$is_custom" != "true" || "$runtime_show" == "node" ]]; then
+    if [[ -n "$show_webhook" ]] && [[ "$is_custom" != "true" || "$runtime_show" == "node" || -n "$fw_show" ]]; then
         echo -e "\n  ${BOLD}Webhook${NC}  ${CYAN}https://$(domain_url_host "$d")/cipi/webhook${NC}"
     fi
 
     if [[ -f "/home/${app}/.ssh/id_ed25519.pub" ]]; then
         echo -e "\n  ${BOLD}Deploy Key${NC}\n  ${CYAN}$(app_read "$app" "/home/${app}/.ssh/id_ed25519.pub" || true)${NC}"
     fi
-    if [[ "$is_custom" != "true" || "$runtime_show" == "node" ]] && [[ -L "/home/${app}/current" ]]; then
+    if [[ "$is_custom" != "true" || "$runtime_show" == "node" || -n "$fw_show" ]] && [[ -L "/home/${app}/current" ]]; then
         echo -e "\n  ${BOLD}Release${NC}  ${CYAN}$(readlink -f "/home/${app}/current" | xargs basename)${NC}"
     fi
     echo -e "\n  ${BOLD}Workers${NC}"
@@ -1291,6 +1430,10 @@ app_branch_set() {
         # shellcheck source=/dev/null
         declare -f _node_webhook_config >/dev/null 2>&1 || source "${CIPI_LIB}/node.sh"
         _node_webhook_config "$app"
+    elif [[ -n "$(app_framework "$app")" ]]; then
+        # WordPress, Symfony: Cipi's receiver reads it from ~/.cipi/webhook.json.
+        declare -f fw_webhook_config >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        fw_webhook_config "$app"
     else
         # The webhook of cipi/agent reads the branch from .env.
         app_env_set_deploy_branch "$app" "$branch"
@@ -1480,7 +1623,7 @@ app_edit() {
             declare -f git_verify_repo_access >/dev/null 2>&1 || source "${CIPI_LIB}/git.sh"
             local pk="" skip=""
             [[ -f "/home/${app}/.ssh/id_ed25519.pub" ]] && pk=$(app_read "$app" "/home/${app}/.ssh/id_ed25519.pub" || true)
-            [[ "$(app_get "$app" custom)" == "true" && "$(app_get "$app" runtime)" != "node" ]] && skip="skip_webhook"
+            [[ "$(app_get "$app" custom)" == "true" && "$(app_get "$app" runtime)" != "node" && -z "$(app_framework "$app")" ]] && skip="skip_webhook"
             git_verify_repo_access "$app" "$cur_repo" "${cur_branch:-main}" "$(app_get "$app" domain)" \
                 "$(app_get "$app" webhook_token)" "$pk" "$skip" || true
             [[ -n "${GIT_PROVIDER:-}" ]] && git_save_app_data "$app" "$GIT_PROVIDER" "${GIT_DEPLOY_KEY_ID:-}" "${GIT_WEBHOOK_ID:-}"
@@ -1985,7 +2128,8 @@ app_env() {
     [[ -z "$app" ]] && { error "Usage: cipi app env <app> [--show|--get=KEY|--set=K=V|--unset=KEY|--order=K1,K2,…|--raw|--stdin] [--json]"; exit 1; }
     app_exists "$app" || { error "Not found"; exit 1; }
     local is_custom; is_custom=$(app_get "$app" custom)
-    [[ "$is_custom" == "true" && "$(app_get "$app" runtime)" != "node" ]] && { error "Custom apps have no .env"; exit 1; }
+    # A Node, WordPress or Symfony app has one (shared/.env); a custom app has none.
+    [[ "$is_custom" == "true" && "$(app_get "$app" runtime)" != "node" && -z "$(app_framework "$app")" ]] && { error "Custom apps have no .env"; exit 1; }
 
     local env_file="/home/${app}/shared/.env"
     [[ -f "$env_file" ]] || { error ".env not found at ${env_file}"; exit 1; }
@@ -2130,6 +2274,8 @@ app_logs() {
     parse_args "$@"
     local laravel_dir="/home/${app}/shared/storage/logs" logs="/home/${app}/logs"
     local is_custom; is_custom=$(app_get "$app" custom)
+    # A Symfony app's own log (var/log, shared): what --type=laravel is for a Laravel app.
+    if [[ "$(app_framework "$app")" == "symfony" ]]; then laravel_dir="/home/${app}/shared/var/log"; is_custom=false; fi
     case "${ARG_type:-all}" in
         nginx)   _app_logs_follow "$app" "${logs}/nginx-*.log" ;;
         php)     _app_logs_follow "$app" "${logs}/php-fpm-*.log" ;;
@@ -2179,6 +2325,7 @@ app_logs_read() {
     local logs_dir="${home}/logs"
     local laravel_dir="${home}/shared/storage/logs"
     local is_custom; is_custom=$(app_get "$app" custom)
+    if [[ "$(app_framework "$app")" == "symfony" ]]; then laravel_dir="${home}/shared/var/log"; is_custom=false; fi
     local -a patterns=()
 
     case "$type" in
@@ -2802,7 +2949,8 @@ domains_list() {
     done < <(echo "$_aj" | jq -r '
         to_entries[]
         | .key as $app | .value as $v
-        | (if $v.custom == true then "Custom" else "Laravel" end) as $type
+        | (if $v.framework == "wordpress" then "WP" elif $v.framework == "symfony" then "Symfony"
+           elif $v.runtime == "node" then "Node" elif $v.custom == true then "Custom" else "Laravel" end) as $type
         | (if $v.custom == true then ("/" + ($v.docroot // "")) else "public" end) as $docroot
         | (if (($v.branch // "") | length) > 0 then $v.branch else "-" end) as $branch
         | ($v.repository // "") as $repo
@@ -2846,8 +2994,14 @@ EOF
 }
 
 _create_fpm_pool() {
-    local app="$1" v="$2"
-    local max_children memory_limit start_servers
+    local app="$1" v="$2" fw="${3-}"
+    local max_children memory_limit start_servers basedir
+    # A WordPress or Symfony app takes its Git webhook in its own pool: the
+    # receiver (lib/cipi-webhook.php, root's) is read from outside its home.
+    # The framework comes as $3 from cipi app create, before apps.json has it.
+    [[ $# -ge 3 ]] || fw=$(app_framework "$app")
+    basedir="/home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/"
+    [[ -n "$fw" ]] && basedir+=":/usr/local/share/cipi/"
     max_children=$(_app_limit "$app" fpm_max_children 5 50)
     # Only an *explicit* per-app limit is written into the pool. A pool-level
     # php_admin_value outranks conf.d/99-cipi.ini, so hardcoding the defaults
@@ -2896,7 +3050,7 @@ pm.min_spare_servers = 1
 pm.max_spare_servers = ${start_servers}
 pm.max_requests = 500
 request_terminate_timeout = 300
-php_admin_value[open_basedir] = /home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/
+php_admin_value[open_basedir] = ${basedir}
 php_admin_value[error_log] = /home/${app}/logs/php-fpm-error.log
 php_admin_flag[log_errors] = on
 $(fpm_pool_hardening "$v")
@@ -3188,6 +3342,10 @@ _create_nginx_vhost() {
     _create_nginx_vhost_http "$@" || rc=$?
     [[ $rc -eq 0 ]] || return $rc
     _nginx_vhost_tls "$1"
+    # This vhost's names may have just gained or lost HTTPS under another
+    # app's wildcard, or its wildcard come or go (lib/common.sh).
+    declare -f nginx_wildcard_guard_sync >/dev/null 2>&1 && nginx_wildcard_guard_sync
+    return 0
 }
 
 # HTTPS for the vhost just written, from the app's certificate. No certificate:
@@ -3227,7 +3385,11 @@ _create_nginx_vhost_http() {
         vhost_type="${5}"
         docroot="${6:-}"
     else
-        if [[ "$(app_get "$app" custom)" == "true" ]]; then
+        if [[ -n "$(app_framework "$app")" ]]; then
+            # WordPress, Symfony (lib/frameworks.sh): served from the release.
+            vhost_type=$(app_framework "$app")
+            docroot=$(app_get "$app" docroot)
+        elif [[ "$(app_get "$app" custom)" == "true" ]]; then
             vhost_type="custom"
             docroot=$(app_get "$app" docroot)
         else
@@ -3410,6 +3572,12 @@ EOF
     else
         [[ -n "$docroot" ]] && root_path="${root_path}/${docroot}"
     fi
+    # The Git webhook of a WordPress or Symfony app (lib/cipi-webhook.php).
+    local fw_webhook=""
+    if [[ "$vhost_type" == "wordpress" || "$vhost_type" == "symfony" ]]; then
+        declare -f fw_nginx_webhook_location >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        fw_webhook=$(fw_nginx_webhook_location "$app")$'\n'
+    fi
 
     local octane_server octane_port
     octane_server=$(app_get "$app" octane)
@@ -3429,7 +3597,76 @@ EOF
         agent_block+=$'\n'
     fi
 
-    if [[ "$vhost_type" == "custom" ]]; then
+    if [[ "$vhost_type" == "wordpress" ]]; then
+        # WordPress from the release: every path WordPress does not find as a
+        # file goes to index.php; robots.txt too, which WordPress writes
+        # itself. Nothing in the uploads runs as PHP — classic or Bedrock.
+        cat > "/etc/nginx/sites-available/${app}" <<EOF
+${www_redirect_block}server {
+    listen 80;
+    listen [::]:80;
+    server_name ${names};
+    root ${root_path};
+    index index.php index.html;
+    access_log /var/log/cipi-apps/${app}/nginx-access.log;
+    error_log /var/log/cipi-apps/${app}/nginx-error.log;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+${cache_header}    client_max_body_size 256M;
+${fw_webhook}${route_blocks}    location / {
+${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
+    }
+    location ~* ^/(?:wp-content|app)/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }
+    location ~ \.php$ {
+${auth_block}        try_files \$uri =404;
+        fastcgi_pass unix:/run/php/${app}.sock;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
+        include fastcgi_params;
+        fastcgi_hide_header X-Powered-By;
+        fastcgi_read_timeout 300;
+${cache_fpm}    }
+${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
+    location = /favicon.ico { access_log off; log_not_found off; }
+    location = /robots.txt  { access_log off; log_not_found off; try_files \$uri /index.php?\$args; }
+}
+EOF
+    elif [[ "$vhost_type" == "symfony" ]]; then
+        # Symfony's front controller, as its documentation writes it: every
+        # path that is not a file goes to index.php, and no other .php is run.
+        # The real path of the release: `current` is a symlink.
+        cat > "/etc/nginx/sites-available/${app}" <<EOF
+${www_redirect_block}server {
+    listen 80;
+    listen [::]:80;
+    server_name ${names};
+    root ${root_path};
+    access_log /var/log/cipi-apps/${app}/nginx-access.log;
+    error_log /var/log/cipi-apps/${app}/nginx-error.log;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+${cache_header}    client_max_body_size 256M;
+${fw_webhook}${route_blocks}    location / {
+${auth_block}        try_files \$uri /index.php\$is_args\$args;
+    }
+    location ~ ^/index\.php(/|$) {
+${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
+        fastcgi_split_path_info ^(.+\.php)(/.*)$;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
+        fastcgi_param DOCUMENT_ROOT \$realpath_root;
+        fastcgi_hide_header X-Powered-By;
+        fastcgi_read_timeout 300;
+        internal;
+${cache_fpm}    }
+    location ~ \.php$ { return 404; }
+${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
+    location = /favicon.ico { access_log off; log_not_found off; }
+    location = /robots.txt  { access_log off; log_not_found off; }
+}
+EOF
+    elif [[ "$vhost_type" == "custom" ]]; then
         cat > "/etc/nginx/sites-available/${app}" <<EOF
 ${www_redirect_block}server {
     listen 80;
@@ -3613,6 +3850,41 @@ _create_deployer_config_from_template() {
         return 0
     fi
 
+    # WordPress and Symfony: releases, shared/, the same clocks as Laravel's
+    # (lib/deployer/{wordpress,symfony}.php, lib/frameworks.sh).
+    if [[ "$type" == "wordpress" || "$type" == "symfony" ]]; then
+        declare -f fw_shared_dirs >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        local fw_doc fw_dirs fw_files="[]" fw_migrate
+        fw_doc=$(app_get "$an" docroot)
+        [[ -n "$fw_doc" || "$type" != symfony ]] || fw_doc="public"
+        fw_dirs=$(fw_shared_dirs "$type" "$fw_doc" | jq -R . | jq -s -c .)
+        if [[ "$type" == "wordpress" ]]; then
+            if fw_wp_is_bedrock "$fw_doc"; then fw_files="['.env']"; else fw_files="['wp-config.php']"; fi
+        fi
+        fw_dirs="${fw_dirs//\"/\'}"
+        if [[ "$(_deploy_cfg_bool "$an" deploy_migrate true)" == "true" ]]; then
+            fw_migrate="'symfony:migrate',"
+        else
+            fw_migrate="// doctrine migrations disabled (deploy-config)"
+        fi
+        sed -e "s|__CIPI_APP_USER__|$an|g" \
+            -e "s|__CIPI_DEPLOY_PATH__|$dh|g" \
+            -e "s|__CIPI_PHP_VERSION__|$v|g" \
+            -e "s|__CIPI_REPOSITORY__|$repo_safe|g" \
+            -e "s|__CIPI_BRANCH__|$branch_safe|g" \
+            -e "s|__CIPI_KEEP_RELEASES__|$(_deploy_cfg_keep_releases "$an")|g" \
+            -e "s|__CIPI_BUILD_TIMEOUT__|$(deploy_timeout_get "$an" build)|g" \
+            -e "s|__CIPI_STEP_TIMEOUT__|$(deploy_timeout_get "$an" step)|g" \
+            -e "s|__CIPI_DOCROOT__|$fw_doc|g" \
+            -e "s|__CIPI_SHARED_FILES__|$fw_files|g" \
+            -e "s|__CIPI_SHARED_DIRS__|$fw_dirs|g" \
+            -e "s|__CIPI_SYMFONY_MIGRATE__|$fw_migrate|g" \
+            "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"
+        deployer_audit_ensure_hook "$an" false || warn "Deploy audit hook not added to ${dh}/.deployer/deploy.php"
+        deployer_release_name_ensure_hook "$an" || warn "Release numbering guard not added to ${dh}/.deployer/deploy.php"
+        return 0
+    fi
+
     # Custom apps: classic template has no recipe hooks / keep_releases placeholders
     if [[ "$type" == "custom" ]]; then
         sed -e "s|__CIPI_APP_USER__|$an|g" \
@@ -3705,6 +3977,7 @@ _create_deployer_config_for_app() {
     branch=$(app_get "$app" branch)
     php_ver=$(app_get "$app" php)
     if [[ "$(app_get "$app" runtime)" == "node" ]]; then type="node"
+    elif [[ -n "$(app_framework "$app")" ]]; then type="$(app_framework "$app")"
     elif [[ "$(app_get "$app" custom)" == "true" ]]; then type="custom"
     elif [[ -n "$(app_get "$app" octane)" ]]; then type="laravel-octane"
     else type="laravel"
@@ -3728,9 +4001,10 @@ app_deploy_config() {
         exit 1
     }
     app_exists "$app" || { error "Not found"; exit 1; }
-    local is_custom is_node=false; is_custom=$(app_get "$app" custom)
+    local is_custom is_node=false fw; is_custom=$(app_get "$app" custom)
     [[ "$(app_get "$app" runtime)" == "node" ]] && is_node=true
-    [[ "$is_custom" == "true" && "$is_node" != true ]] && { error "Custom apps have no zero-downtime deploy.php recipe"; exit 1; }
+    fw=$(app_framework "$app")
+    [[ "$is_custom" == "true" && "$is_node" != true && -z "$fw" ]] && { error "Custom apps have no zero-downtime deploy.php recipe"; exit 1; }
 
     unset ARG_json ARG_keep_releases ARG_build_timeout ARG_step_timeout ARG_migrate ARG_no_migrate ARG_optimize ARG_no_optimize \
         ARG_storage_link ARG_no_storage_link ARG_queue_restart ARG_no_queue_restart \
@@ -3754,6 +4028,16 @@ app_deploy_config() {
 
     if [[ "$editing" == "true" ]]; then
         # Checked before anything is written: a number that is refused leaves the app as it was.
+        # WordPress and Symfony: no artisan. Symfony's migrate is Doctrine's.
+        if [[ -n "$fw" && -n "${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}" ]]; then
+            error "'${app}' is a $(declare -f fw_label >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"; fw_label "$fw") app: its recipe has no artisan hooks."
+            echo "  It takes --keep-releases, --build-timeout, --step-timeout, --predeploy-snapshot and --node-build$([[ "$fw" == symfony ]] && echo ", --migrate|--no-migrate (Doctrine)")."
+            exit 1
+        fi
+        if [[ "$fw" == wordpress && -n "${ARG_migrate+x}${ARG_no_migrate+x}" ]]; then
+            error "'${app}' is a WordPress app: there are no migrations to turn on or off."
+            exit 1
+        fi
         if [[ "$is_node" == true && -n "${ARG_migrate+x}${ARG_no_migrate+x}${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}${ARG_node_build+x}${ARG_no_node_build+x}" ]]; then
             error "'${app}' is a Node app: its recipe has no artisan hooks. It takes --keep-releases, --build-timeout, --step-timeout and --predeploy-snapshot."
             echo "  Its build command: cipi app edit ${app} --build=\"…\""
@@ -3848,6 +4132,32 @@ app_deploy_config() {
         printf "  %-20s %s\n" "build_timeout" "${t_build}s  (install and build, each)"
         printf "  %-20s %s\n" "step_timeout" "${t_step}s  (every other command)"
         echo -e "  ${DIM}Build command, start command, output: cipi app edit ${app} --build=… --start=… --output=…${NC}"
+        echo ""
+        return 0
+    fi
+    if [[ -n "$fw" ]]; then
+        nb=$(app_get "$app" node_build)
+        snap=$(_deploy_cfg_bool "$app" predeploy_snapshot false)
+        b_mig=$(_deploy_cfg_bool "$app" deploy_migrate true)
+        if [[ "$want_json" == "true" ]]; then
+            jq -n --arg app "$app" --arg fw "$fw" --argjson keep_releases "$kr" --argjson predeploy_snapshot "$snap" \
+                --argjson migrate "$b_mig" --arg node_build "${nb:-}" \
+                --argjson build_timeout "$t_build" --argjson step_timeout "$t_step" \
+                '{app: $app, framework: $fw, keep_releases: $keep_releases, predeploy_snapshot: $predeploy_snapshot,
+                  node_build: (if $node_build == "" then null else $node_build end),
+                  build_timeout: $build_timeout, step_timeout: $step_timeout}
+                 + (if $fw == "symfony" then {migrate: $migrate} else {} end)'
+            return 0
+        fi
+        declare -f fw_label >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        echo -e "\n${BOLD}Deploy config — ${app}${NC} ${DIM}($(fw_label "$fw") app)${NC}"
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        printf "  %-20s %s\n" "keep_releases" "$kr"
+        [[ "$fw" == symfony ]] && printf "  %-20s %s\n" "migrate" "${b_mig}  (Doctrine, when the bundle is installed)"
+        printf "  %-20s %s\n" "predeploy_snapshot" "$snap"
+        printf "  %-20s %s\n" "node_build" "${nb:-(none)}"
+        printf "  %-20s %s\n" "build_timeout" "${t_build}s  (the frontend build)"
+        printf "  %-20s %s\n" "step_timeout" "${t_step}s  (every other command)"
         echo ""
         return 0
     fi

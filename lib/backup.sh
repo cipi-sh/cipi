@@ -1183,8 +1183,9 @@ _bk_app_paths() {
     local app="$1"
     local home
     home=$(_bk_app_home "$app")
-    if [[ "$(app_get "$app" runtime)" == "node" ]]; then
-        # Code comes back from git; shared/ holds .env.
+    if [[ "$(app_get "$app" runtime)" == "node" || -n "$(app_framework "$app")" ]]; then
+        # Code comes back from git; shared/ holds .env — and a WordPress
+        # app's uploads, a Symfony app's var/log and var/sessions.
         [[ -d "${home}/shared" ]] && echo "shared"
     elif [[ "$(app_get "$app" custom)" == "true" ]]; then
         [[ -d "${home}/htdocs" ]] && echo "htdocs"

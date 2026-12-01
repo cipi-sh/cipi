@@ -6,11 +6,11 @@
 <text x="393.0" y="19" text-anchor="middle" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="12" fill="#9ca3af">A Symfony app with PostgreSQL</text>
 <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,Liberation Mono,monospace" font-size="13" xml:space="preserve">
 <text x="18" y="50"><tspan fill="#4ade80">cipi@vps:~$ </tspan><tspan fill="#fafafa">sudo cipi app create --symfony --user=api --domain=api.example.com --repository=git@</tspan></text>
-<text x="18" y="70"><tspan fill="#d4d4d8">  </tspan><tspan fill="#fafafa">github.com:acme/api.git --db --engine=pgsql</tspan></text>
+<text x="18" y="70"><tspan fill="#d4d4d8">  </tspan><tspan fill="#fafafa">github.com:acme/api.git --engine=pgsql</tspan></text>
 <text x="18" y="90"><tspan fill="#60a5fa">→ </tspan><tspan fill="#d4d4d8">Creating &#x27;api&#x27; (symfony)...</tspan></text>
 <text x="18" y="110"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">User   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Directories   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Deploy key</tspan></text>
 <text x="18" y="130"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Database api (PostgreSQL)</tspan></text>
-<text x="18" y="150"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">shared/: .env (the release&#x27;s .env.local), var/log,var/sessions</tspan></text>
+<text x="18" y="150"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">shared/: .env (the release&#x27;s .env.local) with DATABASE_URL, Valkey, var/log,var/sessions</tspan></text>
 <text x="18" y="170"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">PHP-FPM 8.5 (+ Git webhook)   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Nginx → api.example.com</tspan></text>
 <text x="18" y="190"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Deploy trigger   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Deployer   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Permissions</tspan></text>
 <text x="18" y="210"></text>

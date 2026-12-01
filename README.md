@@ -84,7 +84,7 @@ Zero-downtime releases are **built in for Laravel, WordPress, Symfony, Node and 
 <table>
 <tr>
 <td width="50%"><img alt="Terminal: sudo cipi app create --wordpress creates the user, the database, shared/ with .env, wp-config.php and uploads, the PHP-FPM pool, the vhost and the deploy recipe" src=".github/assets/screen-wordpress.svg"></td>
-<td width="50%"><img alt="Terminal: sudo cipi app create --symfony with a PostgreSQL database, shared .env.local, var/log and var/sessions" src=".github/assets/screen-symfony.svg"></td>
+<td width="50%"><img alt="Terminal: sudo cipi app create --symfony on PostgreSQL: its database, a shared .env.local with DATABASE_URL and Valkey, var/log and var/sessions" src=".github/assets/screen-symfony.svg"></td>
 </tr>
 <tr>
 <td><img alt="Terminal: sudo cipi app create --rust installs the Rust toolchain, then creates the app with its database, blue/green slots, queue worker and scheduler" src=".github/assets/screen-laravel-rust.svg"></td>

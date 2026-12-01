@@ -161,6 +161,17 @@ _worker_add() {
     local app="${1:-}"; shift||true
     [[ -z "$app" ]] && { error "Usage: cipi worker add <app> [--queue=Q] [--processes=N]"; exit 1; }
     app_exists "$app" || { error "Not found"; exit 1; }
+    # A worker is `php artisan queue:work` in ~/current: Laravel's. On a
+    # custom, Node, WordPress or Symfony app it was written all the same, and
+    # Supervisor restarted a command that could not start until it gave up.
+    if [[ "$(app_get "$app" custom)" == "true" ]]; then
+        if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]]; then
+            error "'${app}' is a Laravel Rust app: its worker is the app's own binary — cipi app edit ${app} --queue=on"
+        else
+            error "Queue workers are for Laravel apps: '${app}' has no artisan"
+        fi
+        exit 1
+    fi
     if [[ "$(app_get "$app" horizon)" == "true" ]]; then
         error "Horizon is enabled for '${app}'. Disable it first: cipi worker horizon disable ${app}"
         exit 1

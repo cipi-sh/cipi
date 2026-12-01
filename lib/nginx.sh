@@ -693,7 +693,11 @@ nginx_wildcards_command() {
             {file: $file, active: $active,
              names: [split("\n")[] | select(. != "") | split("\t") |
                      {name: .[1], wildcard: .[2], vhost: .[3], wildcard_vhost: .[4],
-                      https: (.[0] == "tcp" or .[0] == "both"), http3: (.[0] == "quic" or .[0] == "both")}]}'
+                      https: (.[0] == "both" or (.[0] | test("tcp"))), http3: (.[0] == "both" or (.[0] | test("quic"))),
+                      sockets: (if .[0] == "both" then ["tcp4", "tcp6", "quic4", "quic6"]
+                                elif .[0] == "tcp" then ["tcp4", "tcp6"]
+                                elif .[0] == "quic" then ["quic4", "quic6"]
+                                else (.[0] | split("+")) end)}]}'
         return 0
     fi
     echo -e "\n${BOLD}Names under another app's wildcard${NC} ${DIM}(nginx answers a name with the vhosts of the socket a request came in on)${NC}\n"
@@ -708,11 +712,17 @@ nginx_wildcards_command() {
         case "$s" in
             tcp)  where="HTTPS" ;;
             quic) where="HTTP/3" ;;
-            *)    where="HTTPS and HTTP/3" ;;
+            both) where="HTTPS and HTTP/3" ;;
+            *)    # One address family only: a vhost that was edited by hand.
+                  where="${s//+/, }"
+                  where="${where//tcp4/HTTPS over IPv4}"; where="${where//tcp6/HTTPS over IPv6}"
+                  where="${where//quic4/HTTP\/3 over IPv4}"; where="${where//quic6/HTTP\/3 over IPv6}" ;;
         esac
         printf "  ${CYAN}%-36s${NC} under ${BOLD}%s${NC} (%s) — %s refused, its own vhost (%s) does not answer it\n" "$k" "$w" "$fw" "$where" "$fk"
-        if [[ "$s" != quic ]] && app_exists "$fk" 2>/dev/null; then
+        if [[ "$s" == tcp || "$s" == both ]] && app_exists "$fk" 2>/dev/null; then
             echo -e "  ${DIM}  HTTPS for it: sudo cipi ssl install ${fk}${NC}"
+        elif [[ "$s" != quic && "$s" != tcp && "$s" != both ]]; then
+            echo -e "  ${DIM}  Its vhost listens on one address family only there: Cipi writes \"listen 443 …;\" and \"listen [::]:443 …;\" together${NC}"
         fi
     done <<< "$plan"
     echo ""

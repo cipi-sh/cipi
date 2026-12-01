@@ -17,6 +17,12 @@
 # rest (ports, start command, Node version, health path) comes from
 # /var/lib/cipi/node/<app>.json, which only root writes.
 #
+# A Laravel Rust app (framework "laravel-rust" in the state file) is switched
+# the same way; with its queue worker on, a third program — <app>-queue, the
+# same binary with queue:work — runs in the release that is serving and is
+# restarted on the new one once nginx has moved: a worker runs the code it
+# was compiled with.
+#
 # Usage: cipi-node-switch <app> <release-dir|current>
 #        cipi-node-switch <app> --stop | --status        (root only)
 #############################################
@@ -61,6 +67,12 @@ PORTS=( "$(st '.ports[0]')" "$(st '.ports[1]')" )
 [[ "${PORTS[0]}" =~ ^[0-9]+$ && "${PORTS[1]}" =~ ^[0-9]+$ ]] || { echo "cipi-node-switch: bad ports in state" >&2; exit 1; }
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || TIMEOUT=60
 NODE_BIN="/opt/cipi/node/${VERSION}/bin"
+FRAMEWORK=$(st '.framework // ""'); QUEUE=$(st '.queue // false')
+EXTRA_ENV=""; QUEUE_PROG=""
+if [[ "$FRAMEWORK" == "laravel-rust" ]]; then
+    EXTRA_ENV=',CIPI_NODE_FRAMEWORK="laravel-rust"'
+    [[ "$QUEUE" == "true" ]] && QUEUE_PROG="${APP}-queue"
+fi
 
 exec 9>"/run/lock/cipi-node-${APP}.lock"
 flock -w 900 9 || { echo "cipi-node-switch: another switch is still running" >&2; exit 1; }
@@ -69,7 +81,8 @@ prog() { printf '%s-node-%s' "$APP" "${SLOTS[$1]}"; }
 prog_state() { supervisorctl status "$(prog "$1")" 2>/dev/null | awk '{print $2}'; }
 
 # Both [program] sections from the state file plus the overrides given:
-# $1/$2 = release dir for blue/green, $3/$4 = autostart for blue/green.
+# $1/$2 = release dir for blue/green, $3/$4 = autostart for blue/green,
+# $5 = the release the queue worker runs in (Laravel Rust, worker on).
 write_conf() {
     local tmp i dir auto
     tmp=$(mktemp)
@@ -81,7 +94,7 @@ write_conf() {
 command=/usr/local/bin/cipi-node-run ${APP}
 directory=${dir}
 user=${APP}
-environment=HOME="${HOME_DIR}",PORT="${PORTS[$i]}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="${START}"
+environment=HOME="${HOME_DIR}",PORT="${PORTS[$i]}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="${START}"${EXTRA_ENV}
 autostart=${auto}
 autorestart=true
 startsecs=2
@@ -97,6 +110,29 @@ stdout_logfile_backups=3
 
 EOF
     done
+    if [[ -n "$QUEUE_PROG" && -n "${5:-}" ]]; then
+        # In-flight jobs get a minute to finish before the worker is killed.
+        cat >> "$tmp" <<EOF
+[program:${QUEUE_PROG}]
+command=/usr/local/bin/cipi-node-run ${APP}
+directory=${5}
+user=${APP}
+environment=HOME="${HOME_DIR}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="${START} queue:work",CIPI_NODE_FRAMEWORK="laravel-rust",CIPI_NODE_ROLE="worker"
+autostart=true
+autorestart=true
+startsecs=2
+startretries=3
+stopsignal=TERM
+stopwaitsecs=60
+stopasgroup=true
+killasgroup=true
+redirect_stderr=true
+stdout_logfile=${LOG_DIR}/queue.log
+stdout_logfile_maxbytes=10MB
+stdout_logfile_backups=3
+
+EOF
+    fi
     mv -f "$tmp" "$SUP_CONF"
     chmod 644 "$SUP_CONF"
 }
@@ -112,6 +148,9 @@ ACTIVE=$(st '.active // -1')
 REL=( "$(st '.releases[0] // ""')" "$(st '.releases[1] // ""')" )
 AUTO=( false false )
 [[ "$ACTIVE" == 0 || "$ACTIVE" == 1 ]] && AUTO[$ACTIVE]=true
+# Where the queue worker is now: the release that is serving.
+WORKER_DIR=""
+[[ "$ACTIVE" == 0 || "$ACTIVE" == 1 ]] && WORKER_DIR="${REL[$ACTIVE]}"
 
 case "$TARGET" in
     --status)
@@ -119,9 +158,14 @@ case "$TARGET" in
             printf '%-6s port %-5s %-9s %s%s\n' "${SLOTS[$i]}" "${PORTS[$i]}" "$(prog_state "$i" || echo -)" \
                 "${REL[$i]:--}" "$([[ "$ACTIVE" == "$i" ]] && echo '  ← serving')"
         done
+        if [[ -n "$QUEUE_PROG" ]]; then
+            printf '%-6s %-10s %-9s %s\n' "queue" "queue:work" \
+                "$(supervisorctl status "$QUEUE_PROG" 2>/dev/null | awk '{print $2}' | grep . || echo -)" "${WORKER_DIR:--}"
+        fi
         exit 0 ;;
     --stop)
         for i in 0 1; do supervisorctl stop "$(prog "$i")" >/dev/null 2>&1 || true; done
+        [[ -n "$QUEUE_PROG" ]] && { supervisorctl stop "$QUEUE_PROG" >/dev/null 2>&1 || true; }
         exit 0 ;;
     current)
         TARGET=$(readlink -f "${HOME_DIR}/current" 2>/dev/null || true) ;;
@@ -144,16 +188,16 @@ fi
 # and renames nothing in that directory. A file from before the move is kept
 # as <name>.old.
 (cd / && sudo -u "$APP" /bin/bash -c '
-    dir="$1"; logs="$2"
+    dir="$1"; logs="$2"; shift 2
     [[ -d "$logs" ]] || mkdir -p "$logs" || exit 0
-    for n in node-blue.log node-green.log; do
+    for n in node-blue.log node-green.log "$@"; do
         l="${logs}/${n}"
         [[ -L "$l" && "$(readlink "$l")" == "${dir}/${n}" ]] && continue
         if [[ -L "$l" ]]; then rm -f "$l"
         elif [[ -e "$l" ]]; then mv -f "$l" "${l}.old" || continue
         fi
         ln -s "${dir}/${n}" "$l"
-    done' _ "$LOG_DIR" "${HOME_DIR}/logs") >/dev/null 2>&1 || true
+    done' _ "$LOG_DIR" "${HOME_DIR}/logs" ${QUEUE_PROG:+queue.log}) >/dev/null 2>&1 || true
 
 NEXT=0
 [[ "$ACTIVE" == 0 ]] && NEXT=1
@@ -169,7 +213,7 @@ fi
 
 new_rel=( "${REL[0]}" "${REL[1]}" ); new_rel[$NEXT]="$TARGET"
 new_auto=( "${AUTO[0]}" "${AUTO[1]}" ); new_auto[$NEXT]=true
-write_conf "${new_rel[0]}" "${new_rel[1]}" "${new_auto[0]}" "${new_auto[1]}"
+write_conf "${new_rel[0]}" "${new_rel[1]}" "${new_auto[0]}" "${new_auto[1]}" "$WORKER_DIR"
 supervisorctl reread >/dev/null 2>&1 || true
 supervisorctl update "$(prog "$NEXT")" >/dev/null 2>&1 || true
 case "$(prog_state "$NEXT")" in
@@ -182,7 +226,7 @@ fail_new() {
     echo "---- last lines of ${LOG_DIR}/node-${SLOTS[$NEXT]}.log ----" >&2
     tail -n 30 "${LOG_DIR}/node-${SLOTS[$NEXT]}.log" >&2 2>/dev/null || true
     supervisorctl stop "$(prog "$NEXT")" >/dev/null 2>&1 || true
-    write_conf "${REL[0]}" "${REL[1]}" "${AUTO[0]}" "${AUTO[1]}"
+    write_conf "${REL[0]}" "${REL[1]}" "${AUTO[0]}" "${AUTO[1]}" "$WORKER_DIR"
     supervisorctl reread >/dev/null 2>&1 || true
     supervisorctl update "$(prog "$NEXT")" >/dev/null 2>&1 || true
     exit 1
@@ -221,9 +265,30 @@ if [[ "$ACTIVE" == 0 || "$ACTIVE" == 1 ]]; then
     sleep "$(st '.drain // 5')"
     supervisorctl stop "$(prog "$ACTIVE")" >/dev/null 2>&1 || true
     final_auto=( false false ); final_auto[$NEXT]=true
-    write_conf "${new_rel[0]}" "${new_rel[1]}" "${final_auto[0]}" "${final_auto[1]}"
+    write_conf "${new_rel[0]}" "${new_rel[1]}" "${final_auto[0]}" "${final_auto[1]}" "$TARGET"
     supervisorctl reread >/dev/null 2>&1 || true
     supervisorctl update "$(prog "$ACTIVE")" >/dev/null 2>&1 || true
     say "stopped ${SLOTS[$ACTIVE]}"
+fi
+
+# Laravel Rust: the queue worker follows the release that went live. A change
+# of directory is a change of its program, which `update` restarts; the same
+# release again (cipi node restart) is restarted by name. With the worker
+# turned off, the program — no longer in the file — is removed.
+if [[ "$FRAMEWORK" == "laravel-rust" ]]; then
+    if [[ -n "$QUEUE_PROG" ]]; then
+        if [[ "$ACTIVE" != 0 && "$ACTIVE" != 1 ]]; then
+            write_conf "${new_rel[0]}" "${new_rel[1]}" "${new_auto[0]}" "${new_auto[1]}" "$TARGET"
+        fi
+        supervisorctl reread >/dev/null 2>&1 || true
+        supervisorctl update "$QUEUE_PROG" >/dev/null 2>&1 || true
+        if [[ "$WORKER_DIR" == "$TARGET" ]]; then
+            supervisorctl restart "$QUEUE_PROG" >/dev/null 2>&1 || true
+        fi
+        say "queue worker on release $(basename "$TARGET")"
+    else
+        supervisorctl reread >/dev/null 2>&1 || true
+        supervisorctl update "${APP}-queue" >/dev/null 2>&1 || true
+    fi
 fi
 exit 0

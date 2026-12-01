@@ -908,7 +908,14 @@ deployer_audit_ensure_hook() {
     # whatever a symlink of that name pointed at.
     local cur; cur=$(app_read "$app" "$df") || return 1
     grep -q 'cipi:deploy-audit' <<< "$cur" && return 0
-    [[ -n "$custom" ]] || custom=$(app_get "$app" custom 2>/dev/null || echo false)
+    if [[ -z "$custom" ]]; then
+        custom=$(app_get "$app" custom 2>/dev/null || echo false)
+        # Node, Laravel Rust, WordPress and Symfony apps are custom apps that
+        # deploy in releases: theirs is the releases hook, whoever calls.
+        if [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" || -n "$(app_framework "$app" 2>/dev/null || true)" ]]; then
+            custom=false
+        fi
+    fi
     tpl="${CIPI_LIB}/deployer/audit-releases.php"
     [[ "$custom" == "true" ]] && tpl="${CIPI_LIB}/deployer/audit-custom.php"
     [[ -f "$tpl" ]] || return 1
@@ -951,8 +958,13 @@ deployer_release_name_ensure_hook() {
     local app="$1" df cur tpl
     df="/home/${app}/.deployer/deploy.php"
     [[ -f "$df" ]] || return 1
-    # A custom app has no releases — but a WordPress or Symfony one has.
-    [[ "$(app_get "$app" custom 2>/dev/null || true)" == "true" && -z "$(app_framework "$app")" ]] && return 0
+    # A custom app has no releases — but a Node, Laravel Rust, WordPress or
+    # Symfony one has. (Node apps are custom apps too, and were left out here
+    # with them: the guard was never added to their recipe.)
+    if [[ "$(app_get "$app" custom 2>/dev/null || true)" == "true" && -z "$(app_framework "$app")" \
+          && "$(app_get "$app" runtime 2>/dev/null || true)" != "node" ]]; then
+        return 0
+    fi
     cur=$(app_read "$app" "$df") || return 1
     grep -q 'cipi:release-name' <<< "$cur" && return 0
     grep -qE "recipe/(laravel|common)\.php" <<< "$cur" || return 0
@@ -1970,18 +1982,24 @@ nginx_wildcard_guard_plan() {
     done
     [[ ${#files[@]} -gt 0 ]] || return 0
     awk -v SQ="'" '
+        # The four sockets a name can be answered on over TLS, each with its own
+        # list of servers: 1 = 443/tcp IPv4, 2 = 443/tcp IPv6, 3 = 443/udp (QUIC)
+        # IPv4, 4 = 443/udp IPv6.
+        BEGIN { tok[1] = "tcp4"; tok[2] = "tcp6"; tok[3] = "quic4"; tok[4] = "quic6" }
         function base(p,   n, a) { n = split(p, a, "/"); return a[n] }
-        function flush(   k) {
+        function flush(   k, i) {
             if (!inblock) return
             if (!listens) web = 1          # no listen: nginx listens on :80
             if (web) for (k in bn) {
-                if (tcp)  ontcp[k] = 1
-                if (quic) onquic[k] = 1
+                for (i = 1; i <= 4; i++) if (has[i]) {
+                    on[i, k] = 1
+                    if (substr(k, 1, 2) == "*.") won[i, k] = 1
+                }
                 if (!(k in names)) names[k] = 1
                 if (index(" " filesof[k] " ", " " f " ") == 0) filesof[k] = filesof[k] (filesof[k] == "" ? "" : " ") f
-                if (substr(k, 1, 2) == "*.") { if (tcp) wtcp[k] = 1; if (quic) wquic[k] = 1 }
             }
-            delete bn; inblock = 0; tcp = 0; quic = 0; web = 0; listens = 0
+            delete bn; inblock = 0; web = 0; listens = 0
+            for (i = 1; i <= 4; i++) has[i] = 0
         }
         function shares(a, b,   n, x, i) {
             n = split(filesof[a], x, " ")
@@ -1998,13 +2016,18 @@ nginx_wildcard_guard_plan() {
                 d = line; sub(/^[ \t]*listen[ \t]+/, "", d); sub(/;.*/, "", d)
                 n = split(d, t, /[ \t]+/); listens = 1
                 port = t[1]
-                if (port ~ /:[0-9]+$/) sub(/.*:/, "", port)
-                else if (port !~ /^[0-9]+$/) port = "80"
-                if (port == "80") web = 1
-                if (port == "443") {
-                    web = 1; q = 0
-                    for (i = 2; i <= n; i++) if (t[i] == "quic") q = 1
-                    if (q) quic = 1; else tcp = 1
+                # A unix socket is not a port: its names are not on the web for it.
+                if (port !~ /^unix:/) {
+                    v6 = (port ~ /^\[/) ? 1 : 0
+                    if (port ~ /:[0-9]+$/) sub(/.*:/, "", port)
+                    else if (port !~ /^[0-9]+$/) port = "80"
+                    if (port == "80") web = 1
+                    if (port == "443") {
+                        web = 1; q = 0; dual = 0
+                        for (i = 2; i <= n; i++) { if (t[i] == "quic") q = 1; if (t[i] == "ipv6only=off") dual = 1 }
+                        has[(q ? 3 : 1) + v6] = 1
+                        if (dual) has[q ? 3 : 1] = 1
+                    }
                 }
             }
             if (inblock && depth == 1 && line ~ /^[ \t]*server_name[ \t]+[^;]*;/) {
@@ -2023,20 +2046,26 @@ nginx_wildcard_guard_plan() {
         END {
             flush()
             for (w in names) {
-                if (!((w in wtcp) || (w in wquic))) continue
+                if (substr(w, 1, 2) != "*.") continue
                 b = substr(w, 2)
                 for (k in names) {
                     if (k == w || length(k) <= length(b) || substr(k, length(k) - length(b) + 1) != b) continue
                     if (shares(k, w)) continue
                     # nginx takes the longest wildcard that matches: the one named is that one.
-                    if ((w in wtcp) && !(k in ontcp) && (!(k in gt) || length(w) > length(gt[k]))) gt[k] = w
-                    if ((w in wquic) && !(k in onquic) && (!(k in gq) || length(w) > length(gq[k]))) gq[k] = w
+                    for (i = 1; i <= 4; i++)
+                        if (((i, w) in won) && !((i, k) in on) && (!((i, k) in g) || length(w) > length(g[i, k]))) g[i, k] = w
                 }
             }
             for (k in names) {
-                if (!((k in gt) || (k in gq))) continue
-                s = ((k in gt) && (k in gq)) ? "both" : ((k in gt) ? "tcp" : "quic")
-                w = (k in gt) ? gt[k] : gq[k]
+                m = ""; w = ""; s = ""
+                for (i = 1; i <= 4; i++) if ((i, k) in g) {
+                    m = m i; s = s (s == "" ? "" : "+") tok[i]
+                    if (w == "") w = g[i, k]
+                }
+                if (m == "") continue
+                # Both families of a protocol are one word, as Cipi writes them
+                # together; one family alone (a vhost edited by hand) is named.
+                if (m == "1234") s = "both"; else if (m == "12") s = "tcp"; else if (m == "34") s = "quic"
                 split(filesof[k], x, " "); split(filesof[w], y, " ")
                 printf "%s\t%s\t%s\t%s\t%s\n", s, k, w, x[1], y[1]
             }
@@ -2063,15 +2092,46 @@ _nginx_wildcard_guard_render() {
         [[ -n "$k" ]] || continue
         printf '#   %-40s %-6s under %s (%s) — its vhost: %s\n' "$k" "$s" "$w" "$fw" "$fk"
     done <<< "$plan"
-    for s in both tcp quic; do
+    # One server block per set of sockets: the three Cipi's own vhosts lead to
+    # first, then whatever a vhost written by hand (one address family) adds.
+    local classes sockets tkn
+    classes=$(awk -F'\t' '$1 != "" { print $1 }' <<< "$plan" | LC_ALL=C sort -u \
+        | awk '{ o = ($0 == "both") ? 1 : ($0 == "tcp") ? 2 : ($0 == "quic") ? 3 : 4; print o "\t" $0 }' | LC_ALL=C sort -k1,1n -k2,2 | cut -f2)
+    for s in $classes; do
         names=$(awk -F'\t' -v s="$s" '$1 == s { print $2 }' <<< "$plan" | paste -sd' ' -)
         [[ -n "$names" ]] || continue
+        case "$s" in
+            both) sockets="tcp4 tcp6 quic4 quic6" ;;
+            tcp)  sockets="tcp4 tcp6" ;;
+            quic) sockets="quic4 quic6" ;;
+            *)    sockets="${s//+/ }" ;;
+        esac
         printf '\nserver {\n'
-        if [[ "$s" != quic ]]; then printf '    listen 443 ssl;\n    listen [::]:443 ssl;\n'; fi
-        if [[ "$s" != tcp ]];  then printf '    listen 443 quic;\n    listen [::]:443 quic;\n'; fi
+        for tkn in $sockets; do
+            case "$tkn" in
+                tcp4)  printf '    listen 443 ssl;\n' ;;
+                tcp6)  printf '    listen [::]:443 ssl;\n' ;;
+                quic4) printf '    listen 443 quic;\n' ;;
+                quic6) printf '    listen [::]:443 quic;\n' ;;
+            esac
+        done
         printf '    server_name %s;\n' "$names"
         printf '    ssl_reject_handshake on;\n    access_log off;\n    return 421;\n}\n'
     done
+}
+
+# Said when a name was just given to <app> (create, alias add, a new domain):
+# which of its names fall under another app's wildcard and are held on HTTPS
+# until the app has a certificate — otherwise the first anyone hears of it is
+# a browser refusing the connection. Nothing when there is none.
+nginx_wildcard_guard_note() {
+    local app="$1" s k w fk fw
+    while IFS=$'\t' read -r s k w fk fw; do
+        [[ -n "$k" && "$fk" == "$app" ]] || continue
+        case "$s" in quic|quic4|quic6|quic4+quic6) continue ;; esac
+        info "'${k}' is under ${w} of '${fw}': over HTTPS it is refused, not answered by '${fw}', until '${app}' has its own certificate — cipi ssl install ${app}"
+    done < <(nginx_wildcard_guard_plan 2>/dev/null || true)
+    return 0
 }
 
 # Write (or remove) the guard so that it matches what nginx loads. Never makes

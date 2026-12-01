@@ -118,7 +118,7 @@ _help_topics_list() {
 # whatever this order is; where a command is in two topics, the first one
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app use domains www redirect proxy auth basicauth deploy worker schedule
-              health monitor metrics db search node api gui git sync ssh ssl php frankenphp package firewall ban
+              health monitor metrics db search node rust api gui git sync ssh ssl php frankenphp package firewall ban
               crowdsec zt scan compliance backup ini yml nginx cache smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
@@ -365,6 +365,8 @@ show_help_topic() {
             _help_note "--db=NAME as for custom and Node apps (WordPress: one by default, MySQL/MariaDB)."
             _help_cmd "cipi app create --node=spa|static|ssr" "Node frontend  ${DIM}[--framework=next|nuxt|sveltekit|astro|remix|vite]${NC}"
             _help_note "See: cipi help node"
+            _help_cmd "cipi app create --rust"         "Laravel Rust (beta): compiled on deploy, blue/green  ${DIM}[--db=|--no-db] [--no-queue] [--no-scheduler]${NC}"
+            _help_note "See: cipi help rust"
             _help_cmd "cipi app list"                  "List apps"
             _help_cmd "cipi app show <app>"            "App details"
             _help_cmd "cipi app edit <app>"            "Edit app  ${DIM}[--domain=] [--php=] [--branch=] [--env=] [--node-build=]${NC}"
@@ -657,6 +659,35 @@ show_help_topic() {
             _help_cmd "cipi db password <name>"        "Reset DB user password  ${DIM}[--engine=]${NC}"
             _help_note "MariaDB is native (3306). Optional: cipi db install pgsql (5432)"
             _help_note "app create: --engine=mariadb|pgsql (default from cipi db default)"
+            echo ""
+            ;;
+
+        rust|laravel-rust|cargo)
+            _help_topic_header "Laravel Rust"
+            echo ""
+            _help_cmd "cipi app create --rust"          "Laravel Rust app from Git: cargo build on deploy, blue/green, no downtime"
+            _help_note "  --db=NAME | --no-db   a database named after the app unless told otherwise (--engine=mariadb|pgsql)"
+            _help_note "  --no-queue  --no-scheduler   the queue worker and the scheduler are on by default"
+            _help_note "  --node-version=22|24  --build=\"npm run build\"  --health-path=/up"
+            echo ""
+            _help_cmd "cipi rust status"                "Toolchain version and the apps that build with it"
+            _help_cmd "cipi rust install"               "Stable Rust in /opt/cipi/rust  ${DIM}(rustup; comes with the first --rust app)${NC}"
+            _help_cmd "cipi rust update"                "Latest stable; apps are rebuilt by their next deploy"
+            _help_cmd "cipi rust remove"                "Only when no app uses it"
+            _help_cmd "cipi rust clean <app>"           "Remove the app's build cache (target dir, registry)"
+            _help_cmd "cipi app artisan <app> <cmd>"    "A command of the app's binary  ${DIM}(migrate:status, route:list, queue:retry…)${NC}"
+            _help_cmd "cipi app edit <app>"             "${DIM}--queue=on|off --scheduler=on|off --rust-bin= --build= --health-path= --node-version=${NC}"
+            _help_cmd "cipi app deploy-config <app>"    "${DIM}--migrate|--no-migrate --keep-releases= --build-timeout= --step-timeout=${NC}"
+            _help_cmd "cipi node status <app>"          "Blue/green slots and the queue worker"
+            _help_cmd "cipi node restart <app>"         "Zero-downtime restart (after changing .env)"
+            _help_cmd "cipi node logs <app>"            "Log of the serving slot  ${DIM}[--lines=100]${NC}"
+            echo ""
+            _help_note "Deploy: frontend build (when there is a package.json), cargo build --release with a"
+            _help_note "target directory kept between releases, the binary copied into the release as bin/app,"
+            _help_note "migrate --force, then the release starts on the idle slot and must answer on /up before"
+            _help_note "nginx moves; if it never does, the old release keeps serving. The queue worker is"
+            _help_note "restarted on the new release. ~/shared/.env and ~/shared/storage are in every release."
+            _help_note "The framework is in beta: this app type is experimental."
             echo ""
             ;;
 
@@ -1459,6 +1490,7 @@ main() {
         db)         _maybe_cmd_help db "$@";         require_root; source "${CIPI_LIB}/db.sh";          db_command "$@" ;;
         search)     _maybe_cmd_help search "$@";     require_root; source "${CIPI_LIB}/search.sh";      search_command "$@" ;;
         node)       _maybe_cmd_help node "$@";       require_root; source "${CIPI_LIB}/node.sh";        node_command "$@" ;;
+        rust)       _maybe_cmd_help rust "$@";       require_root; source "${CIPI_LIB}/rust.sh";        rust_command "$@" ;;
         ssl)        _maybe_cmd_help ssl "$@";        require_root; source "${CIPI_LIB}/ssl.sh";         ssl_command "$@" ;;
         php)        _maybe_cmd_help php "$@";        require_root; source "${CIPI_LIB}/php.sh";         php_command "$@" ;;
         frankenphp|franken) _maybe_cmd_help frankenphp "$@"; require_root; source "${CIPI_LIB}/frankenphp.sh"; frankenphp_command "$@" ;;

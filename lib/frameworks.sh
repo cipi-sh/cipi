@@ -140,12 +140,12 @@ fw_db_server_version() {   # <mariadb|pgsql>
     case "${1:-}" in
         mariadb)
             out=$( (mariadbd --version || mysqld --version) 2>/dev/null | head -n 1) || true
-            v=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$out" | head -n 1)
+            v=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$out" | head -n 1) || true
             [[ -n "$v" ]] || return 0
             if grep -qi 'mariadb' <<< "$out"; then printf '%s-MariaDB' "$v"; else printf '%s' "$v"; fi ;;
         pgsql)
             out=$(psql --version 2>/dev/null | head -n 1) || true
-            v=$(grep -oE '[0-9]+' <<< "${out#*)}" | head -n 1)
+            v=$(grep -oE '[0-9]+' <<< "${out#*)}" | head -n 1) || true
             [[ -n "$v" ]] && printf '%s' "$v" ;;
     esac
     return 0

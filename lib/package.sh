@@ -29,6 +29,22 @@
 # libraries instead (`browsershot`), and Chrome comes with Puppeteer, per app.
 # wkhtmltopdf is the other one: archived upstream, its Qt WebKit unpatched.
 #
+# Developer tools (5.23.0) are in the catalog on a different ground: not a
+# PHP package behind them, but a command an operator runs in an app's shell.
+# Each is still only a command — Cipi starts nothing, opens no port and holds
+# no credentials:
+#   * wp-cli       WordPress's own CLI, for the WordPress apps (cipi app
+#                  create --wordpress, or a custom app): a pinned release;
+#   * claude-code  Anthropic's coding agent. It moves faster than a pin in
+#                  this file could follow — a version of months ago is the
+#                  wrong one to run — so it comes from Anthropic's own apt
+#                  repository (_pkg_vendor): what is pinned here is the
+#                  fingerprint of the key that signs it, and apt takes the
+#                  updates. Every user logs in on their own, in ~/.claude;
+#   * openclaw     a personal AI assistant whose Gateway is a daemon: Cipi
+#                  installs the CLI, pinned, and the Gateway is the operator's
+#                  to start — as a user of its own, never by this file.
+#
 # Because the set is closed, the panel may install and remove entries
 # (5.14.0): it passes --yes, and its --force and --autoremove are ignored.
 #
@@ -93,6 +109,13 @@ EOF
 # for the build only. ZAP needs Java 17 or later: 21, 17, or whatever the
 # release calls its default once those are gone.
 #
+# Two more methods (5.23.0), for the developer tools:
+#   phar  one PHP archive, pinned like a zip or a tar (URL and SHA-256), run
+#         through a wrapper that picks the PHP (wp-cli);
+#   npm   a package from the npm registry, pinned by version like pip's and
+#         gem's, installed into a prefix of its own with a Node of Cipi's
+#         (cipi node, _pkg_up_node) — never the server's global prefix.
+#
 # id|method|version|apt dependencies|apt build-only|commands (name=path)|description
 _pkg_upstream() {
     cat <<'EOF'
@@ -103,7 +126,18 @@ sec-wpscan|gem|3.8.28|ruby libcurl4t64/libcurl4|ruby-dev build-essential zlib1g-
 sec-trivy|deb|0.76.2|||trivy=/usr/bin/trivy|Trivy dependency and misconfiguration scanner for Hackly repository scans (SCA)
 sec-semgrep|venv|1.185.0|python3-venv||semgrep=cipi-bin/semgrep|Semgrep static analysis for Hackly repository scans (SAST)
 sec-checkov|venv|3.3.26|python3-venv||checkov=cipi-bin/checkov|Checkov infrastructure-as-code scanner for Hackly repository scans
+wp-cli|phar|3.0.0|||wp=cipi-bin/wp|WP-CLI, WordPress on the command line (wp): as an app's user it runs on that app's PHP
+openclaw|npm|2026.11.13|||openclaw=cipi-bin/openclaw|OpenClaw personal AI assistant, the CLI only, on a Node of Cipi's: its Gateway is yours to start, as a user of its own
 EOF
+}
+
+# The Node major an npm entry is installed and run with (cipi node). OpenClaw
+# 2026.11 runs on Node 24.16+ or 26.1+, and its own installer picks the 24
+# line on Linux.
+_pkg_up_node() {
+    case "$1" in
+        openclaw) echo 24 ;;
+    esac
 }
 
 # id|arch (amd64, arm64, or all)|URL|SHA-256 of the download (git: commit of the tag)
@@ -115,6 +149,9 @@ EOF
 # is a GitHub release asset, which stays where it is: Aqua's apt repository
 # has the same Trivy .deb (same SHA-256) but keeps only the latest few. An entry without a
 # hash cannot be installed, and tests/verify-5.14.0.sh fails until it has one.
+# wp-cli: wp-cli-<v>.phar.sha256 of the release. The 3.0.0 pin was also
+# checked against the downloaded phar, the copy in wp-cli/builds and its GPG
+# signature (WP-CLI Releases, 63AF7AA15067C05616FDDD88A3A2E8F226F0BC06).
 _pkg_pins() {
     cat <<'EOF'
 sec-nuclei|amd64|https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip|ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
@@ -123,22 +160,60 @@ sec-zap|all|https://github.com/zaproxy/zaproxy/releases/download/v2.17.0/ZAP_2.1
 sec-nikto|all|https://github.com/sullo/nikto.git|d201dac320fc5187eac75e723dd07a716196ec5a
 sec-trivy|amd64|https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.deb|7edaf64c8a2a0ae02137f776c6e56adf285fc36ec76b045274afdc462f20f092
 sec-trivy|arm64|https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-ARM64.deb|0c576cd78352a2084435d393ea31565a3637cc129dd052c422f1e72fd678ee76
+wp-cli|all|https://github.com/wp-cli/wp-cli/releases/download/v3.0.0/wp-cli-3.0.0.phar|c34f478b7094c3495aa52b03dc8a1957cd8edbfe22c619b45d0796a1f3d35f99
 EOF
 }
 
-_pkg_ids()       { _pkg_catalog | cut -d'|' -f1; _pkg_upstream | cut -d'|' -f1; }
+# ── Vendor repositories (5.23.0) ──────────────────────────────
+# A tool whose vendor publishes a signed apt repository, and that changes too
+# often for a pin: the repository is added to apt with the vendor's key, and
+# apt installs and updates the package — as it does with nginx.org's. What is
+# pinned is the key: the file downloaded has to hold one key, with this
+# fingerprint, or nothing is written.
+#
+# The file names are the vendor's own documentation's (the keyring in
+# /etc/apt/keyrings, the list in sources.list.d), so its instructions for
+# switching channel or removing by hand keep working. A list that is already
+# there for the same repository — another channel, chosen by hand — is kept.
+#
+# Claude Code (code.claude.com/docs/en/setup): the stable channel, about a
+# week behind the latest and without the releases that regressed. A package
+# from this repository does not update itself; unattended-upgrades is told to
+# take its updates with Ubuntu's (_pkg_vn_uu).
+#
+# id|apt package|commands|key URL|key fingerprint|deb source, after [signed-by=…]|description
+_pkg_vendor() {
+    cat <<'EOF'
+claude-code|claude-code|claude|https://downloads.claude.ai/keys/claude-code.asc|31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE|https://downloads.claude.ai/claude-code/apt/stable stable main|Claude Code, Anthropic's coding agent for the terminal (claude): from Anthropic's signed apt repository, stable channel
+EOF
+}
+
+_pkg_ids()       { _pkg_catalog | cut -d'|' -f1; _pkg_upstream | cut -d'|' -f1; _pkg_vendor | cut -d'|' -f1; }
 _pkg_apt_for()   { _pkg_catalog | awk -F'|' -v i="$1" '$1 == i { print $2; exit }'; }
 _pkg_bins_for() {
     if _pkg_is_up "$1"; then _pkg_up_cmds "$1" | paste -sd' ' -; return 0; fi
+    if _pkg_is_vendor "$1"; then _pkg_vn_field "$1" 3; return 0; fi
     _pkg_catalog | awk -F'|' -v i="$1" '$1 == i { print $3; exit }'
 }
 _pkg_desc_for() {
     _pkg_catalog | awk -F'|' -v i="$1" '$1 == i { print $4; exit }'
     _pkg_up_field "$1" 7
+    _pkg_vn_field "$1" 7
 }
 _pkg_kind_for()  { [[ -n "$(_pkg_bins_for "$1")" ]] && echo tools || echo libraries; }
 
 _pkg_is_up()     { [[ -n "$1" ]] && _pkg_upstream | awk -F'|' -v i="$1" '$1 == i { f = 1 } END { exit !f }'; }
+_pkg_is_vendor() { [[ -n "$1" ]] && _pkg_vendor | awk -F'|' -v i="$1" '$1 == i { f = 1 } END { exit !f }'; }
+_pkg_vn_field()  { _pkg_vendor | awk -F'|' -v i="$1" -v f="$2" '$1 == i { print $f; exit }'; }
+# Fixed paths, as functions (tests redefine them). The names are the vendor's
+# documentation's: /etc/apt/keyrings/<id>.asc, sources.list.d/<id>.list.
+_pkg_vn_keyring() { printf '/etc/apt/keyrings/%s.asc' "$1"; }
+_pkg_vn_list()    { printf '/etc/apt/sources.list.d/%s.list' "$1"; }
+# unattended-upgrades takes this repository's updates too (one origin more).
+_pkg_vn_uu()      { printf '/etc/apt/apt.conf.d/52cipi-%s' "$1"; }
+# "stable": the suite of the deb line, which is the channel.
+_pkg_vn_channel() { local s; s=$(_pkg_vn_field "$1" 6); s="${s#* }"; printf '%s' "${s%% *}"; }
+_pkg_vn_host()    { local s; s=$(_pkg_vn_field "$1" 6); s="${s#*://}"; printf '%s' "${s%%/*}"; }
 _pkg_up_field()  { _pkg_upstream | awk -F'|' -v i="$1" -v f="$2" '$1 == i { print $f; exit }'; }
 _pkg_up_cmds()   { local c; for c in $(_pkg_up_field "$1" 6); do printf '%s\n' "${c%%=*}"; done; }
 _pkg_up_path()   { local c; for c in $(_pkg_up_field "$1" 6); do [[ "${c%%=*}" == "$2" ]] && { printf '%s' "${c#*=}"; return 0; }; done; return 1; }
@@ -211,6 +286,7 @@ _pkg_dpkg_installed() {
 _pkg_dpkg_prime() {
     local names name status out
     names=$( { _pkg_catalog | cut -d'|' -f2; _pkg_upstream | cut -d'|' -f4,5 | tr '|' ' '
+               _pkg_vendor | cut -d'|' -f2
                _pkg_pins | awk -F'|' '$3 ~ /\.deb$/ { n = $3; sub(/.*\//, "", n); sub(/_.*/, "", n); print n }'
              } | tr ' /' '\n\n' | sed '/^$/d' | sort -u)
     # shellcheck disable=SC2086
@@ -271,6 +347,14 @@ _pkg_resolve() {
             return 0
         fi
     done
+    # …or of a vendor entry: `claude` is claude-code.
+    for id in $(_pkg_vendor | cut -d'|' -f1); do
+        cmds=$(_pkg_vn_field "$id" 3 | tr ' ' '\n')
+        if grep -qxF -- "$want" <<< "$cmds"; then
+            printf '%s' "$id"
+            return 0
+        fi
+    done
     for id in $(_pkg_ids); do
         for p in $(_pkg_apt_for "$id"); do
             for alt in ${p//\// }; do
@@ -291,7 +375,8 @@ _pkg_refuse() {
     echo -e "  Allowed: ${CYAN}$(_pkg_ids | tr '\n' ' ')${NC}"
     echo ""
     echo -e "  ${DIM}The list is closed on purpose: stateless binaries, libraries and fonts from${NC}"
-    echo -e "  ${DIM}Ubuntu's own repositories, or upstream releases pinned by version and checksum.${NC}"
+    echo -e "  ${DIM}Ubuntu's own repositories, or upstream releases pinned by version and checksum${NC}"
+    echo -e "  ${DIM}(one tool from its vendor's signed apt repository, the key pinned).${NC}"
     echo -e "  ${DIM}Anything with a daemon, a port or its own state is a service — see${NC}"
     echo -e "  ${DIM}'cipi search', 'cipi db install'.${NC}"
     if [[ "$want" == chromium* || "$want" == "google-chrome"* || "$want" == puppeteer* ]]; then
@@ -371,6 +456,16 @@ _pkg_list() {
         missing=$(_pkg_up_missing "$id" "$st" | paste -sd' ' -)
         rows+="${id}${S}upstream${S}tools${S}${names# }${S}${bins# }${S}${missing}${S}${st}${S}${version}${S}${cur}${S}${S}${desc}"$'\n'
     done <<< "$(_pkg_upstream)"
+    # Vendor repositories: no pinned version — the installed one is apt's,
+    # and a twelfth field says the channel.
+    local vpkg vcmds _vkey _vfpr _vsrc
+    while IFS='|' read -r id vpkg vcmds _vkey _vfpr _vsrc desc; do
+        [[ -n "$id" ]] || continue
+        st=$(_pkg_vn_state "$id"); cur=""; missing=""
+        [[ "$st" == installed ]] && cur=$(_pkg_vn_version "$id")
+        [[ "$st" == installed ]] || missing="$vcmds"
+        rows+="${id}${S}vendor${S}tools${S}${vpkg}${S}${vcmds}${S}${missing}${S}${st}${S}${S}${cur}${S}${S}${desc}${S}$(_pkg_vn_channel "$id")"$'\n'
+    done <<< "$(_pkg_vendor)"
 
     if [[ "${ARG_json:-}" == "true" ]]; then
         jq -R -s '
@@ -381,14 +476,14 @@ _pkg_list() {
                 binaries: (.[4] | words), missing: (.[5] | words),
                 installed: (.[6] == "installed"), partial: (.[6] == "partial"),
                 source: .[1], version: (.[7] | orNull), installed_version: (.[8] | orNull),
-                outdated: (.[6] == "outdated")}]}' <<< "$rows"
+                outdated: (.[6] == "outdated"), channel: ((.[11] // "") | orNull)}]}' <<< "$rows"
         return 0
     fi
 
     echo -e "\n${BOLD}Optional packages${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    local source _kind have
-    while IFS="$S" read -r id source _kind names bins missing st version cur have desc; do
+    local source _kind have channel
+    while IFS="$S" read -r id source _kind names bins missing st version cur have desc channel; do
         [[ -n "$id" ]] || continue
         case "$st" in
             installed) printf "  ${GREEN}●${NC} %-18s ${DIM}%s${NC}\n" "$id" "$desc" ;;
@@ -396,12 +491,15 @@ _pkg_list() {
             partial)
                 if [[ "$source" == upstream ]]; then
                     printf "  ${YELLOW}◐${NC} %-18s ${DIM}%s${NC}\n" "$id" "missing: ${missing} — cipi package install ${id}"
+                elif [[ "$source" == vendor ]]; then
+                    printf "  ${YELLOW}◐${NC} %-18s ${DIM}%s${NC}\n" "$id" "its repository is set up, the package is not installed — cipi package install ${id}"
                 else
                     printf "  ${YELLOW}◐${NC} %-18s ${DIM}%s${NC}\n" "$id" "partially installed (${have})"
                 fi ;;
             *)         printf "  ${DIM}○${NC} %-18s ${DIM}%s${NC}\n" "$id" "$desc" ;;
         esac
         [[ "$source" == upstream ]] && names="upstream ${version}${names:+ · ${names}}"
+        [[ "$source" == vendor ]] && names="$(_pkg_vn_host "$id") apt repository, ${channel} channel${cur:+ · ${cur} installed}"
         printf "    ${DIM}%s${NC}\n" "$names" | fold -s -w 76 | sed '2,$s/^/    /'
     done <<< "$rows"
     echo ""
@@ -507,6 +605,31 @@ _pkg_notes() {
             echo -e "  ${DIM}Trivy downloads its vulnerability database on the first scan, into the cache${NC}"
             echo -e "  ${DIM}of the user that runs it.${NC}"
             ;;
+        wp-cli)
+            echo -e "  ${BOLD}As an app's user, wp runs on that app's PHP${NC} ${DIM}(the version of its PHP-FPM pool).${NC}"
+            echo -e "  ${DIM}A WordPress app (cipi app create --wordpress): wp finds the live release from${NC}"
+            echo -e "  ${DIM}anywhere (~/.wp-cli/config.yml). A custom app: cd ~/htdocs first, or wp --path=…${NC}"
+            echo -e "  ${DIM}It does not update itself here (wp cli update): a newer version comes with Cipi.${NC}"
+            ;;
+        claude-code)
+            echo -e "  ${BOLD}Every user logs in on their own:${NC} ${DIM}su - <app>, then claude in the project${NC}"
+            echo -e "  ${DIM}(~/current, ~/htdocs). It needs a paid Claude plan or a Console account (or an${NC}"
+            echo -e "  ${DIM}ANTHROPIC_API_KEY); settings, sessions and the login stay in that user's ~/.claude.${NC}"
+            echo -e "  ${YELLOW}It acts with the rights of the user that runs it:${NC} ${DIM}as an app's user it reaches${NC}"
+            echo -e "  ${DIM}that app and nothing else of the server. Do not run it as root.${NC}"
+            echo -e "  ${DIM}Updates: with the server's unattended upgrades ($(_pkg_vn_channel "$1") channel); right now:${NC}"
+            echo -e "  ${DIM}cipi package install claude-code. Another channel: its list in /etc/apt/sources.list.d.${NC}"
+            ;;
+        openclaw)
+            echo -e "  ${BOLD}Cipi installed the command and started nothing.${NC} ${DIM}The Gateway is yours to set up,${NC}"
+            echo -e "  ${DIM}as a user of its own (an app's user — never root, and not next to a site's files):${NC}"
+            echo -e "  ${DIM}  su - <user>, then: openclaw onboard --install-daemon   (a systemd user service)${NC}"
+            echo -e "  ${YELLOW}It listens on loopback unless you change it:${NC} ${DIM}before exposing it, read what${NC}"
+            echo -e "  ${DIM}openclaw security audit says. Its state and credentials are in that user's home.${NC}"
+            echo -e "  ${DIM}A newer version comes with Cipi, not with openclaw update (this prefix is root's):${NC}"
+            echo -e "  ${DIM}after cipi package install openclaw, openclaw doctor — as that user — points its${NC}"
+            echo -e "  ${DIM}service at the new version. It runs on Cipi's Node $(_pkg_up_node openclaw) (cipi node).${NC}"
+            ;;
     esac
     [[ "$1" == sec-* ]] && echo -e "  ${DIM}Hackly finds it on PATH: php artisan hackly:check-binaries${NC}"
     return 0
@@ -606,6 +729,34 @@ _pkg_up_download() {
     info "SHA-256 matches the pin"
 }
 
+# ── npm entries: a Node of Cipi's ─────────────────────────────
+# Where a major's node and npm are (cipi node, lib/node.sh).
+_pkg_node_bin() { printf '%s/%s/bin' "${NODE_ROOT:-/opt/cipi/node}" "$1"; }
+# The major is there — installed now when it is not, as `cipi node install`
+# would (from nodejs.org, against its SHASUMS256).
+_pkg_node_ensure() {   # <major>
+    [[ -x "$(_pkg_node_bin "$1")/node" && -x "$(_pkg_node_bin "$1")/npm" ]] && return 0
+    declare -f _node_install_major >/dev/null 2>&1 || source "${CIPI_LIB}/node.sh"
+    _node_install_major "$1"
+}
+# npm 12, and 11 from 11.16, run a package's install scripts only when it is
+# named with --allow-scripts; older ones do not know the option.
+_pkg_npm_wants_allow_scripts() {   # <npm version>
+    local maj min
+    IFS=. read -r maj min _ <<< "$1"
+    [[ "$maj" =~ ^[0-9]+$ && "$min" =~ ^[0-9]+$ ]] || return 1
+    (( maj > 11 || (maj == 11 && min >= 16) ))
+}
+# The upstream npm entries installed on a Node major, one per line: what
+# `cipi node remove <major>` would leave without a runtime.
+_pkg_node_users() {   # <major>
+    local id
+    for id in $(_pkg_upstream | awk -F'|' '$2 == "npm" { print $1 }'); do
+        [[ "$(_pkg_up_node "$id")" == "$1" && -n "$(_pkg_up_current "$id" || true)" ]] && printf '%s\n' "$id"
+    done
+    return 0
+}
+
 # The wrappers an entry needs in cipi-bin/: an interpreter, an environment.
 _pkg_up_wrappers() {
     local id="$1" dest="$2" out="$3"
@@ -623,6 +774,33 @@ _pkg_up_wrappers() {
             # must find its own — not what a pipx install left in /usr/local/bin.
             printf '#!/bin/sh\n# Cipi: %s %s (cipi package)\nPATH="%s/bin:$PATH" exec %s/bin/%s "$@"\n' \
                 "$(_pkg_up_name "$id")" "${dest##*/}" "$dest" "$dest" "$(_pkg_up_name "$id")" > "${out}/cipi-bin/$(_pkg_up_name "$id")" ;;
+        wp-cli)
+            # WordPress is run by the app's PHP-FPM pool: wp has to be on the
+            # same PHP, not on whatever `php` is on the server. The pool's
+            # file says which (/etc/php/<v>/fpm/pool.d/<user>.conf); root, or
+            # an app without a pool, gets `php`. The phar would otherwise ask,
+            # once a day, to update a file its user cannot write.
+            cat > "${out}/cipi-bin/wp" <<WRAP
+#!/bin/sh
+# Cipi: WP-CLI ${dest##*/} (cipi package)
+# As an app's user it runs on that app's PHP: the version its PHP-FPM pool is
+# on. Anyone else gets the server's php. A newer WP-CLI comes with Cipi.
+php=php
+u=\$(id -un 2>/dev/null)
+for f in /etc/php/*/fpm/pool.d/"\$u".conf; do
+    [ -f "\$f" ] || continue
+    v=\${f#/etc/php/}; v=\${v%%/*}
+    [ -x "/usr/bin/php\$v" ] && php="/usr/bin/php\$v"
+done
+WP_CLI_DISABLE_AUTO_CHECK_UPDATE=1; export WP_CLI_DISABLE_AUTO_CHECK_UPDATE
+exec "\$php" ${dest}/wp-cli.phar "\$@"
+WRAP
+            ;;
+        openclaw)
+            # Its launcher asks env for `node`: Cipi's, of the major it was
+            # installed with, first on PATH — also for what it starts itself.
+            printf '#!/bin/sh\n# Cipi: OpenClaw %s (cipi package), on Cipi'"'"'s Node %s (cipi node)\nPATH="%s:$PATH" exec %s/bin/openclaw "$@"\n' \
+                "${dest##*/}" "$(_pkg_up_node "$id")" "$(_pkg_node_bin "$(_pkg_up_node "$id")")" "$dest" > "${out}/cipi-bin/openclaw" ;;
     esac
     chmod 755 "${out}/cipi-bin/"* 2>/dev/null || true
 }
@@ -659,7 +837,7 @@ _pkg_up_install() {
     fi
 
     case "$method" in
-        zip|tar|deb|git)
+        zip|tar|deb|git|phar)
             pin=$(_pkg_up_pin "$id" "$arch"); url="${pin%%|*}"; hash="${pin#*|}"
             if [[ -z "$pin" || -z "$hash" ]]; then
                 error "This Cipi release has no verified checksum for ${id} ${version} (${arch}) — nothing installed"
@@ -714,8 +892,9 @@ _pkg_up_install() {
     echo ""
     echo -e "  ${BOLD}${id} ${version}${NC} ${DIM}— upstream, into ${dir}/${version}${NC}"
     case "$method" in
-        zip|tar|deb) echo -e "  ${DIM}download  ${url}${NC}"; echo -e "  ${DIM}sha-256   ${hash}${NC}" ;;
+        zip|tar|deb|phar) echo -e "  ${DIM}download  ${url}${NC}"; echo -e "  ${DIM}sha-256   ${hash}${NC}" ;;
         git)         echo -e "  ${DIM}git       ${url} @ ${version} (commit ${hash})${NC}" ;;
+        npm)         echo -e "  ${DIM}npm       $(_pkg_up_name "$id")@${version}, in a prefix of its own, on Cipi's Node $(_pkg_up_node "$id")$([[ -x "$(_pkg_node_bin "$(_pkg_up_node "$id")")/node" ]] || echo " (installed first: cipi node)")${NC}" ;;
         venv)        echo -e "  ${DIM}pip       $(_pkg_up_name "$id")==${version}, in a virtualenv of its own${NC}" ;;
         gem)         echo -e "  ${DIM}gem       $(_pkg_up_name "$id") ${version}, in a gem home of its own${NC}" ;;
     esac
@@ -825,6 +1004,37 @@ _pkg_up_install() {
             gem install --no-document --install-dir "$dest" --bindir "${dest}/bin" "$(_pkg_up_name "$id")" -v "$version" || _pkg_up_fail
             _pkg_up_wrappers "$id" "$dest" "$dest"
             ;;
+        phar)
+            _pkg_up_download "$url" "${work}/dl.phar" "$hash" || _pkg_up_fail
+            mkdir -p "${work}/out"
+            install -m 755 "${work}/dl.phar" "${work}/out/${id}.phar" || _pkg_up_fail
+            _pkg_up_wrappers "$id" "$dest" "${work}/out"
+            ;;
+        npm)
+            # A global-style install (bin/, lib/node_modules) into the entry's
+            # own prefix, built where it stays, with the Node it will run on.
+            # --engine-strict: an npm that would only warn about a Node the
+            # package does not support fails here instead. The cache is the
+            # work directory's and goes with it; fd 9 (the lock) is not handed
+            # to the package's install scripts.
+            local nmajor nbin npmv
+            nmajor=$(_pkg_up_node "$id")
+            [[ -n "$nmajor" ]] || { error "${id}: no Node major is set for it (_pkg_up_node)"; _pkg_up_fail; }
+            _pkg_node_ensure "$nmajor" || { error "Node ${nmajor} is not available (cipi node install ${nmajor})"; _pkg_up_fail; }
+            nbin=$(_pkg_node_bin "$nmajor")
+            npmv=$(PATH="${nbin}:${PATH}" "${nbin}/npm" --version 2>/dev/null || true)
+            local -a nflags=(install --global --prefix "$dest" --engine-strict --no-audit --no-fund --no-update-notifier --loglevel=error)
+            _pkg_npm_wants_allow_scripts "$npmv" && nflags+=("--allow-scripts=$(_pkg_up_name "$id")")
+            step "Installing $(_pkg_up_name "$id") ${version} from npm (Node $("${nbin}/node" --version 2>/dev/null | tr -d v), npm ${npmv:-?})..."
+            mkdir -p "$dest"
+            if ! PATH="${nbin}:${PATH}" npm_config_cache="${work}/npm-cache" \
+                    "${nbin}/npm" "${nflags[@]}" "$(_pkg_up_name "$id")@${version}" 9>&-; then
+                echo "  npm says why above. \"EBADENGINE\": this Node ${nmajor} is older than the package asks for — cipi node upgrade" >&2
+                _pkg_up_fail
+            fi
+            [[ -x "${dest}/bin/$(_pkg_up_name "$id")" ]] || { error "npm installed $(_pkg_up_name "$id") ${version} without its command"; _pkg_up_fail; }
+            _pkg_up_wrappers "$id" "$dest" "$dest"
+            ;;
     esac
     [[ -d "${work}/out" ]] && { mv -T "${work}/out" "$dest" || _pkg_up_fail; }
     rm -rf "$work"
@@ -932,6 +1142,267 @@ _pkg_up_remove() {
     echo ""
 }
 
+# ── Vendor repositories: state, install, remove ───────────────
+
+# installed (apt has the package) | partial (the repository is set up and
+# the package is not there: an install that stopped half way) | absent
+_pkg_vn_state() {
+    local id="$1"
+    if _pkg_dpkg_installed "$(_pkg_vn_field "$id" 2)"; then echo installed; return 0; fi
+    if [[ -f "$(_pkg_vn_list "$id")" || -f "$(_pkg_vn_uu "$id")" ]]; then echo partial; return 0; fi
+    echo absent
+}
+_pkg_vn_version() { dpkg-query -W -f='${Version}' "$(_pkg_vn_field "$1" 2)" 2>/dev/null || true; }
+
+# The fingerprint of the one key a file holds; nothing, and 1, when it holds
+# none or more than one (a second key would sign for the repository too).
+# Read in a keyring of its own, which goes away: root's is not touched.
+_pkg_key_fingerprint() {   # <file>
+    local home out n
+    home=$(mktemp -d) || return 1
+    out=$(GNUPGHOME="$home" gpg --batch --no-tty --show-keys --with-colons "$1" 2>/dev/null) || out=""
+    [[ -n "$home" && -d "$home" ]] && rm -rf "${home:?}"
+    n=$(grep -c '^pub:' <<< "$out" || true)
+    [[ "$n" == 1 ]] || return 1
+    awk -F: '$1 == "pub" { p = 1; next } p && $1 == "fpr" { print $10; exit }' <<< "$out"
+}
+
+# What to say before an entry is installed.
+_pkg_vn_warn() {
+    case "$1" in
+        claude-code)
+            # code.claude.com/docs/en/setup: 4 GB of RAM or more.
+            local kb; kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)
+            if [[ "$kb" =~ ^[0-9]+$ ]] && (( kb < 3600000 )); then
+                warn "This server has $(( kb / 1024 )) MB of RAM: Anthropic asks for 4 GB or more for Claude Code — sessions on it will compete with the apps."
+            fi ;;
+    esac
+    return 0
+}
+# What a removal leaves behind, and whose it is.
+_pkg_vn_leaves() {
+    case "$1" in
+        claude-code) echo "Each user's ~/.claude and ~/.claude.json (settings, sessions, the login) stay: theirs to delete." ;;
+    esac
+    return 0
+}
+
+_pkg_vn_install() {
+    local id="$1"
+    local pkg cmds key_url fpr src keyring list uu host channel st cur="" c p
+    pkg=$(_pkg_vn_field "$id" 2); cmds=$(_pkg_vn_field "$id" 3); key_url=$(_pkg_vn_field "$id" 4)
+    fpr=$(_pkg_vn_field "$id" 5); src=$(_pkg_vn_field "$id" 6)
+    keyring=$(_pkg_vn_keyring "$id"); list=$(_pkg_vn_list "$id"); uu=$(_pkg_vn_uu "$id")
+    host=$(_pkg_vn_host "$id"); channel=$(_pkg_vn_channel "$id")
+    st=$(_pkg_vn_state "$id")
+    [[ "$st" == installed ]] && cur=$(_pkg_vn_version "$id")
+
+    # A command of the same name that apt does not own: another install of it
+    # (npm -g, the vendor's own installer run as root).
+    if [[ "$st" != installed ]]; then
+        local foreign=""
+        for c in $cmds; do
+            p=$(command -v "$c" 2>/dev/null) && foreign="${foreign} ${p}"
+        done
+        if [[ -n "$foreign" ]] && ! _pkg_forced; then
+            error "Already on this server, and not installed by Cipi:${foreign}"
+            echo "  Another install of it (npm -g, or its own installer). Remove it — or pass --force at"
+            echo "  the server's shell: both then stay, and the first on PATH is the one that runs."
+            exit 1
+        fi
+    fi
+    for c in curl gpg; do
+        command -v "$c" >/dev/null 2>&1 || { error "${c} is needed to fetch and check the repository's key — apt-get install curl gnupg"; exit 1; }
+    done
+    _pkg_check_disk || exit 1
+
+    # The repository as apt has it now: one already there for the same
+    # repository (another channel, set by hand as the vendor documents) stays.
+    local base="${src%% *}" keep_list=false
+    base="${base%/*}"
+    if [[ -f "$list" ]] && grep -qE "^[[:space:]]*deb[[:space:]]" "$list" && grep -qF -- "${base}/" "$list"; then keep_list=true; fi
+
+    echo ""
+    if [[ -n "$cur" ]]; then
+        echo -e "  ${BOLD}${id} ${cur}${NC} ${DIM}— installed: the repository is read again, and a newer version installed${NC}"
+    else
+        echo -e "  ${BOLD}${id}${NC} ${DIM}— from ${host}'s apt repository, ${channel} channel${NC}"
+    fi
+    echo -e "  ${DIM}key         ${key_url}${NC}"
+    echo -e "  ${DIM}fingerprint ${fpr}  (pinned in Cipi: any other key is refused)${NC}"
+    if [[ "$keep_list" == true ]]; then
+        echo -e "  ${DIM}repository  ${list} — there already, kept as it is${NC}"
+    else
+        echo -e "  ${DIM}repository  deb [signed-by=${keyring}] ${src}${NC}"
+    fi
+    echo -e "  ${DIM}updates     with the server's unattended upgrades (${uu})${NC}"
+    echo ""
+    _pkg_vn_warn "$id"
+
+    if [[ "${ARG_yes:-}" != "true" ]] && ! _pkg_forced; then
+        if [[ ! -t 0 ]]; then
+            error "Installing packages is never implicit: pass --yes"
+            exit 1
+        fi
+        confirm "$([[ -n "$cur" ]] && echo "Update ${id}?" || echo "Install ${id}?")" || { info "Aborted"; return 0; }
+    fi
+
+    # What this run puts in place goes away again when it does not end well.
+    local made_key=false made_list=false made_uu=false tmp got
+    _pkg_vn_undo() {
+        [[ "$made_uu" == true ]] && rm -f "$uu"
+        [[ "$made_list" == true ]] && rm -f "$list"
+        [[ "$made_key" == true ]] && rm -f "$keyring"
+        return 0
+    }
+
+    # 1. The key: the one pinned, or nothing.
+    if [[ -f "$keyring" && "$(_pkg_key_fingerprint "$keyring" || true)" == "$fpr" ]]; then
+        info "The signing key is in place (${keyring})"
+    else
+        tmp=$(mktemp) || { error "mktemp failed"; exit 1; }
+        step "Downloading the repository's signing key..."
+        if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-delay 2 \
+                --connect-timeout 20 --max-time 120 -o "$tmp" "$key_url"; then
+            rm -f "$tmp"
+            error "Download failed: ${key_url}"
+            exit 1
+        fi
+        got=$(_pkg_key_fingerprint "$tmp" || true)
+        if [[ "$got" != "$fpr" ]]; then
+            rm -f "$tmp"
+            error "The key at ${key_url} is not the one pinned in Cipi — refused, nothing written"
+            echo "  pinned   ${fpr}"
+            echo "  received ${got:-not one key, or no key at all}"
+            exit 1
+        fi
+        info "The key's fingerprint matches the pin"
+        if ! { install -d -m 755 "$(dirname "$keyring")" && install -m 644 "$tmp" "$keyring"; }; then
+            rm -f "$tmp"
+            error "Could not write ${keyring}"
+            exit 1
+        fi
+        rm -f "$tmp"; made_key=true
+    fi
+
+    # 2. The repository.
+    if [[ "$keep_list" != true ]]; then
+        if ! { printf '# Managed by Cipi — cipi package install %s (remove: cipi package remove %s)\ndeb [signed-by=%s] %s\n' \
+                   "$id" "$id" "$keyring" "$src" > "${list}.tmp" && chmod 644 "${list}.tmp" && mv -f "${list}.tmp" "$list"; }; then
+            rm -f "${list}.tmp"; _pkg_vn_undo
+            error "Could not write ${list}"
+            exit 1
+        fi
+        made_list=true
+    fi
+
+    # 3. Its updates: the package does not update itself, and
+    # unattended-upgrades only knows Ubuntu's origins until told.
+    local want_uu
+    want_uu=$(printf '%s\n' \
+        "// Managed by Cipi — cipi package install ${id}." \
+        "// ${pkg} comes from ${host}'s own apt repository and does not update" \
+        "// itself: unattended-upgrades takes its updates with Ubuntu's." \
+        "// Removed by: cipi package remove ${id}" \
+        "Unattended-Upgrade::Origins-Pattern {" \
+        "    \"site=${host}\";" \
+        "};")
+    if [[ ! -f "$uu" || "$(cat "$uu" 2>/dev/null)" != "$want_uu" ]]; then
+        [[ -f "$uu" ]] || made_uu=true
+        printf '%s\n' "$want_uu" > "$uu" 2>/dev/null && chmod 644 "$uu" || warn "Could not write ${uu} — ${pkg} will not be updated by unattended-upgrades"
+    fi
+
+    # 4. The index of this repository alone: a failure here is this
+    # repository's (a signature that does not verify, a host that does not
+    # answer), not of some other source of the server.
+    step "Reading ${host}'s package index..."
+    if ! _pkg_apt update -qq -o Dir::Etc::sourcelist="$list" -o Dir::Etc::sourceparts="-" \
+            -o APT::Get::List-Cleanup="0" -o APT::Update::Error-Mode=any; then
+        _pkg_vn_undo
+        error "apt could not read the repository — nothing installed"
+        echo "  apt says why above. \"NO_PUBKEY\" or a signature that does not verify: the repository is"
+        echo "  not signed by the key pinned in Cipi."
+        exit 1
+    fi
+
+    # 5. The package: installed, or brought to the newest of its channel.
+    step "$([[ -n "$cur" ]] && echo "Updating" || echo "Installing") ${pkg}..."
+    if ! _pkg_apt install -y -qq "$pkg"; then
+        [[ -n "$cur" ]] || _pkg_vn_undo
+        error "apt-get install failed for ${pkg}"
+        exit 1
+    fi
+    _PKG_DPKG_PRIMED=""
+
+    local new missing=""
+    new=$(_pkg_vn_version "$id")
+    for c in $cmds; do
+        command -v "$c" >/dev/null 2>&1 || missing="${missing} ${c}"
+    done
+
+    log_action "PACKAGE: installed ${id} ${new:-?} (vendor repository ${host}, ${channel} channel, key ${fpr})"
+    if [[ -z "$cur" || "$cur" != "$new" ]]; then
+        cipi_notify \
+            "Cipi: package installed on $(hostname)" \
+            "An optional package was installed.\n\nServer: $(hostname)\nEntry: ${id} ${new:-?}${cur:+ (was ${cur})} — ${host} apt repository, ${channel} channel\nTime: $(notify_now)" \
+            package_install
+    fi
+
+    echo ""
+    if [[ -n "$missing" ]]; then
+        warn "Installed, but these are missing:${missing}"
+    elif [[ -n "$cur" && "$cur" == "$new" ]]; then
+        success "${id} ${new} is the newest of the ${channel} channel"
+    elif [[ -n "$cur" ]]; then
+        success "${id} updated: ${cur} → ${new}"
+    else
+        success "${id} ${new} installed — ${cmds// /,} available"
+    fi
+    echo ""
+    _pkg_notes "$id"
+    echo ""
+}
+
+_pkg_vn_remove() {
+    local id="$1" pkg keyring list uu st cur="" leaves
+    pkg=$(_pkg_vn_field "$id" 2)
+    keyring=$(_pkg_vn_keyring "$id"); list=$(_pkg_vn_list "$id"); uu=$(_pkg_vn_uu "$id")
+    st=$(_pkg_vn_state "$id")
+    if [[ "$st" == absent && ! -f "$keyring" ]]; then
+        info "${id} is not installed"
+        return 0
+    fi
+    [[ "$st" == installed ]] && cur=$(_pkg_vn_version "$id")
+
+    echo ""
+    echo -e "  ${BOLD}Removes ${id}${cur:+ ${cur}}:${NC} ${DIM}the ${pkg} package, its repository (${list}),${NC}"
+    echo -e "  ${DIM}its key (${keyring}) and ${uu}${NC}"
+    leaves=$(_pkg_vn_leaves "$id")
+    [[ -n "$leaves" ]] && echo -e "  ${DIM}${leaves}${NC}"
+    echo ""
+    if [[ "${ARG_yes:-}" != "true" ]] && ! _pkg_forced; then
+        if [[ ! -t 0 ]]; then error "Removing packages is never implicit: pass --yes"; exit 1; fi
+        confirm "Remove ${id}?" || { info "Aborted"; return 0; }
+    fi
+
+    if [[ "$st" == installed ]]; then
+        step "Purging ${pkg}..."
+        _pkg_apt purge -y -qq "$pkg" || { error "apt-get purge failed for ${pkg}"; exit 1; }
+    fi
+    rm -f "$list" "$uu" "$keyring"
+    _PKG_DPKG_PRIMED=""
+
+    log_action "PACKAGE: removed ${id}${cur:+ ${cur}} (vendor repository)"
+    cipi_notify \
+        "Cipi: package removed from $(hostname)" \
+        "An optional package was removed.\n\nServer: $(hostname)\nEntry: ${id}${cur:+ ${cur}} (vendor repository)\nTime: $(notify_now)" \
+        package_remove
+
+    echo ""
+    success "${id} removed"
+    echo ""
+}
+
 _pkg_install() {
     local want="${1:-}"; shift || true
     [[ -z "$want" ]] && { error "Usage: cipi package install <name>"; _pkg_list; exit 1; }
@@ -939,6 +1410,7 @@ _pkg_install() {
 
     local id; id=$(_pkg_resolve "$want") || { _pkg_refuse "$want"; exit 1; }
     if _pkg_is_up "$id"; then _pkg_up_install "$id"; return; fi
+    if _pkg_is_vendor "$id"; then _pkg_vn_install "$id"; return; fi
     local items; items=$(_pkg_apt_for "$id")
 
     local state; state=$(_pkg_state "$id")
@@ -1036,6 +1508,7 @@ _pkg_remove() {
 
     local id; id=$(_pkg_resolve "$want") || { _pkg_refuse "$want"; exit 1; }
     if _pkg_is_up "$id"; then _pkg_up_remove "$id"; return; fi
+    if _pkg_is_vendor "$id"; then _pkg_vn_remove "$id"; return; fi
     local kind; kind=$(_pkg_kind_for "$id")
 
     # Only what is actually there: naming an absent package makes apt-get

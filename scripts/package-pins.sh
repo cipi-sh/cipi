@@ -18,6 +18,11 @@
 #   sec-trivy   trivy_<v>_checksums.txt of the GitHub release
 #   sec-zap     ZapVersions.xml of zaproxy/zap-admin (the ZAP release manifest)
 #   sec-nikto   git ls-remote: the commit of the tag
+#   wp-cli      wp-cli-<v>.phar.sha256 of the GitHub release
+#
+# Not here: the npm entries (openclaw), pinned by version like pip's and gem's,
+# and the vendor repositories (claude-code), where the pin is the fingerprint
+# of the signing key — both are edits to lib/package.sh by hand.
 #
 # A version bump is an edit to _pkg_upstream (the version) and _pkg_pins (the
 # URLs), then --write, then tests/verify-5.14.0.sh. Needs curl, git, awk.
@@ -31,7 +36,7 @@ for a in "$@"; do
     case "$a" in
         --write) WRITE=true ;;
         --download) DOWNLOAD=true ;;
-        -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
         *) echo "unknown option: $a" >&2; exit 2 ;;
     esac
 done
@@ -50,6 +55,7 @@ source_of() {
         sec-zap)    echo "https://raw.githubusercontent.com/zaproxy/zap-admin/master/ZapVersions.xml" ;;
         sec-trivy)  echo "https://github.com/aquasecurity/trivy/releases/download/v${v}/trivy_${v}_checksums.txt" ;;
         sec-nikto)  echo "$3" ;;
+        wp-cli)     echo "https://github.com/wp-cli/wp-cli/releases/download/v${v}/wp-cli-${v}.phar.sha256" ;;
     esac
 }
 
@@ -68,6 +74,7 @@ upstream_hash() {
         sec-nuclei|sec-trivy) awk -v f="$file" '$2 == f { print $1 }' <<< "$body" ;;
         sec-zap)    awk -v f="$file" 'index($0, "<file>" f "</file>") { hit = 1; next }
                         hit && /<hash>/ { sub(/.*SHA-256:/, ""); sub(/<.*/, ""); print; exit }' <<< "$body" ;;
+        wp-cli)     awk 'NR == 1 && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 { print $1 }' <<< "$body" ;;
     esac
 }
 

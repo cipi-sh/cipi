@@ -18,6 +18,14 @@
 #    and off), the vhosts, the pool's open_basedir, the crontab, the
 #    database's engine, backups, the scan's upload folders, the object cache,
 #    deploy-config, sync, help and completion.
+#  - cipi package: wp-cli (a pinned phar, a wrapper that runs it on the PHP of
+#    the app whose user calls it), openclaw (npm, pinned by version, in a
+#    prefix of its own on Cipi's Node 24) and claude-code (Anthropic's apt
+#    repository: the key checked against the pinned fingerprint before
+#    anything is written, the repository's index alone read, undone when apt
+#    refuses it, updated by installing again, removed whole) — over a mirror
+#    for curl and stubs of gpg, apt-get, dpkg-query and npm; and Cipi's
+#    wp-config.php evaluated the way WP-CLI does it.
 # nginx, systemctl, sudo and crontab are stubs. Run from repo root: bash tests/verify-5.23.0.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,7 +39,7 @@ echo "=== Cipi 5.23.0 regression checks ==="
 
 v=$(tr -d "[:space:]" < "${ROOT}/version.md"); [[ "$(printf "%s\n%s\n" 5.23.0 "$v" | sort -V | head -1)" == 5.23.0 ]] && pass "version.md >= 5.23.0" || fail "version.md"
 grep -q '^## \[5.23.0\]' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG 5.23.0" || fail "CHANGELOG"
-for f in common.sh app.sh nginx.sh frameworks.sh deploy.sh backup.sh git.sh object-cache.sh scan.sh sync.sh completion.sh migrations/5.23.0.sh; do
+for f in common.sh app.sh nginx.sh frameworks.sh deploy.sh backup.sh git.sh object-cache.sh scan.sh sync.sh completion.sh package.sh node.sh migrations/5.23.0.sh; do
     bash -n "${LIB}/${f}" && pass "${f} parses" || fail "${f} parse"
 done
 bash -n "${ROOT}/cipi" && pass "cipi parses" || fail "cipi parse"
@@ -240,7 +248,7 @@ if command -v php >/dev/null 2>&1; then
     W="${TMP}/wp"; mkdir -p "$W/shared" "$W/releases/3"
     FWL 'fw_wordpress_env shop www.example.com production "" shop "S3cret" 3306' > "$W/shared/.env"
     echo 'DB_PREFIX="cipi_" # a comment' >> "$W/shared/.env"
-    FWL 'fw_wordpress_config shop ""' | sed "s#/home/shop/current/#${W}/current/#" > "$W/shared/wp-config.php"
+    FWL 'fw_wordpress_config shop ""' | sed "s#/home/shop/#${W}/#g" > "$W/shared/wp-config.php"
     php -n -l "$W/shared/wp-config.php" >/dev/null 2>&1 && pass "wp-config.php: php -l" || fail "wp-config.php syntax"
     ln -sfn "$W/releases/3" "$W/current"; ln -sfn "../../shared/wp-config.php" "$W/releases/3/wp-config.php"
     printf '%s\n' '<?php define("ABSPATH", __DIR__ . "/"); require ABSPATH . "wp-config.php";' > "$W/releases/3/wp-load.php"
@@ -368,6 +376,273 @@ fn app.sh app_branch_set | hasq 'fw_webhook_config "$app"' && pass "a new branch
 fn sync.sh _sync_create_app | hasq 'sync does not recreate those yet' && grep -q 'sync does not handle WordPress and Symfony apps yet' "${LIB}/sync.sh" && pass "cipi sync: left out with a message, like Node apps" || fail "sync"
 grep -q 'cipi app create --wordpress' "${ROOT}/cipi" && grep -q 'cipi app create --symfony' "${ROOT}/cipi" && grep -q -- '--wordpress --symfony' "${LIB}/completion.sh" && pass "help and completion" || fail "help"
 grep -q '^            framework$' "${LIB}/common.sh" && pass "apps-public.json (the panel's view) carries the framework" || fail "apps-public"
+
+# ══ cipi package: wp-cli, openclaw, claude-code ══════════════
+# A world of its own: a mirror for curl, a gpg that prints what a key file
+# says, an apt-get and a dpkg-query over one file, a Node whose npm "installs"
+# a package as its command. Nothing of the server is touched.
+echo "--- cipi package: the three developer tools"
+K="${TMP}/pk"; mkdir -p "$K/bin" "$K/localbin" "$K/usrbin" "$K/mirror" "$K/opt" "$K/etc/keyrings" "$K/etc/lists" "$K/etc/conf" "$K/node/24/bin" "$K/log" "$K/cfg"
+: > "$K/dpkg"; : > "$K/calls"; echo "2.1.300" > "$K/next-version"
+cat > "$K/bin/curl" <<'STUB'
+#!/bin/bash
+out=""; url=""
+while [[ $# -gt 0 ]]; do case "$1" in -o) out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac; done
+echo "curl ${url}" >> "${PK}/calls"
+[[ "$url" == https://* && -f "${PK}/mirror/${url##*/}" ]] || exit 22
+cp "${PK}/mirror/${url##*/}" "$out"
+STUB
+# gpg --show-keys --with-colons FILE: the file is the answer.
+printf '%s\n' '#!/bin/bash' 'echo "gpg $*" >> "${PK}/calls"' 'f="${*: -1}"; [[ -f "$f" ]] || exit 2' 'cat "$f"' > "$K/bin/gpg"
+cat > "$K/bin/apt-get" <<'STUB'
+#!/bin/bash
+echo "apt-get $*" >> "${PK}/calls"
+args=" $* "
+case "$args" in
+    *" update "*)  [[ -e "${PK}/apt-update-fails" ]] && { echo "E: The repository is not signed. NO_PUBKEY" >&2; exit 100; }; exit 0 ;;
+    *" -s "*)      exit 0 ;;
+    *" install "*) pkg="${*: -1}"; [[ -e "${PK}/apt-install-fails" ]] && exit 100
+                   grep -v "^${pkg} " "${PK}/dpkg" > "${PK}/dpkg.n" || true; echo "${pkg} $(cat "${PK}/next-version")" >> "${PK}/dpkg.n"; mv "${PK}/dpkg.n" "${PK}/dpkg"
+                   printf '#!/bin/sh\necho claude\n' > "${PK}/usrbin/claude"; chmod +x "${PK}/usrbin/claude"; exit 0 ;;
+    *" purge "*)   pkg="${*: -1}"; grep -v "^${pkg} " "${PK}/dpkg" > "${PK}/dpkg.n" || true; mv "${PK}/dpkg.n" "${PK}/dpkg"; rm -f "${PK}/usrbin/claude"; exit 0 ;;
+esac
+exit 0
+STUB
+cat > "$K/bin/dpkg-query" <<'STUB'
+#!/bin/bash
+fmt=""; names=()
+while [[ $# -gt 0 ]]; do case "$1" in -W) shift ;; -f=*) fmt="${1#-f=}"; shift ;; -f) fmt="$2"; shift 2 ;; *) names+=("$1"); shift ;; esac; done
+rc=1
+for n in "${names[@]}"; do
+    v=$(awk -v n="$n" '$1 == n { print $2; exit }' "${PK}/dpkg")
+    [[ -n "$v" ]] || continue
+    rc=0
+    case "$fmt" in
+        *Version*)  printf '%s' "$v" ;;
+        *Package*)  printf '%s installed\n' "$n" ;;
+        *)          printf 'installed\n' ;;
+    esac
+done
+exit $rc
+STUB
+printf '#!/bin/bash\n[[ "$1" == --print-architecture ]] && echo amd64\nexit 0\n' > "$K/bin/dpkg"
+printf '#!/bin/bash\nexit 0\n' > "$K/bin/apt-mark"
+printf '#!/bin/bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/x 99999999 1 ${STUB_FREE_KB:-90000000} 1%% /"\n' > "$K/bin/df"
+printf '#!/bin/bash\necho "php-default $*"\n' > "$K/bin/php"
+# Node 24 of "cipi node": npm install --global --prefix X name@v makes X/bin/name.
+printf '#!/bin/bash\n[[ "$1" == --version ]] && { echo v24.22.1; exit 0; }\necho "node $*"\n' > "$K/node/24/bin/node"
+cat > "$K/node/24/bin/npm" <<'STUB'
+#!/bin/bash
+[[ "$1" == --version ]] && { cat "${PK}/npm-version"; exit 0; }
+echo "npm $* | cache=${npm_config_cache:-} node=$(command -v node)" >> "${PK}/calls"
+[[ -e "${PK}/npm-fails" ]] && exit 1
+prefix=""; spec="${*: -1}"
+while [[ $# -gt 0 ]]; do case "$1" in --prefix) prefix="$2"; shift 2 ;; *) shift ;; esac; done
+mkdir -p "${prefix}/bin" "${prefix}/lib/node_modules/${spec%%@*}"
+printf '#!/bin/sh\necho "openclaw on $(command -v node) $*"\n' > "${prefix}/bin/${spec%%@*}"; chmod +x "${prefix}/bin/${spec%%@*}"
+STUB
+chmod +x "$K/bin/"* "$K/node/24/bin/"*
+echo "11.16.2" > "$K/npm-version"
+
+cat > "$K/run.sh" <<RUN
+#!/bin/bash
+set -euo pipefail
+RED=""; GREEN=""; YELLOW=""; CYAN=""; DIM=""; NC=""; BOLD=""
+export CIPI_LIB="${LIB}" CIPI_CONFIG="${K}/cfg" CIPI_LOG="${K}/log" PK="${K}"
+# The system's own directories only: the machine that runs this may have a
+# claude, a wp or an openclaw of its own somewhere on PATH.
+export PATH="${K}/bin:${K}/localbin:${K}/usrbin:/usr/sbin:/usr/bin:/sbin:/bin"
+source "${LIB}/common.sh"; source "${LIB}/package.sh"
+_pkg_up_root()    { printf '%s' "${K}/opt"; }
+_pkg_up_bindir()  { printf '%s' "${K}/localbin"; }
+_pkg_lock_file()  { printf '%s' "${K}/lock"; }
+_pkg_vn_keyring() { printf '%s/keyrings/%s.asc' "${K}/etc" "\$1"; }
+_pkg_vn_list()    { printf '%s/lists/%s.list' "${K}/etc" "\$1"; }
+_pkg_vn_uu()      { printf '%s/conf/52cipi-%s' "${K}/etc" "\$1"; }
+_pkg_node_bin()   { printf '%s/node/%s/bin' "${K}" "\$1"; }
+_pkg_node_ensure() { echo "node-ensure \$1" >> "${K}/calls"; [[ -x "\$(_pkg_node_bin "\$1")/npm" ]]; }
+[[ -f "${K}/pins.sh" ]] && source "${K}/pins.sh"
+cipi_notify() { echo "notify \$3" >> "${K}/calls"; }
+show_help() { :; }
+"\$@"
+RUN
+P()  { bash "$K/run.sh" "$@" </dev/null 2>&1; }
+pk() { P package_command "$@"; }
+pj() { pk list --json | jq -c --arg i "$1" '.packages[] | select(.id == $i)'; }
+sha() { sha256sum "$1" | cut -c1-64; }
+
+# ── the catalog ──────────────────────────────────────────────
+[[ "$(P _pkg_up_field wp-cli 2)" == phar && "$(P _pkg_up_field openclaw 2)" == npm && "$(P _pkg_up_node openclaw)" == 24 ]] && P _pkg_is_vendor claude-code \
+    && pass "wp-cli is a pinned phar, openclaw an npm package on Node 24, claude-code a vendor repository" || fail "catalog kinds"
+[[ "$(P _pkg_resolve wp)" == wp-cli && "$(P _pkg_resolve claude)" == claude-code && "$(P _pkg_resolve openclaw)" == openclaw ]] \
+    && pass "each is found by its command too: wp, claude, openclaw" || fail "resolve"
+[[ "$(P _pkg_up_pin wp-cli amd64)" == "https://github.com/wp-cli/wp-cli/releases/download/v3.0.0/wp-cli-3.0.0.phar|c34f478b7094c3495aa52b03dc8a1957cd8edbfe22c619b45d0796a1f3d35f99" && "$(P _pkg_up_pin wp-cli arm64)" == "$(P _pkg_up_pin wp-cli amd64)" ]] \
+    && pass "WP-CLI 3.0.0: the release's phar and its SHA-256, one for every architecture" || fail "wp-cli pin: $(P _pkg_up_pin wp-cli amd64)"
+[[ "$(P _pkg_vn_field claude-code 5)" =~ ^[0-9A-F]{40}$ && "$(P _pkg_vn_field claude-code 5)" == 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE && "$(P _pkg_vn_field claude-code 4)" == https://downloads.claude.ai/keys/claude-code.asc \
+   && "$(P _pkg_vn_field claude-code 6)" == "https://downloads.claude.ai/claude-code/apt/stable stable main" && "$(P _pkg_vn_channel claude-code)" == stable && "$(P _pkg_vn_host claude-code)" == downloads.claude.ai ]] \
+    && pass "Claude Code: Anthropic's key by its fingerprint, the stable channel of its apt repository (as its documentation gives them)" || fail "claude-code table"
+j=$(pk list --json)
+jq -e '[.packages[] | select(.source == "vendor")] | length == 1' <<< "$j" >/dev/null \
+    && jq -e '.packages[] | select(.id == "claude-code") | .installed == false and .version == null and .installed_version == null and .channel == "stable" and .binaries == ["claude"] and .missing == ["claude"] and .kind == "tools"' <<< "$j" >/dev/null \
+    && jq -e '.packages[] | select(.id == "wp-cli") | .source == "upstream" and .version == "3.0.0" and .binaries == ["wp"] and .channel == null' <<< "$j" >/dev/null \
+    && pass "list --json: source vendor with its channel and no pinned version; the others as every upstream entry" || fail "list json: $(pj claude-code) $(pj wp-cli)"
+o=$(pk list); [[ "$o" == *"downloads.claude.ai apt repository, stable channel"* && "$o" == *"upstream 2026.11.13"* ]] && pass "list: where each comes from" || fail "list: ${o}"
+
+# ── wp-cli ───────────────────────────────────────────────────
+echo "--- wp-cli"
+printf '<?php echo "WP-CLI ", implode(" ", array_slice($argv, 1)), "\n";\n' > "$K/mirror/wp-cli-3.0.0.phar"
+pins() { printf '_pkg_pins() {\n    cat <<'"'"'EOF'"'"'\nwp-cli|all|https://mirror.test/wp-cli-3.0.0.phar|%s\nEOF\n}\n' "$1" > "$K/pins.sh"; }
+pins "0000000000000000000000000000000000000000000000000000000000000000"
+o=$(pk install wp-cli --yes); rc=$?
+[[ $rc -ne 0 && "$o" == *"Checksum mismatch"* && ! -e "$K/localbin/wp" && ! -e "$K/opt/wp-cli/current" ]] && pass "a phar that is not the pinned one: refused, nothing installed" || fail "wp-cli mismatch: rc=${rc} ${o}"
+pins "$(sha "$K/mirror/wp-cli-3.0.0.phar")"
+o=$(pk install wp-cli); rc=$?
+[[ $rc -ne 0 && "$o" == *"never implicit"* ]] && pass "without --yes and no terminal: refused" || fail "wp-cli implicit: ${o}"
+o=$(pk install wp --yes); rc=$?
+[[ $rc -eq 0 && -L "$K/localbin/wp" && "$(readlink "$K/localbin/wp")" == "$K/opt/wp-cli/current/cipi-bin/wp" && -x "$K/opt/wp-cli/3.0.0/wp-cli.phar" && "$o" == *"SHA-256 matches the pin"* ]] \
+    && pass "installed by its command's name: the phar in /opt/cipi/packages/wp-cli/3.0.0, wp linked to its wrapper" || fail "wp-cli install: rc=${rc} ${o}"
+jq -e '.installed == true and .installed_version == "3.0.0" and .missing == []' <<< "$(pj wp-cli)" >/dev/null && pass "…list --json: installed, 3.0.0" || fail "wp-cli json: $(pj wp-cli)"
+[[ "$o" == *"runs on that app's PHP"* ]] && pass "…and says how wp chooses its PHP" || fail "wp-cli notes"
+W="$K/opt/wp-cli/3.0.0/cipi-bin/wp"
+sh -n "$W" && grep -q "^exec \"\$php\" $K/opt/wp-cli/3.0.0/wp-cli.phar \"\$@\"\$" "$W" && grep -q '^WP_CLI_DISABLE_AUTO_CHECK_UPDATE=1; export WP_CLI_DISABLE_AUTO_CHECK_UPDATE$' "$W" \
+    && pass "the wrapper: valid sh, runs the pinned phar, and stops WP-CLI asking to update a file its user cannot write" || fail "wrapper: $(cat "$W")"
+wpr() { PATH="$K/bin:/usr/bin:/bin" "$@" 2>&1 | sed "s#$K##"; }   # php is the stub
+[[ "$(wpr "$K/localbin/wp" plugin list)" == "php-default /opt/wp-cli/3.0.0/wp-cli.phar plugin list" ]] && pass "…a user without a PHP-FPM pool: the server's php, arguments passed on" || fail "wrapper default: $(wpr "$K/localbin/wp" plugin list)"
+# The same wrapper over a fake /etc/php and /usr/bin: the pool of the user says which PHP.
+me=$(id -un); mkdir -p "$K/etcphp/8.3/fpm/pool.d" "$K/etcphp/8.4/fpm/pool.d" "$K/phpbin"
+for v in 8.3 8.4; do printf '#!/bin/sh\necho "php%s $*"\n' "$v" > "$K/phpbin/php$v"; chmod +x "$K/phpbin/php$v"; done
+sed -e "s#/etc/php/#$K/etcphp/#g" -e "s#/usr/bin/php#$K/phpbin/php#g" "$W" > "$K/wp-sim"; chmod +x "$K/wp-sim"
+: > "$K/etcphp/8.4/fpm/pool.d/${me}.conf"; : > "$K/etcphp/8.3/fpm/pool.d/someoneelse.conf"
+[[ "$(wpr "$K/wp-sim" cache flush)" == "php8.4 /opt/wp-cli/3.0.0/wp-cli.phar cache flush" ]] && pass "…an app's user: the PHP of its own pool (8.4), not another app's (8.3) nor the server's" || fail "wrapper pool: $(wpr "$K/wp-sim" cache flush)"
+rm -f "$K/etcphp/8.4/fpm/pool.d/${me}.conf"
+[[ "$(wpr "$K/wp-sim" x)" == "php-default "* ]] && pass "…the pool gone: back to the server's php" || fail "wrapper no pool: $(wpr "$K/wp-sim" x)"
+o=$(pk install wp-cli --yes); [[ $? -eq 0 && "$o" == *"already installed"* ]] && pass "installed again: nothing to do" || fail "wp-cli twice: ${o}"
+o=$(pk remove wp-cli --yes); [[ $? -eq 0 && ! -e "$K/localbin/wp" && ! -L "$K/localbin/wp" && ! -d "$K/opt/wp-cli" ]] && pass "removed: the link and its directory" || fail "wp-cli remove: ${o}"
+printf '#!/bin/sh\necho mine\n' > "$K/localbin/wp"; chmod +x "$K/localbin/wp"
+o=$(pk install wp-cli --yes); rc=$?
+[[ $rc -ne 0 && "$o" == *"not installed by Cipi"* && "$("$K/localbin/wp")" == mine ]] && pass "a wp already in /usr/local/bin that is not Cipi's: left alone, install refused" || fail "wp-cli foreign: rc=${rc} ${o}"
+o=$(pk install wp-cli --yes --force); [[ $? -eq 0 && -L "$K/localbin/wp" ]] && pass "…replaced with --force at the server's shell" || fail "wp-cli force: ${o}"
+o=$(SUDO_USER=www-data bash "$K/run.sh" package_command remove wp-cli --yes </dev/null 2>&1); [[ $? -eq 0 && ! -e "$K/localbin/wp" ]] && pass "the panel may install and remove it, as every entry" || fail "wp-cli panel remove: ${o}"
+rm -f "$K/pins.sh"
+
+# ── openclaw ─────────────────────────────────────────────────
+echo "--- openclaw"
+for t in "11.15.0 no" "11.16.0 yes" "11.20.3 yes" "12.0.1 yes" "10.9.2 no" "x no" " no"; do
+    v="${t% *}"; want="${t##* }"; got=no; P _pkg_npm_wants_allow_scripts "$v" >/dev/null && got=yes
+    [[ "$got" == "$want" ]] || fail "npm ${v}: --allow-scripts ${got}, expected ${want}"
+done && pass "npm 11.16 and later (and 12) are given --allow-scripts, older ones are not: they do not know it"
+: > "$K/calls"
+o=$(pk install openclaw --yes); rc=$?
+D="$K/opt/openclaw/2026.11.13"
+[[ $rc -eq 0 && -x "$D/bin/openclaw" && -L "$K/localbin/openclaw" && "$(readlink "$K/localbin/openclaw")" == "$K/opt/openclaw/current/cipi-bin/openclaw" ]] \
+    && pass "installed into its own prefix (/opt/cipi/packages/openclaw/<version>), linked through a wrapper" || fail "openclaw install: rc=${rc} ${o}"
+c=$(grep '^npm ' "$K/calls")
+[[ "$c" == "npm install --global --prefix ${D} --engine-strict --no-audit --no-fund --no-update-notifier --loglevel=error --allow-scripts=openclaw openclaw@2026.11.13 | cache=$K/opt/openclaw/.work-2026.11.13-"*"/npm-cache node=$K/node/24/bin/node" ]] \
+    && pass "npm: the pinned version, a global-style prefix of its own, --engine-strict, its install scripts allowed by name, Cipi's Node first on PATH, a cache that goes with the work directory" || fail "npm call: ${c}"
+grep -q '^node-ensure 24$' "$K/calls" && pass "Node 24 is asked of cipi node (installed when it is not there)" || fail "node ensure"
+[[ -z "$(ls -A "$K/opt/openclaw" | grep '^\.work-' || true)" ]] && pass "no work directory left behind" || fail "work dir: $(ls -A "$K/opt/openclaw")"
+printf '#!/bin/sh\necho other-node\n' > "$K/usrbin/node"; chmod +x "$K/usrbin/node"
+[[ "$(PATH="$K/usrbin:/usr/bin:/bin" "$K/localbin/openclaw" gateway status)" == "openclaw on $K/node/24/bin/node gateway status" ]] && pass "the wrapper runs it on Cipi's Node 24, whatever node is first on the caller's PATH" || fail "openclaw wrapper: $("$K/localbin/openclaw" x 2>&1)"
+rm -f "$K/usrbin/node"
+[[ "$o" == *"started nothing"* && "$o" == *"openclaw onboard --install-daemon"* && "$o" == *"never root"* && "$o" == *"loopback"* ]] \
+    && pass "the notes: Cipi starts nothing; the Gateway as a user of its own, on loopback" || fail "openclaw notes: ${o}"
+jq -e '.installed == true and .version == "2026.11.13" and .installed_version == "2026.11.13" and .source == "upstream"' <<< "$(pj openclaw)" >/dev/null && pass "list --json: installed, the pinned version" || fail "openclaw json: $(pj openclaw)"
+[[ "$(P _pkg_node_users 24)" == openclaw && -z "$(P _pkg_node_users 22)" ]] && pass "Node 24 has a package on it" || fail "node users: $(P _pkg_node_users 24)"
+fn node.sh _node_remove_cmd | hasq '_pkg_node_users "$major"' && fn node.sh _node_remove_cmd | hasq 'cipi package remove' && pass "…so cipi node remove 24 is refused until the package is removed" || fail "node remove guard"
+pk remove openclaw --yes >/dev/null; [[ ! -d "$K/opt/openclaw" && ! -L "$K/localbin/openclaw" && -z "$(P _pkg_node_users 24)" ]] && pass "removed" || fail "openclaw remove"
+echo "11.15.0" > "$K/npm-version"; : > "$K/calls"; pk install openclaw --yes >/dev/null
+grep '^npm ' "$K/calls" | grep -q -- '--allow-scripts' && fail "npm 11.15 was given --allow-scripts" || pass "npm 11.15: installed without --allow-scripts"
+pk remove openclaw --yes >/dev/null; touch "$K/npm-fails"
+o=$(pk install openclaw --yes); rc=$?
+[[ $rc -ne 0 && "$o" == *"was not installed"* && ! -d "$D" && ! -L "$K/localbin/openclaw" ]] && pass "npm fails (a Node the package refuses, the registry): nothing is left of it" || fail "npm failure: rc=${rc} ${o}"
+rm -f "$K/npm-fails"; echo "11.16.2" > "$K/npm-version"
+
+# ── claude-code ──────────────────────────────────────────────
+echo "--- claude-code"
+FPR=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+key() { printf 'pub:-:4096:1:BAA929FF1A7ECACE:1700000000:::-:::scESC::::::23::0:\nfpr:::::::::%s:\nuid:-::::1700000000::X::Anthropic Claude Code Release Signing <security@anthropic.com>::::::::::0:\nsub:-:4096:1:1111111111111111:1700000000::::::e::::::23:\nfpr:::::::::AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:\n' "$1"; }
+key "$FPR" > "$K/k1"; { key "$FPR"; key 0000000000000000000000000000000000000000; } > "$K/k2"; : > "$K/k0"
+[[ "$(P _pkg_key_fingerprint "$K/k1")" == "$FPR" ]] && pass "a key file's fingerprint: the primary key's, not a subkey's" || fail "fingerprint: $(P _pkg_key_fingerprint "$K/k1")"
+P _pkg_key_fingerprint "$K/k2" >/dev/null && fail "two keys in the file passed" || pass "…two keys in one file: refused (the second would sign for the repository too)"
+P _pkg_key_fingerprint "$K/k0" >/dev/null && fail "an empty key file passed" || pass "…no key: refused"
+KR="$K/etc/keyrings/claude-code.asc"; LS="$K/etc/lists/claude-code.list"; UU="$K/etc/conf/52cipi-claude-code"
+key 9999999999999999999999999999999999999999 > "$K/mirror/claude-code.asc"; : > "$K/calls"
+o=$(pk install claude-code --yes); rc=$?
+[[ $rc -ne 0 && "$o" == *"not the one pinned in Cipi"* && "$o" == *"received 9999999999999999999999999999999999999999"* && ! -e "$KR" && ! -e "$LS" && ! -e "$UU" ]] && ! grep -q '^apt-get .*install' "$K/calls" \
+    && pass "a key that is not the pinned one: refused, with both fingerprints — no keyring, no repository, apt not called" || fail "wrong key: rc=${rc} ${o}"
+key "$FPR" > "$K/mirror/claude-code.asc"
+o=$(pk install claude-code); rc=$?
+[[ $rc -ne 0 && "$o" == *"never implicit"* && ! -e "$KR" ]] && pass "without --yes and no terminal: refused" || fail "claude implicit: ${o}"
+touch "$K/apt-update-fails"
+o=$(pk install claude-code --yes); rc=$?
+[[ $rc -ne 0 && "$o" == *"could not read the repository"* && ! -e "$KR" && ! -e "$LS" && ! -e "$UU" && -z "$(cat "$K/dpkg")" ]] \
+    && pass "apt cannot read the repository (a signature that does not verify): the key, the list and the unattended-upgrades file are taken away again" || fail "update failure: rc=${rc} ${o} $(ls "$K/etc/"*)"
+rm -f "$K/apt-update-fails"; : > "$K/calls"
+o=$(pk install claude --yes); rc=$?
+[[ $rc -eq 0 && "$o" == *"claude-code 2.1.300 installed"* && "$(cat "$K/dpkg")" == "claude-code 2.1.300" ]] && pass "installed, by its command's name" || fail "claude install: rc=${rc} ${o}"
+[[ "$(stat -c %a "$KR")" == 644 ]] && cmp -s "$KR" "$K/mirror/claude-code.asc" && pass "…the key in /etc/apt/keyrings" || fail "keyring"
+[[ "$(grep -v '^#' "$LS")" == "deb [signed-by=${KR}] https://downloads.claude.ai/claude-code/apt/stable stable main" ]] && pass "…the repository as Anthropic's documentation writes it, signed by that key" || fail "list: $(cat "$LS")"
+grep -qx 'Unattended-Upgrade::Origins-Pattern {' "$UU" && grep -qx '    "site=downloads.claude.ai";' "$UU" && grep -qx '};' "$UU" \
+    && pass "…unattended-upgrades told to take that repository's updates (a package from it does not update itself)" || fail "uu: $(cat "$UU")"
+u=$(grep '^apt-get .* update ' "$K/calls")
+[[ "$u" == *"Dir::Etc::sourcelist=${LS}"* && "$u" == *"Dir::Etc::sourceparts=-"* && "$u" == *"APT::Update::Error-Mode=any"* ]] && pass "…apt reads the index of that repository alone, and any failure of it is one" || fail "apt update call: ${u}"
+[[ "$(grep -n '^apt-get .* update ' "$K/calls" | cut -d: -f1)" -lt "$(grep -n '^apt-get .*install -y -qq claude-code' "$K/calls" | cut -d: -f1)" ]] && grep -q '^gpg .*--show-keys' "$K/calls" \
+    && pass "…the key is checked before anything is written, the index read before the install" || fail "order: $(cat "$K/calls")"
+[[ "$o" == *"logs in on their own"* && "$o" == *"Do not run it as root"* && "$o" == *"unattended upgrades"* ]] && pass "the notes: every user's own login, never as root, how it is updated" || fail "claude notes: ${o}"
+jq -e '.installed == true and .installed_version == "2.1.300" and .version == null and .channel == "stable" and .missing == [] and .outdated == false' <<< "$(pj claude-code)" >/dev/null \
+    && pass "list --json: installed, the version apt has" || fail "claude json: $(pj claude-code)"
+: > "$K/calls"; o=$(pk install claude-code --yes)
+[[ $? -eq 0 && "$o" == *"is the newest of the stable channel"* ]] && grep -q '^apt-get .*install -y -qq claude-code' "$K/calls" && ! grep -q '^curl ' "$K/calls" && ! grep -q '^notify' "$K/calls" \
+    && pass "installed again: the index is read again and apt asked — nothing newer; the key in place is not downloaded again" || fail "claude again: ${o}"
+echo "2.1.312" > "$K/next-version"; o=$(pk install claude-code --yes)
+[[ $? -eq 0 && "$o" == *"updated: 2.1.300 → 2.1.312"* ]] && pass "…and when the channel has a newer one: updated, and said" || fail "claude update: ${o}"
+o=$(pk remove claude-code --yes); rc=$?
+[[ $rc -eq 0 && -z "$(cat "$K/dpkg")" && ! -e "$KR" && ! -e "$LS" && ! -e "$UU" && "$o" == *"~/.claude"* ]] \
+    && pass "removed: the package, the repository, the key, the unattended-upgrades file — each user's ~/.claude said to stay" || fail "claude remove: rc=${rc} ${o}"
+o=$(pk remove claude-code --yes); [[ $? -eq 0 && "$o" == *"not installed"* ]] && pass "removed again: nothing to do" || fail "claude remove twice: ${o}"
+# A repository set by hand, on another channel: kept.
+printf 'deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/latest latest main\n' > "$LS"; cp "$LS" "$K/list.byhand"
+o=$(pk install claude-code --yes); rc=$?
+[[ $rc -eq 0 && "$o" == *"there already, kept as it is"* ]] && cmp -s "$LS" "$K/list.byhand" && pass "a list already there for the same repository (the latest channel, set by hand): kept as it is" || fail "kept list: rc=${rc} ${o}"
+pk remove claude-code --yes >/dev/null
+printf '#!/bin/sh\necho npm-claude\n' > "$K/localbin/claude"; chmod +x "$K/localbin/claude"
+o=$(pk install claude-code --yes); rc=$?
+[[ $rc -ne 0 && "$o" == *"not installed by Cipi: $K/localbin/claude"* && ! -e "$KR" ]] && pass "another claude on PATH (npm -g, its own installer): refused, nothing written" || fail "claude foreign: rc=${rc} ${o}"
+rm -f "$K/localbin/claude"
+o=$(STUB_FREE_KB=1000 SUDO_USER=www-data bash "$K/run.sh" package_command install claude-code --yes --force </dev/null 2>&1); rc=$?
+[[ $rc -ne 0 && ! -e "$KR" ]] && pass "from the panel --force does not get past the disk check" || fail "claude panel force: ${o}"
+grep -q '^wp-cli|all|https://github.com/' "${LIB}/package.sh" && ! P _pkg_pins | cut -d'|' -f3 | grep -qv '^https://github\.com/' && pass "every pinned download is still a GitHub release asset or tag" || fail "pins outside github"
+grep -q 'wp-cli)     echo "https://github.com/wp-cli/wp-cli/releases/download/v${v}/wp-cli-${v}.phar.sha256"' "${ROOT}/scripts/package-pins.sh" && pass "scripts/package-pins.sh checks WP-CLI's pin against the release's .sha256" || fail "package-pins.sh"
+grep -q '_help_note "Developer tools: wp-cli' "${ROOT}/cipi" && grep -q 'sec-checkov wp-cli claude-code openclaw' "${LIB}/completion.sh" && pass "help and completion" || fail "package help"
+
+# ── WordPress apps and wp ────────────────────────────────────
+echo "--- WordPress apps and WP-CLI"
+[[ "$(FWL 'fw_wp_cli_config shop ""' | grep -v '^#')" == "path: /home/shop/current" && "$(FWL 'fw_wp_cli_config shop web' | grep -v '^#')" == "path: /home/shop/current/web/wp" ]] \
+    && pass "~/.wp-cli/config.yml: the live release (Bedrock: web/wp), so wp works from any folder" || fail "wp-cli config"
+fn app.sh app_create | hasq -F 'fw_wp_cli_config "$app_user" "$docroot" | app_write "$app_user" "${home}/.wp-cli/config.yml"' && pass "…written at app create, as the app's user" || fail "app create wp-cli config"
+if command -v php >/dev/null 2>&1; then
+    # WP-CLI does not include wp-config.php: it reads its text, takes out the
+    # line that loads wp-settings.php, puts a quoted path where __DIR__ is, and
+    # evaluates the rest (Runner::get_wp_config_code, WP-CLI 3). The same here,
+    # with the directory WP-CLI uses (the real one: shared/) and with the
+    # release's, where there is no .env.
+    cat > "${TMP}/wpcli-load.php" <<'PHPEOF'
+<?php
+[$_, $config, $dir] = $argv;
+$code = file_get_contents($config);
+$code = preg_replace('/\s*require(?:_once)?\s*.*wp-settings\.php.*\s*;/', '', $code, -1, $count);
+if ($count === 0) { fwrite(STDERR, "wp-settings.php is not loaded directly\n"); exit(2); }
+$code = str_replace('__DIR__', "'" . $dir . "'", $code);
+define('ABSPATH', dirname($config, 2) . '/current/');
+eval(preg_replace('|^\s*\<\?php\s*|', '', $code));
+echo json_encode(['db' => DB_NAME, 'pw' => DB_PASSWORD, 'prefix' => $table_prefix, 'mods' => DISALLOW_FILE_MODS]);
+PHPEOF
+    WD="${TMP}/wp"
+    for d in "$WD/shared" "$WD/releases/3"; do
+        o=$(php -n "${TMP}/wpcli-load.php" "$WD/shared/wp-config.php" "$d" 2>&1)
+        jq -e '.db == "shop" and .pw == "S3cret" and .prefix == "cipi_" and .mods == true' <<< "$o" >/dev/null || fail "loaded WP-CLI's way with __DIR__ = ${d#"$WD"/}: ${o}"
+    done && pass "wp-config.php the way WP-CLI loads it (its text evaluated, a path in place of __DIR__): the .env is found from shared/ and, by its full path, from the release too"
+fi
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

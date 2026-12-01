@@ -153,9 +153,14 @@ ENV
 # next to it. Linked into every release in place of any wp-config.php the
 # repository has. Not for Bedrock, whose own web/wp-config.php is in Git.
 fw_wordpress_config() {   # <app> <docroot>
-    local app="$1" docroot="$2" abspath
+    local app="$1" docroot="$2" abspath envfile
     abspath="/home/${app}/current/${docroot:+${docroot}/}"
-    cat <<'PHP'
+    envfile="/home/${app}/shared/.env"
+    # The .env is next to this file — where PHP finds it, since it resolves
+    # the release's link to shared/. WP-CLI does not load this file: it reads
+    # its text and puts a path of its own where __DIR__ is, so the .env is
+    # also named in full.
+    sed "s|__CIPI_ENV_FILE__|${envfile}|" <<'PHP'
 <?php
 /**
  * WordPress configuration — written by Cipi.
@@ -199,7 +204,7 @@ $cipi_env = (static function (string $file): array {
         $vars[$key] = $value;
     }
     return $vars;
-})(__DIR__ . '/.env');
+})(is_readable(__DIR__ . '/.env') ? __DIR__ . '/.env' : '__CIPI_ENV_FILE__');
 
 foreach ([
     'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'DB_CHARSET', 'DB_COLLATE',
@@ -242,6 +247,19 @@ PHP
     # wp-load.php defines ABSPATH before it reads this file; this is for
     # whatever loads it otherwise. __DIR__ would be shared/, not the release.
     printf "if ( ! defined( 'ABSPATH' ) ) {\n\tdefine( 'ABSPATH', '%s' );\n}\n\nrequire_once ABSPATH . 'wp-settings.php';\n" "$abspath"
+}
+
+# ~/.wp-cli/config.yml: `wp`, from any folder of the app's user, works on the
+# live release (WP-CLI otherwise looks for WordPress from where it is run).
+# Bedrock keeps WordPress itself in web/wp. For `cipi package install wp-cli`;
+# harmless without it.
+fw_wp_cli_config() {   # <app> <docroot>
+    local app="$1" docroot="$2" path="/home/${1}/current"
+    if fw_wp_is_bedrock "$docroot"; then path="${path}/web/wp"; fi
+    printf '%s\n' \
+        "# Written by Cipi: wp works on the live release from any folder." \
+        "# WP-CLI itself: sudo cipi package install wp-cli" \
+        "path: ${path}"
 }
 
 # The nginx location of the Git webhook (lib/cipi-webhook.php), in the app's

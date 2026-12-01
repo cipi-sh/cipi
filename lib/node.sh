@@ -296,6 +296,12 @@ _node_remove_cmd() {
     _node_valid_major "$major" || { error "Usage: cipi node remove <major>"; exit 1; }
     local users; users=$(_node_apps_on "$major" | paste -sd, -)
     [[ -z "$users" ]] || { error "Node ${major} is used by: ${users}"; exit 1; }
+    # A package installed with this major runs on it (cipi package: OpenClaw).
+    local pkgs=""
+    if [[ -f "${CIPI_LIB}/package.sh" ]]; then
+        pkgs=$( (source "${CIPI_LIB}/package.sh" 2>/dev/null && _pkg_node_users "$major") 2>/dev/null | paste -sd, - || true)
+    fi
+    [[ -z "$pkgs" ]] || { error "Node ${major} runs the package(s): ${pkgs} — first: cipi package remove <name>"; exit 1; }
     [[ "$(node_default_major)" != "$major" ]] || { error "Node ${major} is the server default — first: cipi node default <other major>|system"; exit 1; }
     [[ -L "${NODE_ROOT}/${major}" ]] || { info "Node ${major} is not installed"; return 0; }
     local dir; dir=$(readlink -f "${NODE_ROOT}/${major}")

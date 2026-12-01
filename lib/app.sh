@@ -712,6 +712,9 @@ ENV
             if ! fw_wp_is_bedrock "$docroot"; then
                 fw_wordpress_config "$app_user" "$docroot" | app_write "$app_user" "${home}/shared/wp-config.php" 640
             fi
+            # `wp` (cipi package install wp-cli) on the live release, from anywhere.
+            app_mkdir "$app_user" "${home}/.wp-cli"
+            fw_wp_cli_config "$app_user" "$docroot" | app_write "$app_user" "${home}/.wp-cli/config.yml"
             success "shared/: .env$(fw_wp_is_bedrock "$docroot" || echo ", wp-config.php"), $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
         else
             fw_symfony_env "$app_user" "$url_host" "$env_label" "${db_new_engine:-}" "${db_new:-}" "${db_new_pass:-}" \
@@ -1027,6 +1030,11 @@ SUDO
             echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — DB, salts, WP_HOME (cipi app env ${app_user}); uploads in ~/shared/$(fw_shared_dirs wordpress "$docroot")${NC}"
             fw_wp_is_bedrock "$docroot" || echo -e "              ${DIM}~/shared/wp-config.php reads that .env and replaces any wp-config.php of the repository${NC}"
             echo -e "              ${DIM}Plugins, themes and core come from Git (or Composer): wp-admin does not install or update them${NC}"
+            if [[ -x /usr/local/bin/wp ]]; then
+                echo -e "  ${BOLD}WP-CLI${NC}      ${DIM}wp, as ${app_user}, works on the live release from any folder${NC}"
+            else
+                echo -e "  ${BOLD}WP-CLI${NC}      ${DIM}cipi package install wp-cli — then wp, as ${app_user}, works on the live release${NC}"
+            fi
             echo ""
         elif [[ "$php_fw" == "symfony" ]]; then
             echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — each release's .env.local (cipi app env ${app_user}); ~/shared/var/log, ~/shared/var/sessions${NC}"

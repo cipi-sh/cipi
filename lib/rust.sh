@@ -38,6 +38,13 @@
 # Laravel Rust asks for this much; `rust-version` in the app's Cargo.toml is
 # what cargo enforces at build time.
 [[ -z "${RUST_MIN_VERSION:-}" ]] && readonly RUST_MIN_VERSION="1.99"
+# Inertia's SSR server: the port Laravel Rust reaches it on, and the frontend
+# build that also writes its bundle (bootstrap/ssr/app.js).
+[[ -z "${RUST_SSR_PORT:-}" ]]    && readonly RUST_SSR_PORT=13714
+[[ -z "${RUST_SSR_BUILD:-}" ]]   && readonly RUST_SSR_BUILD="npm run build:ssr"
+# Toolchains an app asks for by name (rust-toolchain.toml), beside the
+# server's stable: how many may be installed at once.
+[[ -z "${RUST_TOOLCHAINS_MAX:-}" ]] && readonly RUST_TOOLCHAINS_MAX=6
 [[ -z "${RUSTUP_DIST_URL:-}" ]]  && readonly RUSTUP_DIST_URL="https://static.rust-lang.org/rustup/dist"
 
 rust_command() {
@@ -48,7 +55,8 @@ rust_command() {
         update|upgrade) _rust_update_cmd "$@" ;;
         remove|rm)      _rust_remove_cmd "$@" ;;
         clean)          _rust_clean_cmd "$@" ;;
-        *) error "Unknown: ${sub}"; echo "Use: status install update remove clean"; exit 1 ;;
+        prune)          _rust_prune_cmd "$@" ;;
+        *) error "Unknown: ${sub}"; echo "Use: status install update remove clean prune"; exit 1 ;;
     esac
 }
 
@@ -171,8 +179,67 @@ rust_apps() {
 
 rust_app_is() { [[ "$(app_get "$1" node_framework 2>/dev/null || true)" == "$RUST_FRAMEWORK" ]]; }
 
+# The toolchains installed beside stable, one name per line (1.99.0,
+# nightly-2026-11-30…): each was asked for by the rust-toolchain.toml of an
+# app (cipi-rust-toolchain, called by its deploy).
+[[ -z "${RUST_MARKS_DIR:-}" ]] && readonly RUST_MARKS_DIR="/var/lib/cipi/rust"
+rust_toolchains() {
+    local d n triple
+    triple=$(_rust_triple) || return 0
+    for d in "${RUST_ROOT}/rustup/toolchains"/*-"${triple}"; do
+        [[ -d "$d" ]] || continue
+        n=$(basename "$d"); n="${n%-"${triple}"}"
+        [[ "$n" == "stable" ]] && continue
+        printf '%s\n' "$n"
+    done
+}
+# The toolchain the last deploy of an app built with: "stable", or a pinned one.
+rust_app_toolchain() {   # <app>
+    local t=""
+    [[ -f "${RUST_MARKS_DIR}/${1}.toolchain" ]] && t=$(head -n 1 "${RUST_MARKS_DIR}/${1}.toolchain" 2>/dev/null | tr -cd 'A-Za-z0-9.-')
+    printf '%s' "${t:-stable}"
+}
+# The apps whose last deploy built with a toolchain, space separated.
+_rust_toolchain_apps() {   # <toolchain>
+    local a out=""
+    while IFS= read -r a; do
+        [[ -n "$a" ]] || continue
+        [[ "$(rust_app_toolchain "$a")" == "$1" ]] && out+="${out:+ }${a}"
+    done < <(rust_apps)
+    printf '%s' "$out"
+}
+
+_rust_status_json() {
+    local ver="" cargo="" installed=false ok=false apps tcs="[]" t
+    if rust_is_installed; then
+        installed=true; ver=$(rust_version)
+        cargo=$("${RUST_BIN}/cargo" --version 2>/dev/null | awk '{print $2}')
+        _rust_version_ge "$ver" "$RUST_MIN_VERSION" && ok=true
+        while IFS= read -r t; do
+            [[ -n "$t" ]] || continue
+            tcs=$(jq -c --arg n "$t" --arg a "$(_rust_toolchain_apps "$t")" \
+                '. + [{name: $n, apps: ($a | split(" ") | map(select(. != "")))}]' <<< "$tcs")
+        done < <(rust_toolchains)
+    fi
+    apps=$(vault_read apps.json 2>/dev/null | jq -c --arg f "$RUST_FRAMEWORK" '[to_entries[] | select(.value.node_framework == $f) | {
+        app: .key, queue: (.value.rust_queue == true), scheduler: (.value.rust_scheduler == true),
+        ssr: (.value.rust_ssr == true), reverb: ((.value.reverb // "") | tostring == "true")}]' 2>/dev/null)
+    [[ -n "$apps" ]] || apps="[]"
+    apps=$(while IFS= read -r t; do
+               [[ -n "$t" ]] || continue
+               jq -c --arg tc "$(rust_app_toolchain "$(jq -r '.app' <<< "$t")")" '. + {toolchain: $tc}' <<< "$t"
+           done < <(jq -c '.[]' <<< "$apps") | jq -sc '.')
+    jq -n --argjson installed "$installed" --arg version "$ver" --arg cargo "$cargo" --arg root "$RUST_ROOT" \
+        --arg min "$RUST_MIN_VERSION" --argjson ok "$ok" --argjson apps "${apps:-[]}" --argjson tcs "$tcs" \
+        --argjson max "$RUST_TOOLCHAINS_MAX" \
+        '{installed: $installed, version: (if $version == "" then null else $version end),
+          cargo: (if $cargo == "" then null else $cargo end), channel: "stable", root: $root,
+          min_version: $min, meets_minimum: $ok, apps: $apps, toolchains: $tcs, toolchains_max: $max}'
+}
+
 _rust_status_cmd() {
-    local ver apps
+    local ver apps t ta
+    if [[ "${1:-}" == "--json" ]]; then _rust_status_json; return 0; fi
     if ! rust_is_installed; then
         info "Rust is not installed — it comes with the first: cipi app create --rust"
         return 0
@@ -182,8 +249,35 @@ _rust_status_cmd() {
     printf "  %-14s ${CYAN}%s${NC}\n" "cargo" "$("${RUST_BIN}/cargo" --version 2>/dev/null | awk '{print $2}')"
     apps=$(rust_apps | paste -sd' ' -)
     printf "  %-14s ${CYAN}%s${NC}\n" "Apps" "${apps:--}"
+    # What a rust-toolchain.toml asked for, and who builds with it.
+    while IFS= read -r t; do
+        [[ -n "$t" ]] || continue
+        ta=$(_rust_toolchain_apps "$t")
+        printf "  %-14s ${CYAN}%s${NC}  ${DIM}%s${NC}\n" "Toolchain" "$t" "${ta:-no app builds with it — cipi rust prune}"
+    done < <(rust_toolchains)
     _rust_version_ge "$ver" "$RUST_MIN_VERSION" \
         || warn "Laravel Rust needs Rust ${RUST_MIN_VERSION} or later: cipi rust update"
+}
+
+# The toolchains no app builds with any more — a pin that changed, an app
+# that was deleted — are removed. Stable stays: it is the server's own.
+_rust_prune_cmd() {
+    local t n=0 triple
+    rust_is_installed || { info "Rust is not installed"; return 0; }
+    triple=$(_rust_triple) || return 0
+    while IFS= read -r t; do
+        [[ -n "$t" ]] || continue
+        [[ -z "$(_rust_toolchain_apps "$t")" ]] || continue
+        if _rust_rustup toolchain uninstall "${t}-${triple}" >/dev/null 2>&1; then
+            success "Rust ${t} removed"
+            n=$((n + 1))
+        else
+            warn "Could not remove Rust ${t}"
+        fi
+    done < <(rust_toolchains)
+    (( n > 0 )) && log_action "RUST PRUNE: ${n} toolchain(s)"
+    (( n > 0 )) || info "Nothing to remove: every toolchain beside stable is built with by an app"
+    return 0
 }
 
 # Latest stable. The binaries of the apps are already built: nothing restarts,
@@ -194,8 +288,12 @@ _rust_update_cmd() {
     rust_is_installed || { rust_install; return $?; }
     before=$(rust_version)
     step "Updating Rust (stable)..."
-    _rust_rustup update stable --no-self-update >/dev/null 2>&1 \
+    # Every channel that moves — stable, and a beta or a nightly an app
+    # pins by name — is brought up to date; a version or a dated nightly is
+    # what it is.
+    _rust_rustup update --no-self-update >/dev/null 2>&1 \
         || { error "rustup update failed"; exit 1; }
+    chmod -R u+rwX,go+rX,go-w "${RUST_ROOT}/rustup/toolchains" 2>/dev/null || true
     _rust_link || { error "The updated toolchain could not be linked to ${RUST_BIN}"; exit 1; }
     after=$(rust_version)
     if [[ "$before" == "$after" ]]; then
@@ -212,7 +310,7 @@ _rust_remove_cmd() {
     apps=$(rust_apps | paste -sd, -)
     [[ -z "$apps" ]] || { error "Rust builds the app(s): ${apps} — delete them first"; exit 1; }
     [[ -d "$RUST_ROOT" ]] || { info "Rust is not installed"; return 0; }
-    rm -rf "$RUST_ROOT"
+    rm -rf "$RUST_ROOT" "$RUST_MARKS_DIR"
     log_action "RUST REMOVED"
     success "Rust removed  (build-essential and pkg-config are left installed)"
 }
@@ -267,8 +365,9 @@ rust_database_feature() {   # <url>
 # shared/.env of a new app — linked into every release, read by the binary
 # from the release it starts in. SERVER_HOST and SERVER_PORT are not here:
 # they are the blue/green slot's, set by Cipi for each process.
-rust_env() {   # <app> <url host> <env label> <app key> [database url]
-    local app="$1" host="$2" label="$3" key="$4" url="${5:-}"
+rust_env() {   # <app> <url host> <env label> <app key> [database url] [ssr: true|false]
+    local app="$1" host="$2" label="$3" key="$4" url="${5:-}" ssr="${6:-false}"
+    [[ "$ssr" == true ]] || ssr=false
     cat <<ENV
 # ${app} — linked into every release as .env (Laravel Rust)
 # SERVER_HOST and SERVER_PORT are set by Cipi for the blue/green slot.
@@ -309,8 +408,22 @@ ENV
 BROADCAST_CONNECTION=log
 FILESYSTEM_DISK=local
 MAIL_MAILER=log
-INERTIA_SSR=false
+INERTIA_SSR=${ssr}
 ENV
+}
+
+# Inertia's server-side rendering. Laravel Rust renders through a Node process
+# it reaches on 127.0.0.1:13714 — Inertia's own port — and has no setting for
+# another address (its inertia section is INERTIA_SSR alone): one app of the
+# server can have it.
+rust_ssr_holder() {   # [an app to leave out] → the app that has it on
+    vault_read apps.json 2>/dev/null \
+        | jq -r --arg a "${1:-}" 'to_entries[] | select(.key != $a and .value.rust_ssr == true) | .key' 2>/dev/null \
+        | head -n 1
+}
+rust_ssr_taken_msg() {   # <the app that has it>
+    printf "Inertia SSR is on for '%s'. Laravel Rust reaches its SSR server on 127.0.0.1:%s and has no setting for another port, so one app of a server can have it: cipi app edit %s --ssr=off" \
+        "$1" "$RUST_SSR_PORT" "$1"
 }
 
 # on|off|true|false|yes|no|1|0 → true|false, 1 on anything else.

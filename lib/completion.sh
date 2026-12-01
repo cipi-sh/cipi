@@ -144,7 +144,7 @@ _cipi_complete() {
             case $pos in
                 1) sub="create list show edit convert clone reverb limits jit delete suspend unsuspend env logs tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
-                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --rust --no-queue --no-scheduler" ;;
+                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --rust --no-queue --no-scheduler --ssr" ;;
                        reverb) sub="enable disable status" ;;
                        run)    sub="--commands" ;;
                        list)   ;;
@@ -268,7 +268,7 @@ _cipi_complete() {
 
         rust)
             case $pos in
-                1) sub="status install update remove clean" ;;
+                1) sub="status install update remove clean prune" ;;
                 2) case "$w1" in clean) sub="$(_cipi_apps)" ;; esac ;;
             esac ;;
 

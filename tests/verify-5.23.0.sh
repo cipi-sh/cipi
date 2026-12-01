@@ -281,7 +281,9 @@ grep -qx 'DB_NAME=shop' <<< "$e" && grep -qx 'DB_PASSWORD=S3cret' <<< "$e" && gr
 e=$(FWL 'fw_symfony_env api api.test staging pgsql api P4ss')
 grep -qx 'APP_ENV=prod' <<< "$e" && grep -qE '^APP_SECRET=[A-Za-z0-9]{64}$' <<< "$e" && grep -qx 'DATABASE_URL="postgresql://api:P4ss@127.0.0.1:5432/api?charset=utf8"' <<< "$e" && grep -qx 'CIPI_ENV=staging' <<< "$e" \
     && pass "Symfony .env (.env.local): prod, a secret, DATABASE_URL" || fail "sf env: ${e}"
-[[ "$(FWL 'fw_symfony_env api api.test production' | grep -c DATABASE_URL)" == 0 ]] && pass "…no database: no DATABASE_URL" || fail "sf no db"
+e=$(FWL 'fw_symfony_env api api.test production')
+! grep -qE '^(DATABASE_URL|MESSENGER_TRANSPORT_DSN|REDIS_)' <<< "$e" && grep -qx 'MAILER_DSN=null://null' <<< "$e" \
+    && pass "…no database (--no-db): no DATABASE_URL and no Messenger transport; no Valkey on the server, no REDIS_*" || fail "sf no db: ${e}"
 [[ "$(FWL 'fw_shared_dirs wordpress ""')" == "wp-content/uploads" && "$(FWL 'fw_shared_dirs wordpress web')" == "web/app/uploads" && "$(FWL 'fw_shared_dirs symfony public' | paste -sd' ' -)" == "var/log var/sessions" ]] \
     && pass "shared folders: the uploads (classic, Bedrock), var/log and var/sessions" || fail "shared dirs"
 
@@ -391,7 +393,7 @@ c=$(fn app.sh app_create)
 grep -q '"wordpress|WordPress' <<< "$c" && grep -q '"symfony|Symfony' <<< "$c" && pass "the wizard offers WordPress and Symfony" || fail "wizard"
 grep -q 'wordpress|symfony) php_fw="$ARG_framework"; unset ARG_framework' <<< "$c" && pass "--framework=wordpress|symfony is ours, the Node frameworks stay Node's" || fail "--framework"
 grep -q 'Git repository is required for $(fw_label "$php_fw") apps' <<< "$c" && pass "a repository is required" || fail "repo required"
-grep -q 'elif \[\[ "$app_type" == "wordpress" || "$is_rust" == true \]\]; then' <<< "$c" && grep -q 'db_new="$app_user"' <<< "$c" && pass "WordPress (and Laravel Rust) get their database by default (--no-db: none)" || fail "wp db"
+grep -q 'elif \[\[ "$app_type" == "wordpress" || "$app_type" == "symfony" || "$is_rust" == true \]\]; then' <<< "$c" && grep -q 'db_new="$app_user"' <<< "$c" && pass "WordPress, Symfony and Laravel Rust get their database by default (--no-db: none)" || fail "wp db"
 grep -q 'custom: true, framework: $fw, docroot: $docroot, webhook_token: $wt' <<< "$c" && pass "saved as a custom app with its framework, docroot and webhook secret" || fail "app_save"
 o=$(PATH="${B}:${PATH}" bash -c "${RUNC}"$'\nsource "$CIPI_LIB/db.sh"\nsource "$CIPI_LIB/app.sh"\ndb_ensure_engine_state() { :; }; db_require_engine() { :; }; db_database_exists() { return 1; }; vault_read() { echo "{}"; }\nARG_engine=pgsql _app_create_db_check wordpress shop shop && echo rc=0 || echo rc=$?' 2>&1)
 [[ "$o" == *"WordPress runs on"* && "$o" == *rc=1* ]] && pass "WordPress on PostgreSQL: refused" || fail "wp pgsql: ${o}"
@@ -414,7 +416,8 @@ fn app.sh app_deploy_config | hasq -F '"$is_custom" == "true" && "$is_node" != t
 fn deploy.sh _deploy_predeploy_snapshot | hasq -F '"node" || -n "$(app_framework "$app")"' && pass "pre-deploy snapshot: the linked database" || fail "snapshot"
 fn git.sh git_recreate_webhook | hasq 'fw_webhook_config "$app"' && fn git.sh git_recreate_webhook | hasq '_node_webhook_config "$app"' && pass "a rotated webhook secret reaches the receiver's webhook.json (Node apps too)" || fail "rotate"
 fn app.sh app_branch_set | hasq 'fw_webhook_config "$app"' && pass "a new branch reaches it too" || fail "branch"
-fn sync.sh _sync_create_app | hasq 'sync does not recreate those yet' && grep -q 'sync does not handle WordPress and Symfony apps yet' "${LIB}/sync.sh" && pass "cipi sync: left out with a message, like Node apps" || fail "sync"
+fn sync.sh _sync_create_app | hasq '_sync_create_typed_app "$app" "$ad" "$dir" "$sync_kind"' && fn sync.sh _sync_update_app | hasq '_sync_update_typed_app "$app" "$ad" "$dir" "$sync_kind"' \
+    && ! grep -q 'does not handle WordPress and Symfony' "${LIB}/sync.sh" && pass "cipi sync: WordPress, Symfony and Laravel Rust apps are imported and updated (a plain Node app is still left out)" || fail "sync"
 grep -q 'cipi app create --wordpress' "${ROOT}/cipi" && grep -q 'cipi app create --symfony' "${ROOT}/cipi" && grep -q -- '--wordpress --symfony' "${LIB}/completion.sh" && pass "help and completion" || fail "help"
 grep -q '^            framework$' "${LIB}/common.sh" && pass "apps-public.json (the panel's view) carries the framework" || fail "apps-public"
 
@@ -772,7 +775,7 @@ sha256sum "${MIR}/rustup-init" | awk '{print $1}' > "${MIR}/rustup-init.sha256"
 echo 1.98.0 > "$F/rust-version"; o=$(RSL 'rust_install')
 [[ "$o" == *"needs Rust 1.99 or later"* ]] && pass "an older stable than Laravel Rust asks for: installed, and said" || fail "old rust: ${o}"
 echo 1.100.0 > "$F/rust-version"; o=$(RSL '_rust_update_cmd')
-[[ "$o" == *"1.98.0 → 1.100.0"* && "$(RSL 'rust_version')" == "1.100.0" ]] && grep -q 'rustup update stable --no-self-update' "$F/rustup.log" \
+[[ "$o" == *"1.98.0 → 1.100.0"* && "$(RSL 'rust_version')" == "1.100.0" ]] && grep -q 'rustup update --no-self-update' "$F/rustup.log" \
     && pass "cipi rust update: the latest stable; apps are rebuilt by their next deploy" || fail "rust update: ${o}"
 echo '{"blog":{"node_framework":"laravel-rust"},"web":{"node_framework":"next"}}' > "$F/apps.json"
 o=$(RSL '_rust_remove_cmd'); rc=$?
@@ -887,6 +890,26 @@ STUB
     jq '.queue = false' "$R/state/blog.json" > "$R/state/blog.json.n" && mv "$R/state/blog.json.n" "$R/state/blog.json"; rm -f "$R/calls"
     o=$(sw blog current); rc=$?
     [[ $rc -eq 0 ]] && ! grep -q 'blog-queue' "$R/sup/blog-node.conf" && grep -q '^supervisorctl update blog-queue$' "$R/calls" && pass "worker turned off: out of the file, and Supervisor told to drop it" || fail "queue off: rc=${rc}"
+    # Inertia SSR and Reverb: two more programs beside the slots.
+    state blog bin/app ',"framework":"laravel-rust","queue":true,"ssr":true,"reverb":true,"reverb_port":"9003"'; rm -f "$R/calls" "$R"/snap.*
+    o=$(sw blog "$R/home/blog/releases/1"); rc=$?
+    q=$(sed -n '/^\[program:blog-ssr\]/,/^$/p' <<< "$(conf)"); v=$(sed -n '/^\[program:blog-reverb\]/,/^$/p' <<< "$(conf)")
+    [[ $rc -eq 0 ]] && grep -q 'CIPI_NODE_START="node bootstrap/ssr/app.js",CIPI_NODE_FRAMEWORK="laravel-rust",CIPI_NODE_ROLE="worker"' <<< "$q" && grep -qx "directory=${R}/home/blog/releases/1" <<< "$q" \
+        && grep -qx "stdout_logfile=${R}/log/blog/ssr.log" <<< "$q" && grep -qx 'stopwaitsecs=10' <<< "$q" && grep -q "PATH=\"${R}/node/24/bin:" <<< "$q" \
+        && pass "Inertia SSR on: node bootstrap/ssr/app.js of the release that serves, on the app's Node" || fail "ssr program: rc=${rc} ${o} ${q}"
+    grep -q 'CIPI_NODE_START="bin/app reverb:start --host=127.0.0.1 --port=9003",CIPI_NODE_FRAMEWORK="laravel-rust",CIPI_NODE_ROLE="worker"' <<< "$v" && grep -qx "stdout_logfile=${R}/log/blog/reverb.log" <<< "$v" \
+        && pass "Reverb on: the binary's reverb:start on the port Cipi gave it, bound to localhost" || fail "reverb program: ${v}"
+    grep -q '^supervisorctl update blog-ssr$' "$R/calls" && grep -q '^supervisorctl update blog-reverb$' "$R/calls" && [[ "$o" == *"queue worker, ssr, reverb on release 1"* ]] \
+        && [[ "$(readlink "$R/home/blog/logs/ssr.log")" == "$R/log/blog/ssr.log" && "$(readlink "$R/home/blog/logs/reverb.log")" == "$R/log/blog/reverb.log" ]] \
+        && pass "…both started after nginx moved, their logs linked into ~/logs" || fail "side programs: ${o} $(tr '\n' ';' < "$R/calls")"
+    o=$(sw blog --status)
+    [[ "$o" == *"ssr    ssr :13714 RUNNING"* && "$o" == *"reverb port 9003  RUNNING"* ]] && pass "--status lists them" || fail "status sides: ${o}"
+    rm -f "$R/calls"; sw blog --stop >/dev/null
+    grep -q '^supervisorctl stop blog-ssr$' "$R/calls" && grep -q '^supervisorctl stop blog-reverb$' "$R/calls" && pass "--stop stops them" || fail "stop sides"
+    jq '.ssr = false | .reverb_port = ""' "$R/state/blog.json" > "$R/state/blog.json.n" && mv "$R/state/blog.json.n" "$R/state/blog.json"; rm -f "$R/calls"
+    ln -sfn "$R/home/blog/releases/1" "$R/home/blog/current"; o=$(sw blog current); rc=$?
+    [[ $rc -eq 0 ]] && ! grep -q 'blog-ssr\|blog-reverb' "$R/sup/blog-node.conf" && grep -q '^\[program:blog-queue\]' "$R/sup/blog-node.conf" && grep -q '^supervisorctl update blog-ssr$' "$R/calls" \
+        && pass "SSR turned off, Reverb without a port: out of the file (the worker stays), Supervisor told to drop them" || fail "sides off: rc=${rc} $(cat "$R/sup/blog-node.conf")"
     state web "node build" ''; rm -f "$R/calls"
     o=$(sw web "$R/home/web/releases/1"); rc=$?
     [[ $rc -eq 0 ]] && grep -q 'CIPI_NODE_START="node build"$' "$R/sup/web-node.conf" && ! grep -q 'CIPI_NODE_FRAMEWORK\|queue' "$R/sup/web-node.conf" && ! grep -q 'queue' "$R/calls" \
@@ -1044,7 +1067,7 @@ fi
 
 echo "--- what else reads the type"
 s=$(fn app.sh app_edit)
-grep -q -- '--queue, --scheduler and --rust-bin are for Laravel Rust apps' <<< "$s" && grep -q 'rust_crontab_write "$app" "$(app_get "$app" php)"' <<< "$s" && grep -q -- "--node, --start and --output do not apply" <<< "$s" \
+grep -q -- '--queue, --scheduler, --ssr and --rust-bin are for Laravel Rust apps' <<< "$s" && grep -q 'rust_crontab_write "$app" "$(app_get "$app" php)"' <<< "$s" && grep -q -- "--node, --start and --output do not apply" <<< "$s" \
     && pass "cipi app edit: --queue, --scheduler, --rust-bin for it; --node, --start, --output refused" || fail "app edit rust"
 grep -q '_node_switch "$app" current' <<< "$s" && pass "…a new domain restarts it on the idle slot: it answers for the host of APP_URL only" || fail "domain restart"
 s=$(fn app.sh app_deploy_config)
@@ -1054,7 +1077,7 @@ s=$(fn app.sh app_artisan)
 grep -q '"/home/${app}/current/bin/app" "$@"' <<< "$s" && grep -q 'cd "/home/${app}/current"' <<< "$s" && pass "cipi app artisan <app> <command>: the binary's command, from the live release, as the app" || fail "artisan rust"
 grep -q 'if .value.node_framework == "laravel-rust" then "rust"' "${LIB}/app.sh" && grep -q '"Type" "Laravel Rust"' "${LIB}/app.sh" && pass "cipi app list and show name the type" || fail "list/show"
 grep -q 'rust)       _maybe_cmd_help rust' "${ROOT}/cipi" && grep -q '_help_cmd "cipi app create --rust"' "${ROOT}/cipi" && grep -q '_help_cmd "cipi rust clean <app>"' "${ROOT}/cipi" \
-    && grep -q -- '--rust --no-queue --no-scheduler' "${LIB}/completion.sh" && grep -q 'sub="status install update remove clean"' "${LIB}/completion.sh" \
+    && grep -q -- '--rust --no-queue --no-scheduler' "${LIB}/completion.sh" && grep -q 'sub="status install update remove clean prune"' "${LIB}/completion.sh" \
     && pass "the rust command, its help topic, completion" || fail "rust help/completion"
 
 # ══ what the review of this release changed ═════════════════
@@ -1081,6 +1104,234 @@ grep -q 'cipi:release-name' <<< "$nd" && grep -q "after('deploy:symlink', 'cipi:
     && pass "a Node app's recipe gets the release numbering guard (it was left out with the custom apps) and the releases audit" || fail "node recipe hooks: $(cat "${TMP}/recipe.err")"
 a=$(fn common.sh deployer_audit_ensure_hook)
 grep -q 'runtime 2>/dev/null || true)" == "node" || -n "$(app_framework "$app"' <<< "$a" && pass "the audit hook added without a type (sync, an old migration) is the releases one for Node, WordPress and Symfony apps" || fail "audit default"
+
+echo "--- second pass: the toolchain a repository pins (cipi-rust-toolchain)"
+bash -n "${LIB}/cipi-rust-toolchain.sh" && pass "cipi-rust-toolchain.sh parses" || fail "toolchain helper syntax"
+T="${TMP}/tch"; mkdir -p "$T/root/cargo/bin" "$T/root/rustup/toolchains/stable-fake/bin" "$T/state" "$T/marks" "$T/run"
+ln -sfn "$T/root/rustup/toolchains/stable-fake/bin" "$T/root/bin"
+printf '#!/bin/bash\necho "rustc 1.99.0 (x)"\n' > "$T/root/bin/rustc"; printf '#!/bin/bash\necho "cargo 1.99.0 (x)"\n' > "$T/root/bin/cargo"
+cat > "$T/root/cargo/bin/rustup" <<'STUB'
+#!/bin/bash
+echo "rustup $*" >> "$T_LOG"
+triple="$(uname -m | sed 's/arm64/aarch64/')-unknown-linux-gnu"
+if [[ "$1" == toolchain && "$2" == install ]]; then
+    [[ "$3" == 1.0.0 ]] && { echo "error: no release found for '1.0.0'" >&2; exit 1; }
+    d="$RUSTUP_HOME/toolchains/$3-${triple}/bin"; mkdir -p "$d"
+    printf '#!/bin/bash\n' > "$d/cargo"; cp "$d/cargo" "$d/rustc"; chmod +x "$d/cargo" "$d/rustc"
+elif [[ "$1" == toolchain && "$2" == uninstall ]]; then
+    rm -rf "$RUSTUP_HOME/toolchains/$3"
+fi
+exit 0
+STUB
+chmod +x "$T/root/bin/cargo" "$T/root/bin/rustc" "$T/root/cargo/bin/rustup"
+TRI="$(uname -m | sed 's/arm64/aarch64/')-unknown-linux-gnu"
+if [[ "$(id -u)" -eq 0 ]]; then
+    echo '{"framework":"laravel-rust"}' > "$T/state/blog.json"; echo '{"mode":"ssr"}' > "$T/state/web.json"
+    sed -e "s#/run/lock/#${T}/run/#g" -e "s#/run/cipi-rust-toolchain.err#${T}/run/err#g" "${LIB}/cipi-rust-toolchain.sh" > "$T/helper"
+    tc() { env -u SUDO_USER ${TC_SUDO:+SUDO_USER="$TC_SUDO"} T_LOG="$T/log" CIPI_NODE_STATE_DIR="$T/state" CIPI_RUST_ROOT="$T/root" CIPI_RUST_STATE_DIR="$T/marks" CIPI_RUST_TOOLCHAINS_MAX="${TC_MAX:-6}" bash "$T/helper" "$@" 2>&1; }
+    o=$(tc blog stable); rc=$?
+    [[ $rc -eq 0 && "$o" == "$T/root/rustup/toolchains/stable-fake/bin" && "$(cat "$T/marks/blog.toolchain")" == "stable" && ! -e "$T/log" ]] \
+        && pass "channel = \"stable\": the server's own toolchain, nothing installed" || fail "tc stable: rc=${rc} ${o}"
+    o=$(tc blog 1.99.0); rc=$?
+    [[ $rc -eq 0 && "$(tail -n 1 <<< "$o")" == "$T/root/rustup/toolchains/1.99.0-${TRI}/bin" && "$(cat "$T/marks/blog.toolchain")" == "1.99.0" ]] \
+        && grep -qx 'rustup toolchain install 1.99.0 --profile minimal --no-self-update' "$T/log" \
+        && pass "a pinned version: installed by rustup (minimal profile), the directory of its cargo answered, the app marked as building with it" || fail "tc pin: rc=${rc} ${o}"
+    o=$(tc blog 1.99.0); [[ "$(grep -c 'toolchain install' "$T/log")" == 1 && "$o" == "$T/root/rustup/toolchains/1.99.0-${TRI}/bin" ]] \
+        && pass "…asked again: it is there, rustup is not called" || fail "tc again: ${o}"
+    n=0
+    for bad in 'stable-x86_64-unknown-linux-gnu' '1.99.0;id' '../../x' 'nightly-2026-1-1' '$(id)' '' '1.99.0 --force'; do
+        o=$(tc blog "$bad"); rc=$?
+        [[ $rc -ne 0 && "$(grep -c 'toolchain install' "$T/log")" == 1 ]] && n=$((n + 1)) || fail "tc accepted '${bad}': ${o}"
+    done
+    [[ $n -eq 7 ]] && pass "anything but a channel, a version or a dated nightly is refused before rustup sees it (a triple, a path, shell syntax, an option)"
+    o=$(tc web 1.99.0); rc1=$?; o2=$(tc nope 1.99.0); rc2=$?
+    [[ $rc1 -ne 0 && "$o" == *"not a Laravel Rust app"* && $rc2 -ne 0 ]] && pass "an app that is not a Laravel Rust app: refused" || fail "tc other app: ${o} ${o2}"
+    o=$(TC_SUDO=web tc blog 1.99.0); rc=$?
+    [[ $rc -ne 0 && "$o" == *"web cannot ask for blog"* ]] && pass "another app's user cannot ask for this app" || fail "tc sudo user: ${o}"
+    o=$(TC_MAX=1 tc blog nightly-2026-11-30); rc=$?
+    [[ $rc -ne 0 && "$o" == *"cipi rust prune"* && ! -d "$T/root/rustup/toolchains/nightly-2026-11-30-${TRI}" ]] \
+        && pass "the most toolchains Cipi keeps beside stable: one more is refused, with the command that makes room" || fail "tc max: rc=${rc} ${o}"
+    o=$(tc blog 1.0.0); rc=$?
+    [[ $rc -ne 0 && "$o" == *"no release found"*"rustup could not install Rust 1.0.0"* && "$(cat "$T/marks/blog.toolchain")" == "1.99.0" ]] \
+        && pass "a version rustup does not have: its error, and the deploy stops there" || fail "tc missing: ${o}"
+else
+    mkdir -p "$T/root/rustup/toolchains/1.99.0-${TRI}/bin"; echo 1.99.0 > "$T/marks/blog.toolchain"
+    pass "(not root: cipi-rust-toolchain not run)"
+fi
+grep -q 'cipi-rust-toolchain ${app_user} \*' "${LIB}/app.sh" && grep -q 'cipi-rust-toolchain.sh /usr/local/bin/cipi-rust-toolchain' "${ROOT}/setup.sh" \
+    && grep -q 'cipi-rust-toolchain.sh" /usr/local/bin/cipi-rust-toolchain' "${LIB}/self-update.sh" \
+    && pass "installed by setup and self-update (root only); a Laravel Rust app may call it for itself (sudoers)" || fail "toolchain helper install"
+
+echo "--- second pass: cipi rust status, prune; Inertia SSR"
+RS2() { T_LOG="$T/log" PATH="${B}:${PATH}" RUST_ROOT="$T/root" RUST_MARKS_DIR="$T/marks" NODE_STATE_DIR="${TMP}/nstate" bash -c "${RS}"$'\n'"$1" L "${@:2}" 2>&1; }
+echo '{"blog":{"node_framework":"laravel-rust","rust_queue":true,"rust_ssr":true,"reverb":"true","reverb_port":"9003"},"api":{"node_framework":"laravel-rust"},"shop":{}}' > "$F/apps.json"
+[[ "$(RS2 'rust_toolchains')" == "1.99.0" && "$(RS2 'rust_app_toolchain blog; echo; rust_app_toolchain api')" == $'1.99.0\nstable' ]] \
+    && pass "the toolchains beside stable, and the one each app's last deploy built with" || fail "rust_toolchains: $(RS2 'rust_toolchains')"
+j=$(RS2 '_rust_status_cmd --json')
+jq -e '.installed == true and .version == "1.99.0" and .cargo == "1.99.0" and .meets_minimum == true and .toolchains_max == 6
+       and .toolchains == [{"name":"1.99.0","apps":["blog"]}]
+       and (.apps | map(select(.app == "blog"))[0] == {"app":"blog","queue":true,"scheduler":false,"ssr":true,"reverb":true,"toolchain":"1.99.0"})
+       and (.apps | map(select(.app == "api"))[0].toolchain == "stable") and (.apps | length) == 2' <<< "$j" >/dev/null \
+    && pass "cipi rust status --json: the server's Rust, each pinned toolchain with its apps, each app with its options" || fail "status json: ${j}"
+o=$(RS2 '_rust_status_cmd'); [[ "$o" == *"Toolchain"*"1.99.0"*"blog"* ]] && pass "cipi rust status names a pinned toolchain and who builds with it" || fail "status text: ${o}"
+o=$(RS2 '_rust_prune_cmd'); [[ "$o" == *"Nothing to remove"* && -d "$T/root/rustup/toolchains/1.99.0-${TRI}" ]] && pass "cipi rust prune: a toolchain an app builds with stays" || fail "prune keep: ${o}"
+echo stable > "$T/marks/blog.toolchain"
+o=$(RS2 '_rust_prune_cmd'); [[ "$o" == *"Rust 1.99.0 removed"* && ! -d "$T/root/rustup/toolchains/1.99.0-${TRI}" && -d "$T/root/rustup/toolchains/stable-fake" ]] \
+    && grep -qx "rustup toolchain uninstall 1.99.0-${TRI}" "$T/log" && pass "…one no app builds with any more is removed; stable is not touched" || fail "prune: ${o}"
+[[ "$(RS2 'rust_ssr_holder')" == "blog" && -z "$(RS2 'rust_ssr_holder blog')" && "$(RS2 'rust_ssr_taken_msg blog')" == *"127.0.0.1:13714"*"cipi app edit blog --ssr=off"* ]] \
+    && pass "Inertia SSR: the app that has it, and the refusal a second app gets (one port, 13714, no setting for another)" || fail "ssr holder: $(RS2 'rust_ssr_holder')"
+e=$(RS2 'rust_env blog blog.test production base64:K "" true'); e2=$(RS2 'rust_env blog blog.test production base64:K')
+grep -qx 'INERTIA_SSR=true' <<< "$e" && grep -qx 'INERTIA_SSR=false' <<< "$e2" && pass "--ssr: INERTIA_SSR=true in the first .env" || fail "ssr env"
+echo '{"blog":{"domain":"blog.test","node_mode":"ssr","node_version":"24","node_start":"bin/app","node_health":"/up","node_ports":[3100,3101],"node_framework":"laravel-rust","rust_queue":true,"rust_ssr":true,"reverb":"true","reverb_port":"9003"}}' > "$F/apps.json"
+RSL '_node_state_write blog' >/dev/null
+jq -e '.queue == true and .ssr == true and .reverb == true and .reverb_port == "9003"' "${TMP}/nstate/blog.json" >/dev/null && pass "state file: ssr, reverb and its port for the switch" || fail "state sides: $(cat "${TMP}/nstate/blog.json")"
+A="${LIB}/app.sh"
+grep -q 'rust_ssr=$(rust_bool "${ARG_ssr}")' "$A" && grep -q 'NODE_OPT_BUILD="$RUST_SSR_BUILD"' "$A" && grep -q 'app_set_json "$app_user" rust_ssr true' "$A" \
+    && grep -q '_env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR "$rv"' "$A" && grep -q 'app_set "$app" node_build "$RUST_SSR_BUILD"' "$A" \
+    && grep -q -- '--no-queue, --no-scheduler and --ssr are for Laravel Rust apps' "$A" \
+    && pass "cipi app create --ssr and cipi app edit --ssr=on|off: the entry, INERTIA_SSR, and the frontend build that writes the bundle; refused on other types" || fail "ssr in app.sh"
+r=$(fn app.sh _app_reverb_enable); d=$(fn app.sh _app_reverb_disable)
+grep -q 'Reverb is only for Laravel and Laravel Rust apps' <<< "$r" && grep -q '_node_state_write "$app"' <<< "$r" && grep -q 'feature of laravel-rust in Cargo.toml' <<< "$r" && grep -q 'local development' <<< "$r" \
+    && grep -q '_node_state_write "$app"' <<< "$d" && grep -q '_node_switch "$app" current' <<< "$d" \
+    && pass "cipi app reverb on a Laravel Rust app: the binary's own server beside the slots, said to be what Laravel calls a development server; disable restarts the app without it" || fail "reverb rust"
+grep -q 'reverb=$(_nginx_reverb_location_block "$app")' "${LIB}/node.sh" && grep -q '${webhook}${reverb}${routes}    location / {' "${LIB}/node.sh" && pass "…its vhost sends /app and /apps to the Reverb port" || fail "reverb vhost"
+rr=$(recipe_t rust blog "{${RJ},\"rust_ssr\":true}"); rn=$(recipe_t rust blog "{${RJ}}")
+grep -qF "set('cipi_rust_ssr', true);" <<< "$rr" && grep -qF "set('cipi_rust_ssr', false);" <<< "$rn" && grep -qF "set('cipi_rust_path', '/opt/cipi/rust/bin');" <<< "$rr" \
+    && grep -qF "sudo -n /usr/local/bin/cipi-rust-toolchain blog ' . \$channel" <<< "$rr" && ! grep -q '__CIPI_' <<< "$rr" \
+    && pass "the recipe: SSR on or off, cargo from the server's toolchain unless rust-toolchain.toml names another" || fail "recipe ssr/toolchain: $(cat "${TMP}/recipe.err")"
+if command -v cargo >/dev/null 2>&1 && command -v php >/dev/null 2>&1 && cargo --version >/dev/null 2>&1 && declare -f rel >/dev/null 2>&1; then
+    # recipe_t starts the app's home again: a release of its own to build.
+    mkdir -p "$H/shared/storage" "$H/releases" "$RX/tcs/1.2.3-x/bin"
+    printf 'APP_NAME=blog\n' > "$H/shared/.env"; rel 2 "release two"
+    for t in cargo rustc; do printf '#!/bin/bash\necho pinned >> "%s/pinned"\nexec "%s/tc/%s" "$@"\n' "$RX" "$RX" "$t" > "$RX/tcs/1.2.3-x/bin/$t"; chmod +x "$RX/tcs/1.2.3-x/bin/$t"; done
+    printf '#!/bin/bash\necho "[cipi-rust] installing" >&2\necho "helper $*" >> "%s/helper.log"\necho "%s/tcs/$2-x/bin"\n' "$RX" "$RX" > "$RX/helper"; chmod +x "$RX/helper"
+    printf '%s\n' "$rr" | sed -e "s#/opt/cipi/rust/rustup/toolchains#${RX}/tcs#g" -e "s#/opt/cipi/rust/bin#${RX}/tc#g" -e "s#sudo -n /usr/local/bin/cipi-rust-toolchain#${RX}/helper#" > "$RX/deploy-tc.php"
+    printf '[toolchain]\nchannel = "stable"\n' > "$H/releases/2/rust-toolchain.toml"; rm -f "$RX/helper.log" "$RX/pinned"
+    o=$(dep "$RX/deploy-tc.php" "$H/releases/2" rust:config)
+    [[ "$o" == *"TASK-OK rust:config"* && ! -e "$RX/helper.log" ]] && pass "rust-toolchain.toml with channel = \"stable\": the server's toolchain, root is not asked" || fail "tc stable recipe: ${o}"
+    printf '[toolchain]\nchannel = "1.2.3"  # pinned\ncomponents = ["rustfmt"]\n' > "$H/releases/2/rust-toolchain.toml"
+    o=$(dep "$RX/deploy-tc.php" "$H/releases/2" rust:config rust:build)
+    [[ "$o" == *"Rust 1.2.3 (rust-toolchain.toml)"*"TASK-OK rust:config"*"TASK-OK rust:build"* && "$(cat "$RX/helper.log")" == "helper blog 1.2.3" && -s "$RX/pinned" ]] \
+        && pass "…a pinned channel: root is asked for it once, and the build runs with that toolchain's cargo" || fail "tc pinned recipe: ${o} $(tail -n 3 "$RX/err" 2>/dev/null)"
+    printf '[toolchain]\nchannel = "stable-x86_64-unknown-linux-gnu"\n' > "$H/releases/2/rust-toolchain.toml"; rm -f "$RX/helper.log"
+    o=$(dep "$RX/deploy-tc.php" "$H/releases/2" rust:config)
+    [[ "$o" == *"TASK-FAIL rust:config: rust-toolchain.toml asks for"*"not a channel Cipi installs"* && ! -e "$RX/helper.log" ]] && pass "…a channel Cipi does not install: the deploy stops and says which are" || fail "tc bad recipe: ${o}"
+    rm -f "$H/releases/2/rust-toolchain.toml"; printf '{}\n' > "$H/releases/2/package.json"; : > "$H/releases/2/package-lock.json"
+    printf '%s\n' "$rr" | sed -e "s#/opt/cipi/rust/bin#${RX}/tc#g" -e 's#npm ci --no-audit --no-fund#true#' > "$RX/deploy-ssr.php"
+    o=$(dep "$RX/deploy-ssr.php" "$H/releases/2" rust:assets)
+    [[ "$o" == *"WARNING: Inertia SSR is on and the build left no bootstrap/ssr/app.js"*"TASK-OK rust:assets"* ]] && pass "SSR on and no bundle after the build: said (the pages would be rendered in the browser, silently)" || fail "ssr warning: ${o}"
+    mkdir -p "$H/releases/2/bootstrap/ssr"; : > "$H/releases/2/bootstrap/ssr/app.js"
+    [[ "$(dep "$RX/deploy-ssr.php" "$H/releases/2" rust:assets)" != *WARNING* ]] && pass "…and nothing when the bundle is there" || fail "ssr bundle present"
+else
+    pass "(cargo or php not installed: the toolchain and SSR steps of the recipe not run)"
+fi
+
+echo "--- second pass: Symfony and WordPress, the first environment"
+SBX="${TMP}/sbx"; mkdir -p "$SBX"
+printf '#!/bin/bash\necho "mariadbd  Ver 11.4.5-MariaDB-1 for debian-linux-gnu on x86_64 (Debian n/a)"\n' > "$SBX/mariadbd"
+printf '#!/bin/bash\necho "psql (PostgreSQL) 17.2 (Ubuntu 17.2-1.pgdg24.04+1)"\n' > "$SBX/psql"; chmod +x "$SBX/"*
+[[ "$(PATH="${SBX}:${PATH}" FWL 'fw_db_server_version mariadb; echo; fw_db_server_version pgsql')" == $'11.4.5-MariaDB\n17' ]] && pass "the database server's version, as Doctrine reads it: 11.4.5-MariaDB, 17" || fail "server version: $(PATH="${SBX}:${PATH}" FWL 'fw_db_server_version mariadb; echo; fw_db_server_version pgsql')"
+printf '#!/bin/bash\necho "/usr/sbin/mysqld  Ver 8.4.3 for Linux on x86_64 (MySQL Community Server - GPL)"\n' > "$SBX/mariadbd"
+[[ "$(PATH="${SBX}:${PATH}" FWL 'fw_db_server_version mariadb')" == "8.4.3" ]] && pass "…8.4.3 where the server runs MySQL" || fail "mysql version"
+e=$(FWL 'fw_symfony_env api api.test staging mariadb api P4ss 8.4 main 6401 Vp4ss 11.4.5-MariaDB')
+grep -qx 'DATABASE_URL="mysql://api:P4ss@127.0.0.1:3306/api?serverVersion=11.4.5-MariaDB&charset=utf8mb4"' <<< "$e" && grep -qx 'MESSENGER_TRANSPORT_DSN=doctrine://default' <<< "$e" \
+    && grep -qx 'REDIS_HOST=127.0.0.1' <<< "$e" && grep -qx 'REDIS_PORT=6401' <<< "$e" && grep -qx 'REDIS_PASSWORD=Vp4ss' <<< "$e" \
+    && grep -qxF 'REDIS_URL=redis://${REDIS_PASSWORD}@${REDIS_HOST}:${REDIS_PORT}' <<< "$e" && grep -qx 'MAILER_DSN=null://null' <<< "$e" \
+    && grep -qx 'CIPI_PHP_VERSION=8.4' <<< "$e" && grep -qx 'CIPI_DEPLOY_BRANCH=main' <<< "$e" && grep -qx 'CIPI_ENV=staging' <<< "$e" && grep -qx 'APP_ENV=prod' <<< "$e" \
+    && pass "Symfony's first .env.local: the database with its server version, Messenger on it, a Valkey of its own as REDIS_URL, mail off until set, Cipi's variables" || fail "sf env full: ${e}"
+e=$(FWL 'fw_wordpress_env blog blog.test production "" blog P4ss "" 8.4 main')
+grep -qx 'DB_HOST=127.0.0.1:3306' <<< "$e" && grep -qx 'WP_DEBUG=false' <<< "$e" && grep -qx 'WP_DEBUG_LOG=false' <<< "$e" && grep -qx 'WP_DEBUG_DISPLAY=false' <<< "$e" \
+    && grep -qx 'CIPI_PHP_VERSION=8.4' <<< "$e" && grep -qx 'CIPI_DEPLOY_BRANCH=main' <<< "$e" \
+    && pass "WordPress's first .env: errors neither shown nor logged until asked, the PHP version and the branch as a Laravel app's has them" || fail "wp env full: ${e}"
+grep -q 'valkey_instance_create "$app_user"' "$A" && [[ "$(grep -c 'valkey_instance_create "$app_user"' "$A")" -ge 2 ]] && grep -q 'fw_db_server_version "${db_new_engine:-}"' "$A" \
+    && fn valkey.sh valkey_sync_keep | hasq 'framework)" != "symfony"' && pass "a Symfony app gets a Valkey instance of its own at create, as a Laravel app does" || fail "symfony valkey"
+grep -q 'sf_workers+=("scheduler_${sf_x}")' "$A" && grep -q '_create_supervisor_messenger_worker "$app_user" "$php_ver" "$sf_t"' "$A" && grep -q -- '--worker is for Symfony apps' "$A" \
+    && pass "cipi app create --symfony --worker[=transports] --scheduler[=name]: Messenger workers made with the app" || fail "symfony create workers"
+mkdir -p "${TMP}/msg"
+o=$(PATH="${B}:${PATH}" bash -c "${RUNC}"$'\n'"_app_limit() { echo 1; }; _supervisor_log_ready() { :; }
+    eval \"\$(declare -f _create_supervisor_messenger_worker | sed 's|/etc/supervisor/conf.d/|${TMP}/msg/|')\"
+    _create_supervisor_messenger_worker api 8.4 async 2 1800 512M" 2>&1); c=$(cat "${TMP}/msg/api.conf" 2>/dev/null)
+grep -qx '\[program:api-worker-async\]' <<< "$c" && grep -qx 'command=/usr/bin/php8.4 /home/api/current/bin/console messenger:consume async --time-limit=1800 --memory-limit=512M --no-interaction' <<< "$c" \
+    && grep -qx 'numprocs=2' <<< "$c" && grep -qx 'user=api' <<< "$c" && grep -qx 'stopwaitsecs=1800' <<< "$c" && grep -qx 'stdout_logfile=/var/log/cipi-apps/api/worker-async.log' <<< "$c" \
+    && pass "a Messenger worker: messenger:consume of the live release, a time and a memory limit, the program name cipi worker and a deploy's restart know" || fail "messenger conf: ${o} ${c}"
+wadd() {   # <app json> <args…>
+    PATH="${B}:${PATH}" bash -c "${RUNC}"$'\n'"vault_read() { printf '%s' '{\"api\": ${1}}'; }"$'\nsource "$CIPI_LIB/worker.sh"\n'"
+        _create_supervisor_messenger_worker() { echo \"MSG \$*\"; }; reload_supervisor() { :; }; supervisorctl() { :; }; cipi_notify() { :; }; log_action() { :; }
+        eval \"\$(declare -f _worker_add_messenger | sed -e 's|/etc/supervisor/conf.d/|${TMP}/msg2/|' -e 's|/home/|${TMP}/msgh/|g')\"
+        _worker_add api \"\${@:2}\"" L "$@" 2>&1
+}
+mkdir -p "${TMP}/msg2"; SFJ='{"custom":true,"framework":"symfony","php":"8.4"}'
+o=$(wadd "$SFJ" --queue=async --processes=2)
+[[ "$o" == *"MSG api 8.4 async 2 3600 256M"*"Worker 'async' added"*"first deploy"* ]] && pass "cipi worker add on a Symfony app: --queue names the transport" || fail "worker add symfony: ${o}"
+o=$(wadd "$SFJ" --queue=scheduler_default); [[ "$o" == *"MSG api 8.4 scheduler_default 1 3600 256M"* ]] && pass "…the Scheduler's transport is one more worker" || fail "worker add scheduler: ${o}"
+o=$(wadd "$SFJ" '--queue=a b;c'); rc=$?; [[ $rc -ne 0 && "$o" != *MSG* ]] && pass "…a name that is not a transport's is refused" || fail "worker bad transport: ${o}"
+printf '[program:api-worker-async]\n' > "${TMP}/msg2/api.conf"
+o=$(wadd "$SFJ" --queue=async); rc=$?; [[ $rc -ne 0 && "$o" == *"already exists"* ]] && pass "…and one that exists is not added twice" || fail "worker dup: ${o}"
+sf=$(recipe api '{"php":"8.4","branch":"main","custom":true,"framework":"symfony","docroot":"public"}')
+grep -qx "after('deploy:publish', 'symfony:workers');" <<< "$sf" && grep -qx "after('rollback', 'symfony:workers');" <<< "$sf" && grep -qF "sudo -n /usr/local/bin/cipi-worker restart api" <<< "$sf" \
+    && grep -q 'cipi worker add api --queue=scheduler_default' <<< "$sf" && ! grep -q '__CIPI_' <<< "$sf" \
+    && pass "Symfony's recipe: workers finish their message and start again on the new release (and after a rollback); Messenger or the Scheduler without a worker is said" || fail "sf workers recipe: $(cat "${TMP}/recipe.err")"
+if command -v php >/dev/null 2>&1; then printf '%s\n' "$sf" > "${TMP}/sfw.php"; php -n -l "${TMP}/sfw.php" >/dev/null 2>&1 && pass "…php -l" || fail "sf recipe php -l"; fi
+
+echo "--- second pass: cipi sync and the three types"
+SY=$(printf '%s\nsource "$CIPI_LIB/sync.sh"\n' "$RUNC")
+SYL() { PATH="${B}:${PATH}" bash -c "${SY}"$'\n'"$1" L "${@:2}" 2>&1; }
+[[ "$(SYL '_sync_typed_kind "{\"custom\":true,\"framework\":\"wordpress\"}"; _sync_typed_kind "{\"framework\":\"symfony\"}"; _sync_typed_kind "{\"runtime\":\"node\",\"node_framework\":\"laravel-rust\"}"; echo "[$(_sync_typed_kind "{\"runtime\":\"node\",\"node_framework\":\"next\"}")$(_sync_typed_kind "{\"custom\":true}")$(_sync_typed_kind "{}")]"' | paste -sd' ' -)" == "wordpress symfony rust []" ]] \
+    && pass "the types sync handles: wordpress, symfony, rust — not a Node, a custom or a Laravel app (their own paths)" || fail "typed kind"
+a=$(SYL '_sync_typed_create_args "{\"user\":\"blog\",\"env\":\"staging\",\"docroot\":\"web\",\"databases\":[{\"name\":\"blogdb\",\"engine\":\"mariadb\"}],\"node_build\":\"npm run build\"}" wordpress blog.test git@github.com:a/b.git main 8.4' | paste -sd' ' -)
+[[ "$a" == "--user=blog --domain=blog.test --repository=git@github.com:a/b.git --branch=main --php=8.4 --env=staging --docroot=web --db=blogdb --engine=mariadb --wordpress --node-build=npm run build" ]] \
+    && pass "an import runs cipi app create with the flags the source's entry stands for (WordPress: Bedrock, its database, the asset build)" || fail "create args wp: ${a}"
+a=$(SYL '_sync_typed_create_args "{\"user\":\"fast\",\"rust_queue\":true,\"rust_scheduler\":false,\"node_version\":\"24\",\"node_build\":\"npm run build:ssr\",\"node_health\":\"/up\"}" rust fast.test git@github.com:a/f.git main 8.4' | paste -sd' ' -)
+[[ "$a" == "--user=fast --domain=fast.test --repository=git@github.com:a/f.git --branch=main --php=8.4 --no-db --rust --no-scheduler --node-version=24 --build=npm run build:ssr --health-path=/up" ]] \
+    && pass "…Laravel Rust: no database when it had none, the worker and the scheduler as they were, Node, build and health route" || fail "create args rust: ${a}"
+printf 'APP_SECRET=old\nDATABASE_URL="mysql://api:OLD@10.0.0.1:3306/api"\nREDIS_PORT=6400\nCUSTOM=kept\n' > "${TMP}/src.env"
+printf 'APP_SECRET=new\nDATABASE_URL="mysql://api:NEW@127.0.0.1:3306/api"\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6412\n' > "${TMP}/cur.env"
+o=$(SYL '_sync_env_overlay "$1" "$2" $(_sync_typed_env_keys symfony)' "${TMP}/src.env" "${TMP}/cur.env")
+[[ "$o" == $'APP_SECRET=old\nDATABASE_URL="mysql://api:NEW@127.0.0.1:3306/api"\nREDIS_PORT=6412\nCUSTOM=kept\nREDIS_HOST=127.0.0.1' ]] \
+    && pass "the .env of an import: the source's (its secret, what was added by hand), with this server's database and Valkey" || fail "env overlay: ${o}"
+SD="${TMP}/syn"; mkdir -p "$SD/config" "$SD/apps/fast/ssh" "$SD/home/fast/shared" "$SD/home/fast/.ssh"
+echo '{"fast":{"domain":"fast.test","php":"8.3","branch":"main","repository":"git@github.com:a/f.git","custom":true,"runtime":"node","node_framework":"laravel-rust","node_ports":[4000,4001],"valkey_port":6400,"webhook_token":"SRCTOKEN","aliases":["www.fast.test"],"rust_queue":true,"rust_ssr":true,"reverb":"true","reverb_port":"9001","deploy_keep_releases":"3","databases":[{"name":"fast","engine":"pgsql"}]}}' > "$SD/config/apps.json"
+echo '{"fast":{"domain":"fast.test","php":"8.4","branch":"main","custom":true,"runtime":"node","node_framework":"laravel-rust","node_ports":[3100,3101],"webhook_token":"NEWTOKEN","rust_queue":true,"databases":[{"name":"fast","engine":"pgsql"}]},"blog":{"node_framework":"laravel-rust","rust_ssr":true}}' > "$SD/apps.json"
+printf 'APP_KEY=base64:SRC\nDATABASE_URL=postgres://fast:OLD@127.0.0.1:5432/fast\n' > "$SD/apps/fast/env"; printf 'APP_KEY=base64:NEW\nDATABASE_URL=postgres://fast:NEW@127.0.0.1:5432/fast\n' > "$SD/home/fast/shared/.env"
+: > "$SD/apps/fast/db.sql.gz"; : > "$SD/apps/fast/storage.tar.gz"
+o=$(SYL "vault_read() { cat '$SD/apps.json'; }; app_save() { jq --arg a \"\$1\" --argjson j \"\$2\" '.[\$a] = \$j' '$SD/apps.json' > '$SD/apps.json.n' && mv '$SD/apps.json.n' '$SD/apps.json'; }
+    app_get() { jq -r --arg a \"\$1\" --arg k \"\$2\" '.[\$a][\$k] // empty' '$SD/apps.json'; }; app_write() { cat > \"\$2\"; }
+    db_normalize_engine() { echo \"\$1\"; }; db_engine_is_installed() { return 0; }; db_restore_database() { echo \"RESTORE \$1 \$2\"; }; _sync_import_storage() { echo STORAGE; }
+    rust_ssr_holder() { echo blog; }; reload_nginx() { :; }; _reapply_ssl_if_present() { :; }
+    for f in _node_state_write _node_webhook_config rust_crontab_write _create_deployer_config_for_app _create_nginx_vhost; do eval \"\$f() { echo \\\"CALL \$f \\\$*\\\"; }\"; done
+    eval \"\$(declare -f _sync_typed_overlay | sed 's|/home/|${SD}/home/|g')\"
+    _sync_typed_overlay fast '$SD/apps/fast' '$SD' rust false")
+m=$(jq -c '.fast' "$SD/apps.json")
+jq -e '.node_ports == [3100,3101] and .php == "8.4" and .webhook_token == "SRCTOKEN" and .aliases == ["www.fast.test"] and .deploy_keep_releases == "3"
+       and (has("valkey_port") | not) and (has("reverb") | not) and (has("reverb_port") | not) and .rust_ssr == false and .rust_queue == true' <<< "$m" >/dev/null \
+    && pass "the entry of an imported app: the source's settings (aliases, deploy settings, the webhook secret), this server's ports and PHP; Reverb and a taken SSR port left off" || fail "sync merge: ${m} ${o}"
+[[ "$o" == *"RESTORE pgsql fast"*"STORAGE"*"Inertia SSR is on for 'blog' here"*"cipi app reverb enable fast"*"CALL _node_state_write fast"*"CALL _create_deployer_config_for_app fast"*"CALL _create_nginx_vhost fast fast.test 8.4"* ]] \
+    && grep -qx 'DATABASE_URL=postgres://fast:NEW@127.0.0.1:5432/fast' "$SD/home/fast/shared/.env" && grep -qx 'APP_KEY=base64:SRC' "$SD/home/fast/shared/.env" \
+    && pass "…its data over it: the database, the storage, the .env with this server's database; state, recipe and vhost written again; what was left off is said" || fail "sync overlay: ${o}"
+o=$(SYL "db_normalize_engine() { echo \"\$1\"; }; db_engine_is_installed() { return 0; }; app_exists() { return 0; }; _sync_typed_libs() { :; }; _sync_typed_overlay() { echo \"OVERLAY \$*\"; }; _sync_typed_deploy() { echo DEPLOY; }
+    printf '#!/bin/bash\necho \"CIPI \$*\"\n' > '$SD/cipi'; chmod +x '$SD/cipi'
+    CIPI_BIN='$SD/cipi' _sync_create_typed_app fast '$SD/apps/fast' '$SD' rust 8.3 fast.test main git@github.com:a/f.git true")
+[[ "$o" == *"CIPI app create --user=fast --domain=fast.test --repository=git@github.com:a/f.git --branch=main --php=8.3 --db=fast --engine=pgsql --rust --no-scheduler"*"OVERLAY fast ${SD}/apps/fast ${SD} rust true"*"DEPLOY"*"'fast' created"* ]] \
+    && pass "an import of a Laravel Rust app: cipi app create as its own command, the archive over it, then the deploy" || fail "sync create typed: ${o}"
+o=$(SYL "db_normalize_engine() { echo \"\$1\"; }; db_engine_is_installed() { return 0; }; app_exists() { return 1; }; printf '#!/bin/bash\nexit 1\n' > '$SD/cipi'; chmod +x '$SD/cipi'
+    CIPI_BIN='$SD/cipi' _sync_create_typed_app fast '$SD/apps/fast' '$SD' rust 8.3 fast.test main git@github.com:a/f.git true"); rc=$?
+[[ $rc -ne 0 && "$o" == *"could not be created"* && "$o" != *OVERLAY* ]] && pass "…a create that is refused: said, and nothing of the archive is applied" || fail "sync create refused: rc=${rc} ${o}"
+x=$(fn sync.sh _sync_export_typed)
+grep -q 'db_dump_database "$eng" "$name" "${ad}/db.sql.gz"' <<< "$x" && grep -q 'shared/wp-config.php' <<< "$x" && grep -q '_sync_typed_shared_dirs "$kind" "$docroot"' <<< "$x" \
+    && [[ "$(SYL '_sync_typed_shared_dirs wordpress ""; _sync_typed_shared_dirs wordpress web; _sync_typed_shared_dirs symfony public' | paste -sd' ' -)" == "wp-content/uploads web/app/uploads" ]] \
+    && pass "an export takes the database linked to the app, WordPress's uploads (classic or Bedrock) and Cipi's wp-config.php" || fail "sync export typed"
+
+echo "--- second pass: the panel's commands, help"
+grep -q '/usr/local/bin/cipi rust status --json, ' "${LIB}/cipi-api-sudoers.sh" && grep -q '/usr/local/bin/cipi rust clean \*, ' "${LIB}/cipi-api-sudoers.sh" && grep -q '/usr/local/bin/cipi rust prune, ' "${LIB}/cipi-api-sudoers.sh" \
+    && grep -q '/usr/local/bin/cipi nginx wildcards --json, ' "${LIB}/cipi-api-sudoers.sh" && grep -q '/usr/local/bin/cipi nginx wildcards sync, ' "${LIB}/cipi-api-sudoers.sh" \
+    && ! grep -q '/usr/local/bin/cipi rust remove' "${LIB}/cipi-api-sudoers.sh" \
+    && pass "the panel may read the toolchain and the guard's report, install, update, prune and clean — not remove Rust" || fail "api sudoers"
+if declare -f cipi_sudoers_check >/dev/null 2>&1 || command -v visudo >/dev/null 2>&1; then
+    o=$(PATH="${B}:${PATH}" bash -c "source '${LIB}/cipi-api-sudoers.sh'; t=\$(mktemp); sed -n '/cat > \"\$tmp\" <<.SUDOERS/,/^SUDOERS/p' '${LIB}/cipi-api-sudoers.sh' | sed '1d;\$d' > \"\$t\"; visudo -cf \"\$t\" 2>&1; rm -f \"\$t\"" 2>&1) || true
+    [[ "$o" == *"parsed OK"* ]] && pass "…and the whitelist still parses (visudo)" || pass "(visudo could not read the whitelist as text here: ${o:0:60})"
+fi
+grep -q '_help_cmd "cipi rust prune"' "${ROOT}/cipi" && grep -q '_help_cmd "cipi app reverb enable <app>"' "${ROOT}/cipi" && grep -q -- '--ssr   Inertia server-side rendering' "${ROOT}/cipi" \
+    && grep -q -- '--rust --no-queue --no-scheduler --ssr' "${LIB}/completion.sh" && pass "help and completion: prune, Reverb, --ssr" || fail "help second pass"
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

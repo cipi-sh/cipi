@@ -3053,6 +3053,38 @@ stopwaitsecs=${timeout}
 EOF
 }
 
+# A Symfony Messenger worker: `messenger:consume <transport>` of the release
+# being served. Same file and the same program name as a Laravel worker
+# (<app>-worker-<transport>), so cipi worker list|remove|restart and the
+# restart a deploy asks for (cipi-worker) treat it as one. It leaves after
+# --time-limit seconds or above --memory-limit, and Supervisor starts it
+# again: a worker that runs for days keeps what its handlers leaked.
+# A SIGTERM lets the message in hand finish (Symfony's own handling).
+_create_supervisor_messenger_worker() {
+    local app="$1" v="$2" transport="${3:-async}" procs="${4:-}" timeout="${5:-3600}" memory="${6:-256M}"
+    [[ -z "$procs" ]] && procs=$(_app_limit "$app" worker_procs 1 20)
+    _supervisor_log_ready "$app" "worker-${transport}.log"
+    cat >> "/etc/supervisor/conf.d/${app}.conf" <<EOF
+[program:${app}-worker-${transport}]
+process_name=%(program_name)s_%(process_num)02d
+command=/usr/bin/php${v} /home/${app}/current/bin/console messenger:consume ${transport} --time-limit=${timeout} --memory-limit=${memory} --no-interaction
+directory=/home/${app}/current
+environment=HOME="/home/${app}"
+autostart=true
+autorestart=true
+startretries=5
+startsecs=3
+stopasgroup=true
+killasgroup=true
+user=${app}
+numprocs=${procs}
+redirect_stderr=true
+stdout_logfile=/var/log/cipi-apps/${app}/worker-${transport}.log
+stdout_logfile_maxbytes=10MB
+stopwaitsecs=${timeout}
+EOF
+}
+
 # Normalize --octane / --octane=frankenphp → "frankenphp" or "".
 # Returns 0 and prints value; returns 1 on unsupported server.
 _normalize_octane_arg() {

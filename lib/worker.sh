@@ -164,11 +164,17 @@ _worker_add() {
     # A worker is `php artisan queue:work` in ~/current: Laravel's. On a
     # custom, Node, WordPress or Symfony app it was written all the same, and
     # Supervisor restarted a command that could not start until it gave up.
+    # A Symfony app has Messenger: the worker is `messenger:consume` of a
+    # transport, which --queue names.
+    if [[ "$(app_framework "$app")" == "symfony" ]]; then
+        _worker_add_messenger "$app" "$@"
+        return $?
+    fi
     if [[ "$(app_get "$app" custom)" == "true" ]]; then
         if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]]; then
             error "'${app}' is a Laravel Rust app: its worker is the app's own binary — cipi app edit ${app} --queue=on"
         else
-            error "Queue workers are for Laravel apps: '${app}' has no artisan"
+            error "Queue workers are for Laravel and Symfony apps: '${app}' has no artisan and no bin/console"
         fi
         exit 1
     fi
@@ -192,6 +198,42 @@ _worker_add() {
         "A queue worker was added.\n\nServer: $(hostname)\nApp: ${app}\nQueue: ${queue}\nProcesses: ${procs}\nTime: $(notify_now)" \
         worker_add
     success "Worker '${queue}' added (${procs} processes)"
+}
+
+# Symfony Messenger: one worker for one transport of config/packages/messenger.yaml
+# (async, by Symfony's own recipe). The Scheduler component is a transport
+# too — scheduler_default — so `cipi worker add <app> --queue=scheduler_default`
+# is what runs a Symfony schedule.
+_worker_valid_transport() { [[ "${1:-}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$ ]]; }
+_worker_add_messenger() {
+    local app="$1"; shift || true
+    parse_args "$@"
+    local transport="${ARG_queue:-${ARG_transport:-}}" procs="${ARG_processes:-1}" timeout="${ARG_timeout:-3600}" memory="${ARG_memory:-256M}"
+    [[ -z "$transport" ]] && read_input "Transport name" "async" transport
+    _worker_valid_transport "$transport" \
+        || { error "Invalid transport '${transport}': a name of framework.messenger.transports, e.g. async"; exit 1; }
+    [[ "$procs" =~ ^[0-9]{1,2}$ && "$procs" -ge 1 ]] || { error "--processes must be a number from 1 to 99"; exit 1; }
+    [[ "$timeout" =~ ^[0-9]{2,6}$ ]] || { error "--timeout is a number of seconds (the worker leaves after it, and starts again)"; exit 1; }
+    [[ "$memory" =~ ^[0-9]{2,5}[MG]$ ]] || { error "--memory is a size such as 256M or 1G"; exit 1; }
+    local conf="/etc/supervisor/conf.d/${app}.conf" v
+    grep -q "\[program:${app}-worker-${transport}\]" "$conf" 2>/dev/null \
+        && { error "Worker '${transport}' already exists"; exit 1; }
+    [[ -f "$conf" ]] || echo "" > "$conf"
+    v=$(app_get "$app" php)
+    _create_supervisor_messenger_worker "$app" "$v" "$transport" "$procs" "$timeout" "$memory"
+    reload_supervisor || true
+    supervisorctl start "${app}-worker-${transport}:*" >/dev/null 2>&1 || true
+    log_action "WORKER ADD: $app transport=$transport procs=$procs"
+    cipi_notify \
+        "Cipi worker added: ${app} (${transport}) on $(hostname)" \
+        "A Messenger worker was added.\n\nServer: $(hostname)\nApp: ${app}\nTransport: ${transport}\nProcesses: ${procs}\nTime: $(notify_now)" \
+        worker_add
+    success "Worker '${transport}' added (${procs} process$([[ "$procs" == 1 ]] || echo es): messenger:consume ${transport})"
+    if [[ ! -e "/home/${app}/current/bin/console" ]]; then
+        info "It starts with the first deploy: cipi deploy ${app}"
+    elif [[ ! -d "/home/${app}/current/vendor/symfony/messenger" ]]; then
+        warn "symfony/messenger is not in this release: the worker cannot start until it is (composer require symfony/messenger)"
+    fi
 }
 
 _worker_list() {

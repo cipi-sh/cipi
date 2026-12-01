@@ -58,6 +58,330 @@ _sync_import_storage() {   # <app> <archive>
     app_as "$app" tar -xzpf - -C "$dest" < "$in" 2>/dev/null
 }
 
+# ── WordPress, Symfony and Laravel Rust apps ──────────────────
+#
+# These three are created by `cipi app create` with a type of their own —
+# releases, a shared folder each in its own shape, and for Laravel Rust the
+# toolchain and two blue/green slots. An import does not rebuild that by
+# hand: it runs the same create, with the flags the source's entry stands
+# for, and then puts over it what came in the archive — the deploy key the
+# repository already knows, the .env (with the database and the Valkey of
+# this server), the database's data, the uploads or the storage, the workers
+# and the settings `cipi app edit` and `deploy-config` had changed.
+# A plain Node app is still left out.
+
+# wordpress | symfony | rust — or nothing — for an entry of apps.json.
+_sync_typed_kind() {   # <entry json>
+    jq -r 'if .node_framework == "laravel-rust" then "rust"
+           elif .framework == "wordpress" or .framework == "symfony" then .framework
+           else "" end' <<< "${1:-{\}}" 2>/dev/null || true
+}
+
+# The folders of shared/ an export takes for a type, beside shared/storage.
+_sync_typed_shared_dirs() {   # <kind> <docroot>
+    [[ "$1" == "wordpress" ]] || return 0
+    if [[ "${2:-}" == "web" ]]; then echo "web/app/uploads"; else echo "wp-content/uploads"; fi
+}
+
+_sync_export_typed() {   # <app> <archive dir of the app> <kind> <with db> <with storage>
+    local app="$1" ad="$2" kind="$3" with_db="$4" with_storage="$5" name eng d docroot sz
+    name=$(vault_read apps.json | jq -r --arg a "$app" '.[$a].databases[0].name // empty')
+    eng=$(vault_read apps.json | jq -r --arg a "$app" '.[$a].databases[0].engine // empty')
+    if [[ "$with_db" == "true" && -n "$name" ]]; then
+        step "  Database dump (${name})..."
+        eng=$(db_normalize_engine "${eng:-mariadb}" 2>/dev/null || echo "mariadb")
+        echo "$eng" > "${ad}/db.engine"; echo "$name" > "${ad}/db.name"
+        if db_engine_is_installed "$eng" && db_dump_database "$eng" "$name" "${ad}/db.sql.gz"; then
+            sz=$(du -h "${ad}/db.sql.gz" | cut -f1)
+            success "  Database (${eng}, ${sz})"
+        else
+            warn "  Database dump failed (skipping)"
+            rm -f "${ad}/db.sql.gz"
+        fi
+    fi
+    if [[ "$kind" == "wordpress" ]]; then
+        # Cipi's wp-config.php with what was added to it by hand (and the
+        # object cache's lines): read as the app, like the .env.
+        _sync_export_copy "$app" "/home/${app}/shared/wp-config.php" "${ad}/wp-config.php"
+    fi
+    if [[ "$with_storage" == "true" ]]; then
+        docroot=$(app_get "$app" docroot)
+        while IFS= read -r d; do
+            [[ -n "$d" && -d "/home/${app}/shared/${d}" ]] || continue
+            step "  Shared ${d}..."
+            if app_as "$app" tar -czf - -C "/home/${app}/shared" "$d" > "${ad}/shared.tar.gz" 2>/dev/null < /dev/null; then
+                sz=$(du -h "${ad}/shared.tar.gz" | cut -f1)
+                success "  ${d} (${sz})"
+            else
+                warn "  ${d} could not be archived (skipping)"
+                rm -f "${ad}/shared.tar.gz"
+            fi
+        done < <(_sync_typed_shared_dirs "$kind" "$docroot")
+    fi
+    return 0
+}
+
+# The source's .env with the lines that belong to this server put back: for
+# each KEY, the line of <local env> replaces the one of <source env> (or is
+# added). A key this server does not have leaves the source's line alone.
+_sync_env_overlay() {   # <source env file> <local env file> KEY…
+    local src="$1" cur="$2" k line out
+    shift 2
+    out=$(cat "$src")
+    for k in "$@"; do
+        line=$(grep -m1 -E "^${k}=" "$cur" 2>/dev/null || true)
+        [[ -n "$line" ]] || continue
+        if grep -qE "^${k}=" <<< "$out"; then
+            out=$(awk -v k="$k" -v l="$line" 'index($0, k "=") == 1 && !done { print l; done = 1; next } { print }' <<< "$out")
+        else
+            out+=$'\n'"$line"
+        fi
+    done
+    printf '%s\n' "$out"
+}
+
+# The keys of the .env that name what this server made: the database and,
+# for Symfony, the Valkey instance.
+_sync_typed_env_keys() {   # <kind>
+    case "$1" in
+        wordpress) echo "DB_NAME DB_USER DB_PASSWORD DB_HOST" ;;
+        symfony)   echo "DATABASE_URL REDIS_HOST REDIS_PASSWORD REDIS_PORT" ;;
+        rust)      echo "DATABASE_URL" ;;
+    esac
+}
+
+# What the archive holds for the app, put over the app as it is here: after
+# `app_create` on an import, and on an app that already exists (an update).
+_sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fresh: true|false>
+    local app="$1" ad="$2" dir="$3" kind="$4" fresh="$5" home="/home/${1}"
+    local src cur merged php_ver domain f name eng
+
+    # 1. The deploy key the repository already knows (a new app only).
+    if [[ "$fresh" == "true" && -f "${ad}/ssh/id_ed25519" ]]; then
+        step "SSH keys..."
+        for f in id_ed25519 id_ed25519.pub known_hosts config authorized_keys; do
+            [[ -f "${ad}/ssh/${f}" ]] && install -m 600 -o "$app" -g "$app" "${ad}/ssh/${f}" "${home}/.ssh/${f}"
+        done
+        ssh-keyscan -H localhost 127.0.0.1 2>/dev/null >> "${home}/.ssh/known_hosts" || true
+        success "SSH keys (restored from source)"
+    fi
+
+    # 2. .env: the source's, with this server's database (and Valkey) in it.
+    if [[ -f "${ad}/env" && -f "${home}/shared/.env" ]]; then
+        step ".env..."
+        # Read whole before it is written: the file that is read for this
+        # server's lines is the one that is replaced.
+        local env_new=""
+        # shellcheck disable=SC2046
+        env_new=$(_sync_env_overlay "${ad}/env" "${home}/shared/.env" $(_sync_typed_env_keys "$kind"))
+        if [[ -n "$env_new" ]] && printf '%s\n' "$env_new" | app_write "$app" "${home}/shared/.env" 640; then
+            success ".env (from source, this server's database kept)"
+        else
+            warn ".env could not be written — it is the one this server made"
+        fi
+    fi
+
+    # 3. The database's data.
+    name=$(vault_read apps.json | jq -r --arg a "$app" '.[$a].databases[0].name // empty')
+    eng=$(vault_read apps.json | jq -r --arg a "$app" '.[$a].databases[0].engine // empty')
+    if [[ -f "${ad}/db.sql.gz" ]]; then
+        if [[ -z "$name" ]]; then
+            warn "The archive has a database dump and '${app}' has no database here — not restored"
+        else
+            step "Restoring database (${name})..."
+            eng=$(db_normalize_engine "${eng:-mariadb}" 2>/dev/null || echo "mariadb")
+            if db_engine_is_installed "$eng" && db_restore_database "$eng" "$name" "${ad}/db.sql.gz"; then
+                success "Database data restored"
+            else
+                warn "Database restore had issues"
+            fi
+        fi
+    fi
+
+    # 4. shared/: WordPress's uploads, a Laravel Rust app's storage, and
+    # Cipi's wp-config.php as it was. Unpacked by the app's user.
+    if [[ -f "${ad}/shared.tar.gz" ]]; then
+        step "Shared files..."
+        app_as "$app" tar -xzpf - -C "${home}/shared/" < "${ad}/shared.tar.gz" 2>/dev/null \
+            && success "Shared files restored" || warn "Shared files could not be restored"
+    fi
+    if [[ -f "${ad}/storage.tar.gz" && "$kind" == "rust" ]]; then
+        step "Storage..."
+        _sync_import_storage "$app" "${ad}/storage.tar.gz" && success "Storage restored" || warn "Storage could not be restored"
+    fi
+    if [[ -f "${ad}/wp-config.php" && "$kind" == "wordpress" && -f "${home}/shared/wp-config.php" ]]; then
+        app_write "$app" "${home}/shared/wp-config.php" 640 < "${ad}/wp-config.php" || warn "wp-config.php could not be restored"
+    fi
+
+    # 5. apps.json: the source's entry — aliases, deploy settings, the
+    # webhook secret the Git provider signs with, the options of the type —
+    # with what this server owns kept as it is here: ports, the database
+    # link, the Valkey instance, the PHP version, what the Git provider gave
+    # this server. Reverb is turned on again by hand (its port is a local one).
+    src=$(jq -c --arg a "$app" '.[$a]' "${dir}/config/apps.json")
+    cur=$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')
+    merged=$(jq -n --argjson src "$src" --argjson cur "$cur" '
+        ["node_ports", "valkey_port", "databases", "php", "created_at", "git_provider", "git_deploy_key_id", "git_webhook_id"] as $own
+        | ($src + ($cur | with_entries(select(.key as $k | $own | index($k)))))
+        | del(.reverb, .reverb_port, .reverb_prev_broadcast)
+        | if ($cur | has("valkey_port")) then . else del(.valkey_port) end
+        | if ($cur | has("databases")) then . else del(.databases) end')
+    [[ -n "$merged" ]] || { warn "The settings of '${app}' could not be merged — it keeps the ones of a new app"; merged="$cur"; }
+    # One app of a server can have Inertia SSR (lib/rust.sh).
+    if [[ "$kind" == "rust" && "$(jq -r '.rust_ssr // false' <<< "$merged")" == "true" ]]; then
+        local holder; holder=$(rust_ssr_holder "$app")
+        if [[ -n "$holder" ]]; then
+            warn "Inertia SSR is on for '${holder}' here: '${app}' arrives with it off"
+            merged=$(jq -c '.rust_ssr = false' <<< "$merged")
+        fi
+    fi
+    app_save "$app" "$merged"
+    if [[ "$(jq -r '.reverb // empty' <<< "$src")" == "true" ]]; then
+        warn "Reverb was on for '${app}': here, cipi app reverb enable ${app}"
+    fi
+    php_ver=$(app_get "$app" php); domain=$(app_get "$app" domain)
+
+    # 6. What is written from the entry, written again.
+    step "Configuration..."
+    case "$kind" in
+        rust)
+            _node_state_write "$app"
+            _node_webhook_config "$app"
+            rust_crontab_write "$app" "$php_ver" ;;
+        *)
+            fw_webhook_config "$app"
+            fw_crontab_write "$app" "$kind" "$php_ver" "$(app_get "$app" docroot)" ;;
+    esac
+    [[ -n "$(app_get "$app" node_build)" ]] && _sync_node_build_script "$app"
+    _create_deployer_config_for_app "$app"
+    _create_nginx_vhost "$app" "$domain" "$php_ver"
+    reload_nginx || true
+    _reapply_ssl_if_present "$app" 2>/dev/null || true
+    success "Configuration (webhook, crontab, recipe, vhost)"
+
+    # 7. Symfony's Messenger workers, as they were.
+    if [[ "$kind" == "symfony" && -s "${ad}/supervisor.conf" ]] && grep -q '^\[program:' "${ad}/supervisor.conf"; then
+        step "Workers..."
+        app_log_dir_ensure "$app" || true
+        sed -e "s|/usr/bin/php[0-9]\.[0-9]|/usr/bin/php${php_ver}|g" "${ad}/supervisor.conf" > "/etc/supervisor/conf.d/${app}.conf"
+        _sync_supervisor_log_links "$app"
+        reload_supervisor || true
+        success "Workers (restored)"
+    fi
+
+    # 8. A WordPress object cache names the instance of the server it left.
+    if [[ "$kind" == "wordpress" && -f "${CIPI_LIB}/object-cache.sh" ]] \
+       && [[ "$(vault_read apps.json | jq -r --arg a "$app" '.[$a].object_cache.enabled // false | tostring')" == "true" ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/object-cache.sh"
+        ocache_sync_adopt "$app" || true
+    fi
+    return 0
+}
+
+_sync_typed_libs() {   # <kind>
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/frameworks.sh"
+    if [[ "$1" == "rust" ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/rust.sh"
+    fi
+}
+
+_sync_typed_deploy() {   # <app>
+    local app="$1" home="/home/${1}" php_ver
+    php_ver=$(app_get "$app" php)
+    step "Deploying..."
+    if CIPI_DEPLOY_TRIGGER=sync sudo -u "$app" bash -c "cd ${home} && /usr/bin/php${php_ver} /usr/local/bin/dep deploy -f ${home}/.deployer/deploy.php" 2>&1; then
+        success "Deploy completed"
+    else
+        warn "Deploy failed — run manually: cipi deploy ${app}"
+    fi
+}
+
+# The flags of `cipi app create` an entry of apps.json stands for.
+_sync_typed_create_args() {   # <entry json> <kind> <domain> <repository> <branch> <php>
+    local e="$1" kind="$2" v
+    printf '%s\n' "--user=$(jq -r '.user // empty' <<< "$e")" "--domain=$3" "--repository=$4" "--branch=$5" "--php=$6"
+    v=$(jq -r '.env // empty' <<< "$e");     [[ -n "$v" ]] && printf '%s\n' "--env=${v}"
+    v=$(jq -r '.docroot // empty' <<< "$e"); [[ -n "$v" && "$kind" != "rust" ]] && printf '%s\n' "--docroot=${v}"
+    v=$(jq -r '.databases[0].name // empty' <<< "$e")
+    if [[ -n "$v" ]]; then
+        printf '%s\n' "--db=${v}" "--engine=$(jq -r '.databases[0].engine // "mariadb"' <<< "$e")"
+    else
+        printf '%s\n' "--no-db"
+    fi
+    case "$kind" in
+        wordpress|symfony)
+            printf '%s\n' "--${kind}"
+            v=$(jq -r '.node_build // empty' <<< "$e"); [[ -n "$v" ]] && printf '%s\n' "--node-build=${v}" ;;
+        rust)
+            printf '%s\n' "--rust"
+            [[ "$(jq -r '.rust_queue // false' <<< "$e")" == "true" ]] || printf '%s\n' "--no-queue"
+            [[ "$(jq -r '.rust_scheduler // false' <<< "$e")" == "true" ]] || printf '%s\n' "--no-scheduler"
+            v=$(jq -r '.node_version // empty' <<< "$e"); [[ "$v" =~ ^[0-9]{2}$ ]] && printf '%s\n' "--node-version=${v}"
+            v=$(jq -r '.node_build // empty' <<< "$e");   [[ -n "$v" ]] && printf '%s\n' "--build=${v}"
+            v=$(jq -r '.node_health // empty' <<< "$e");  [[ -n "$v" ]] && printf '%s\n' "--health-path=${v}" ;;
+    esac
+    return 0
+}
+
+_sync_create_typed_app() {   # <app> <archive dir of the app> <sync dir> <kind> <php> <domain> <branch> <repository> <run deploy>
+    local app="$1" ad="$2" dir="$3" kind="$4" php_ver="$5" domain="$6" branch="$7" repository="$8" run_deploy="$9"
+    local src eng label="$4"
+    [[ "$kind" == "rust" ]] && label="Laravel Rust"
+    src=$(jq -c --arg a "$app" '.[$a] + {user: $a}' "${dir}/config/apps.json")
+    if [[ -z "$repository" || "$repository" == "null" ]]; then
+        warn "'${app}' (${label}) has no repository in the archive — not created"
+        return 0
+    fi
+    eng=$(jq -r '.databases[0].engine // empty' <<< "$src")
+    if [[ -n "$eng" ]] && ! db_engine_is_installed "$(db_normalize_engine "$eng" 2>/dev/null || echo mariadb)"; then
+        error "App '${app}' requires ${eng} but it is not installed. Run: cipi db install ${eng}"
+        return 1
+    fi
+    echo -e "\n${BOLD}Creating '${app}' (${label})...${NC}"
+    echo "────────────────────────────────────────────────"
+    local -a args=()
+    mapfile -t args < <(_sync_typed_create_args "$src" "$kind" "$domain" "$repository" "$branch" "$php_ver")
+    # The same create an operator runs — as a command of its own, so that it
+    # stops at its first failure as it does from a shell — with no terminal
+    # to ask at.
+    if ! "${CIPI_BIN:-/usr/local/bin/cipi}" app create "${args[@]}" < /dev/null; then
+        error "'${app}' could not be created (cipi app create ${args[*]})"
+        return 1
+    fi
+    app_exists "$app" || { error "'${app}' was not created"; return 1; }
+    _sync_typed_libs "$kind"
+    _sync_typed_overlay "$app" "$ad" "$dir" "$kind" true
+    [[ "$run_deploy" == "true" ]] && _sync_typed_deploy "$app"
+    echo ""
+    echo -e "  ${GREEN}${BOLD}✓ '${app}' created${NC}  ${DIM}(its SSH and database passwords are in the summary above: save them)${NC}"
+    return 0
+}
+
+_sync_update_typed_app() {   # <app> <archive dir of the app> <sync dir> <kind> <run deploy>
+    local app="$1" ad="$2" dir="$3" kind="$4" run_deploy="$5" label="$4" src_kind
+    [[ "$kind" == "rust" ]] && label="Laravel Rust"
+    src_kind=$(_sync_typed_kind "$(jq -c --arg a "$app" '.[$a]' "${dir}/config/apps.json")")
+    if [[ "$src_kind" != "$kind" ]]; then
+        warn "'${app}' is a ${label} app here and not in the archive — skipped"
+        return 0
+    fi
+    echo -e "\n${BOLD}Updating '${app}' (${label})...${NC}"
+    echo "────────────────────────────────────────────────"
+    local src_php; src_php=$(jq -r --arg a "$app" '.[$a].php // empty' "${dir}/config/apps.json")
+    if [[ -n "$src_php" && "$src_php" != "$(app_get "$app" php)" ]]; then
+        warn "PHP is $(app_get "$app" php) here and ${src_php} in the archive: left as it is (cipi app edit ${app} --php=${src_php})"
+    fi
+    _sync_typed_libs "$kind"
+    _sync_typed_overlay "$app" "$ad" "$dir" "$kind" false
+    [[ "$run_deploy" == "true" ]] && _sync_typed_deploy "$app"
+    echo ""
+    echo -e "  ${GREEN}${BOLD}✓ '${app}' updated${NC}"
+    return 0
+}
+
 _sync_export() {
     parse_args "$@"
 
@@ -160,6 +484,14 @@ _sync_export() {
         # Crontab
         crontab -u "$app" -l 2>/dev/null > "${ad}/crontab" || true
         [[ ! -s "${ad}/crontab" ]] && rm -f "${ad}/crontab"
+
+        # WordPress, Symfony and Laravel Rust apps (_sync_typed_kind): the
+        # database linked to the app, WordPress's uploads and Cipi's
+        # wp-config.php. shared/storage, a Laravel Rust app's, is taken below.
+        local typed; typed=$(_sync_typed_kind "$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')")
+        if [[ -n "$typed" ]]; then
+            _sync_export_typed "$app" "$ad" "$typed" "$with_db" "$with_storage"
+        fi
 
         # Database dump
         if [[ "$with_db" == "true" ]] && [[ "$(app_get "$app" custom)" != "true" ]]; then
@@ -599,13 +931,14 @@ _sync_create_app() {
     local app="$1" ad="$2" dir="$3" php_ver="$4" domain="$5" branch="$6" repository="$7" dbr="$8" run_deploy="$9"
     local home="/home/${app}"
 
+    # WordPress, Symfony and Laravel Rust: Cipi's own create, then the archive over it.
+    local sync_kind; sync_kind=$(_sync_typed_kind "$(jq -c --arg a "$app" '.[$a]' "${dir}/config/apps.json" 2>/dev/null)")
+    if [[ -n "$sync_kind" ]]; then
+        _sync_create_typed_app "$app" "$ad" "$dir" "$sync_kind" "$php_ver" "$domain" "$branch" "$repository" "$run_deploy"
+        return $?
+    fi
     if [[ "$(jq -r --arg a "$app" '.[$a].runtime // empty' "${dir}/config/apps.json" 2>/dev/null)" == "node" ]]; then
         warn "'${app}' is a Node app — sync does not recreate those yet. Here: cipi app create --node=… then cipi deploy ${app}"
-        return 0
-    fi
-    local sync_fw; sync_fw=$(jq -r --arg a "$app" '.[$a].framework // empty' "${dir}/config/apps.json" 2>/dev/null || true)
-    if [[ "$sync_fw" == "wordpress" || "$sync_fw" == "symfony" ]]; then
-        warn "'${app}' is a ${sync_fw} app — sync does not recreate those yet. Here: cipi app create --${sync_fw} …, the .env and shared/ from its backup, then cipi deploy ${app}"
         return 0
     fi
     echo -e "\n${BOLD}Creating '${app}'...${NC}"
@@ -881,12 +1214,13 @@ _sync_update_app() {
     local app="$1" ad="$2" dir="$3" php_ver="$4" domain="$5" branch="$6" repository="$7" dbr="$8" run_deploy="$9"
     local home="/home/${app}"
 
+    local sync_kind; sync_kind=$(_sync_typed_kind "$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')")
+    if [[ -n "$sync_kind" ]]; then
+        _sync_update_typed_app "$app" "$ad" "$dir" "$sync_kind" "$run_deploy"
+        return $?
+    fi
     if [[ "$(app_get "$app" runtime)" == "node" ]]; then
         warn "'${app}' is a Node app — skipped (sync does not handle Node apps yet)"
-        return 0
-    fi
-    if [[ -n "$(app_framework "$app")" ]]; then
-        warn "'${app}' is a $(app_framework "$app") app — skipped (sync does not handle WordPress and Symfony apps yet)"
         return 0
     fi
     echo -e "\n${BOLD}Updating '${app}'...${NC}"

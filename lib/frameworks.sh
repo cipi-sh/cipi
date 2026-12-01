@@ -80,9 +80,10 @@ fw_make_shared_dirs() {   # <app> <framework> <docroot>
 _fw_secret() { generate_password 64; }
 
 # shared/.env of a WordPress app.
-#   <app> <url host> <env label> <docroot> <db name> <db password> [db port]
+#   <app> <url host> <env label> <docroot> <db name> <db password> [db port] [php] [branch]
 fw_wordpress_env() {
-    local app="$1" host="$2" env_label="$3" docroot="$4" db="$5" pass="$6" port="${7:-3306}"
+    local app="$1" host="$2" env_label="$3" docroot="$4" db="$5" pass="$6" port="${7:-3306}" php="${8:-}" branch="${9:-}"
+    [[ -n "$port" ]] || port=3306
     local wp_env="$env_label" siteurl="https://${host}" k
     # WordPress knows four environment types; anything else is production to it.
     case "$wp_env" in local|development|staging|production) ;; *) wp_env="production" ;; esac
@@ -115,21 +116,57 @@ DISALLOW_FILE_MODS=true
 AUTOMATIC_UPDATER_DISABLED=true
 # WordPress's cron runs every minute from the app's crontab, not on page views.
 DISABLE_WP_CRON=true
+
+# Errors: not shown to visitors, not written to wp-content/debug.log. To look
+# into a problem: WP_DEBUG=true with WP_DEBUG_LOG=true, and DISPLAY left false.
 WP_DEBUG=false
+WP_DEBUG_LOG=false
+WP_DEBUG_DISPLAY=false
 
 CIPI_APP_USER=${app}
+CIPI_PHP_VERSION=${php}
+CIPI_DEPLOY_BRANCH=${branch}
 CIPI_ENV=${env_label}
 ENV
 }
 
-# shared/.env of a Symfony app (.env.local in each release).
-#   <app> <url host> <env label> [<engine> <db name> <db password>]
-fw_symfony_env() {
-    local app="$1" host="$2" env_label="$3" engine="${4:-}" db="${5:-}" pass="${6:-}" url=""
-    case "$engine" in
-        mariadb) url="mysql://${db}:${pass}@127.0.0.1:3306/${db}?charset=utf8mb4" ;;
-        pgsql)   url="postgresql://${db}:${pass}@127.0.0.1:5432/${db}?charset=utf8" ;;
+# The version of the database server, as Doctrine wants it in DATABASE_URL
+# (serverVersion): "11.4.5-MariaDB", "8.4.3" for MySQL, "17" for PostgreSQL.
+# With it Doctrine does not have to connect to learn what it is talking to —
+# the cache is warmed, at a deploy, without a query. Nothing when it cannot
+# be read: Doctrine then asks the server.
+fw_db_server_version() {   # <mariadb|pgsql>
+    local out v
+    case "${1:-}" in
+        mariadb)
+            out=$( (mariadbd --version || mysqld --version) 2>/dev/null | head -n 1) || true
+            v=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$out" | head -n 1)
+            [[ -n "$v" ]] || return 0
+            if grep -qi 'mariadb' <<< "$out"; then printf '%s-MariaDB' "$v"; else printf '%s' "$v"; fi ;;
+        pgsql)
+            out=$(psql --version 2>/dev/null | head -n 1) || true
+            v=$(grep -oE '[0-9]+' <<< "${out#*)}" | head -n 1)
+            [[ -n "$v" ]] && printf '%s' "$v" ;;
     esac
+    return 0
+}
+
+# shared/.env of a Symfony app (.env.local in each release): what a Laravel
+# app's first .env has, under the names Symfony's own recipes read.
+#   <app> <url host> <env label> <engine> <db name> <db password> [php] [branch]
+#   [valkey port] [valkey password] [database server version]
+# Without a database (--no-db): no DATABASE_URL and no Messenger transport.
+# Without a Valkey on the server: no REDIS_* lines.
+fw_symfony_env() {
+    local app="$1" host="$2" env_label="$3" engine="${4:-}" db="${5:-}" pass="${6:-}" php="${7:-}" branch="${8:-}"
+    local vport="${9:-}" vpass="${10:-}" sv="${11:-}" url="" q=""
+    [[ -n "$sv" ]] && q="serverVersion=${sv}&"
+    if [[ -n "$db" ]]; then
+        case "$engine" in
+            mariadb) url="mysql://${db}:${pass}@127.0.0.1:3306/${db}?${q}charset=utf8mb4" ;;
+            pgsql)   url="postgresql://${db}:${pass}@127.0.0.1:5432/${db}?${q}charset=utf8" ;;
+        esac
+    fi
     cat <<ENV
 # ${app} — Symfony. Cipi links this file into every release as .env.local:
 # it is read after the .env of the repository, and its values win.
@@ -140,11 +177,43 @@ APP_SECRET=$(_fw_secret)
 DEFAULT_URI=https://${host}
 ENV
     if [[ -n "$url" ]]; then
-        printf '\n%s\n' "DATABASE_URL=\"${url}\""
+        cat <<ENV
+
+# The database made with the app (doctrine/doctrine-bundle reads this).
+DATABASE_URL="${url}"
+
+# Messenger: messages wait in that database — the doctrine transport, which
+# makes its table at the first message. A worker consumes them:
+#   sudo cipi worker add ${app} --queue=async
+MESSENGER_TRANSPORT_DSN=doctrine://default
+ENV
+    else
+        cat <<ENV
+
+# No database was made with the app: set DATABASE_URL to use one.
+# DATABASE_URL=
+ENV
+    fi
+    if [[ -n "$vport" && -n "$vpass" ]]; then
+        cat <<ENV
+
+# Valkey (Redis protocol)$([[ "$vport" != "6379" ]] && printf ' — an instance of this app alone'). REDIS_URL is what
+# Symfony's cache, sessions, lock and Messenger take: %env(REDIS_URL)%.
+REDIS_HOST=127.0.0.1
+REDIS_PASSWORD=${vpass}
+REDIS_PORT=${vport}
+REDIS_URL=redis://\${REDIS_PASSWORD}@\${REDIS_HOST}:\${REDIS_PORT}
+ENV
     fi
     cat <<ENV
 
+# Mail: nothing is sent until a real transport is set here
+# (smtp://user:pass@smtp.example.com:587).
+MAILER_DSN=null://null
+
 CIPI_APP_USER=${app}
+CIPI_PHP_VERSION=${php}
+CIPI_DEPLOY_BRANCH=${branch}
 CIPI_ENV=${env_label}
 ENV
 }

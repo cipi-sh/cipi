@@ -36,12 +36,17 @@ set('cipi_node_env', function () {
 // The binary this app serves with, when Cargo.toml has several and no
 // default-run (cipi app edit <app> --rust-bin=…). Empty: found by rust:build.
 set('cipi_rust_bin', '__CIPI_RUST_BIN__');
-// cargo and rustc of the server's toolchain (cipi rust status) come first.
-// The registry cache is the app's own (~/.cargo); the target directory is
+// Inertia's server-side rendering (cipi app edit <app> --ssr=on): the build
+// has to leave bootstrap/ssr/app.js, which a Node process beside the app runs.
+set('cipi_rust_ssr', __CIPI_RUST_SSR__);
+// cargo and rustc come first on the PATH: the server's toolchain (cipi rust
+// status), or the one rust-toolchain.toml pins, which rust:config asks root
+// for. The registry cache is the app's own (~/.cargo); the target directory is
 // outside the releases and outside shared/, which is what a backup takes.
+set('cipi_rust_path', '/opt/cipi/rust/bin');
 set('cipi_rust_target', '{{deploy_path}}/.cache/cipi-rust/target');
 set('cipi_rust_env', function () {
-    return 'export PATH=/opt/cipi/rust/bin:/opt/cipi/node/' . get('cipi_node_version') . '/bin:/usr/local/bin:/usr/bin:/bin'
+    return 'export PATH=' . get('cipi_rust_path') . ':/opt/cipi/node/' . get('cipi_node_version') . '/bin:/usr/local/bin:/usr/bin:/bin'
         . ' CARGO_HOME={{deploy_path}}/.cargo CARGO_TARGET_DIR={{cipi_rust_target}}'
         . ' CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never';
 });
@@ -63,6 +68,29 @@ task('rust:config', function () {
     }
     if (!test('[ -x /opt/cipi/rust/bin/cargo ]')) {
         throw new \RuntimeException('Rust is not installed on this server — as root: cipi rust install');
+    }
+    // The toolchain the repository pins (rust-toolchain.toml, or the older
+    // rust-toolchain): only its channel is read, here, as the app. Root
+    // installs it when it is not on the server yet (cipi-rust-toolchain) and
+    // answers with the directory of its cargo. No file: the server's stable.
+    $channel = trim(run('cd {{release_path}} && f=""; for n in rust-toolchain.toml rust-toolchain; do if [ -f "$n" ]; then f="$n"; break; fi; done; '
+        . '[ -n "$f" ] || exit 0; '
+        . 'c=$(grep -E "^[[:space:]]*channel[[:space:]]*=" "$f" | head -n 1 | cut -d= -f2- | cut -d"#" -f1 | tr -d "\"\'[:space:]"); '
+        . 'if [ -z "$c" ] && ! grep -qE "^[[:space:]]*\\[" "$f"; then c=$(grep -vE "^[[:space:]]*(#|$)" "$f" | head -n 1 | tr -d "[:space:]"); fi; '
+        . 'printf "%s" "$c"'));
+    if ($channel !== '' && $channel !== 'stable') {
+        if (!preg_match('/^(beta|nightly|[0-9]{1,2}\.[0-9]{1,3}(\.[0-9]{1,3})?|(nightly|beta)-20[0-9]{2}-[01][0-9]-[0-3][0-9])$/', $channel)) {
+            throw new \RuntimeException('rust-toolchain.toml asks for "' . substr($channel, 0, 60) . '": not a channel Cipi installs '
+                . '(stable, beta, nightly, a version such as 1.99.0, nightly-YYYY-MM-DD).');
+        }
+        $lines = array_values(array_filter(array_map('trim', explode("\n",
+            cipi_build_run('sudo -n /usr/local/bin/cipi-rust-toolchain __CIPI_APP_USER__ ' . $channel)))));
+        $bin = (string) end($lines);
+        if (!preg_match('#^/opt/cipi/rust/rustup/toolchains/[A-Za-z0-9._-]+/bin$#', $bin)) {
+            throw new \RuntimeException('The toolchain ' . $channel . ' of rust-toolchain.toml could not be prepared.');
+        }
+        set('cipi_rust_path', $bin);
+        writeln('<info>Rust ' . $channel . ' (rust-toolchain.toml)</info>');
     }
     // The driver of DATABASE_URL is a Cargo feature of laravel-rust: without
     // it the build succeeds and the app fails when it starts. Said now, and
@@ -122,6 +150,12 @@ task('rust:assets', function () {
     }
     if (test('[ -x {{deploy_path}}/.deployer/node-build.sh ]')) {
         cipi_build_run('{{cipi_node_env}} NODE_ENV=production && {{deploy_path}}/.deployer/node-build.sh {{release_path}}');
+    }
+    // Outside debug mode Laravel looks for the bundle once, when it starts:
+    // without it every page is rendered in the browser, and nothing says so.
+    if (get('cipi_rust_ssr') && !test('[ -f {{release_path}}/bootstrap/ssr/app.js ]')) {
+        warning('Inertia SSR is on and the build left no bootstrap/ssr/app.js: pages will be rendered in the browser. '
+            . 'The frontend build has to be the one that writes it (npm run build:ssr) — as root: cipi app edit __CIPI_APP_USER__ --build="npm run build:ssr"');
     }
 });
 

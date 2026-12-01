@@ -126,6 +126,28 @@ task('deploy', [
     'deploy:publish',
 ]);
 
+// Messenger workers (cipi worker add <app> --queue=async) run the code of the
+// release they started in: each finishes the message in hand, then starts
+// again on this one. With Messenger or the Scheduler installed and no worker,
+// messages wait: said here, where the operator is looking.
+task('symfony:workers', function () {
+    $conf = '/etc/supervisor/conf.d/__CIPI_APP_USER__.conf';
+    $has = test('grep -q "^\\[program:__CIPI_APP_USER__-worker-" ' . $conf . ' 2>/dev/null');
+    if ($has) {
+        run('sudo -n /usr/local/bin/cipi-worker restart __CIPI_APP_USER__');
+    }
+    if (!$has && test('[ -d {{release_path}}/vendor/symfony/messenger ]')
+        && test('grep -qE "^[[:space:]]+(dsn:|[A-Za-z0-9_]+:[[:space:]]*.*(MESSENGER_TRANSPORT_DSN|://))" {{release_path}}/config/packages/messenger.yaml 2>/dev/null')) {
+        writeln('<comment>symfony/messenger has a transport and no worker runs: what is sent to it waits — as root: cipi worker add __CIPI_APP_USER__ --queue=async</comment>');
+    }
+    if (test('[ -d {{release_path}}/vendor/symfony/scheduler ]')
+        && !test('grep -q "^\\[program:__CIPI_APP_USER__-worker-scheduler_" ' . $conf . ' 2>/dev/null')) {
+        writeln('<comment>symfony/scheduler is installed and nothing runs its schedule — as root: cipi worker add __CIPI_APP_USER__ --queue=scheduler_default</comment>');
+    }
+});
+after('deploy:publish', 'symfony:workers');
+after('rollback', 'symfony:workers');
+
 // A deploy that fails releases its own lock: the next one starts without
 // `cipi deploy <app> --unlock`.
 after('deploy:failed', 'deploy:unlock');

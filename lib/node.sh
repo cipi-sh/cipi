@@ -449,7 +449,10 @@ _node_state_write() {
         active: ($cur.active // -1),
         releases: ($cur.releases // ["", ""])
     } + (if .node_framework == "laravel-rust"
-         then {framework: "laravel-rust", queue: ((.rust_queue // false) == true)}
+         then {framework: "laravel-rust", queue: ((.rust_queue // false) == true),
+               ssr: ((.rust_ssr // false) == true),
+               reverb: ((.reverb // "") | tostring == "true"),
+               reverb_port: ((.reverb_port // "") | tostring)}
          else {} end)')
     [[ -n "$state" ]] || return 1
     (umask 077; printf '%s\n' "$state" > "${NODE_STATE_DIR}/${app}.json")
@@ -542,6 +545,13 @@ _node_nginx_vhost() {
     if [[ "$mode" == "ssr" ]]; then
         _ensure_nginx_octane_map
         _node_upstream_ensure "$app"
+        # Laravel Rust with Reverb on (cipi app reverb): the Pusher paths go
+        # to the Reverb server, as they do for a Laravel app.
+        local reverb=""
+        if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && declare -f _nginx_reverb_location_block >/dev/null 2>&1; then
+            reverb=$(_nginx_reverb_location_block "$app")
+            [[ -n "$reverb" ]] && reverb+=$'\n'
+        fi
         cat > "/etc/nginx/sites-available/${app}" <<EOF
 ${www_block}server {
     listen 80;
@@ -551,7 +561,7 @@ ${www_block}server {
     access_log /var/log/cipi-apps/${app}/nginx-access.log;
     error_log /var/log/cipi-apps/${app}/nginx-error.log;
     client_max_body_size 64M;
-${webhook}${routes}    location / {
+${webhook}${reverb}${routes}    location / {
 ${auth}        proxy_pass http://cipi_node_${app};
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -713,10 +723,11 @@ _node_desired_diff() {
 node_app_cleanup() {
     local app="$1"
     [[ -f "${NODE_STATE_DIR}/${app}.json" ]] && _node_switch "$app" --stop >/dev/null 2>&1 || true
-    supervisorctl stop "${app}-node-blue" "${app}-node-green" "${app}-queue" >/dev/null 2>&1 || true
+    supervisorctl stop "${app}-node-blue" "${app}-node-green" "${app}-queue" "${app}-ssr" "${app}-reverb" >/dev/null 2>&1 || true
     rm -f "/etc/supervisor/conf.d/${app}-node.conf"
     rm -f "/etc/nginx/conf.d/cipi-node-${app}.conf"
     rm -f "${NODE_STATE_DIR}/${app}.json"
+    rm -f "/var/lib/cipi/rust/${app}.toolchain"
 }
 
 # ── per-app commands ──────────────────────────────────────────

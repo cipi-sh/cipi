@@ -235,6 +235,30 @@ app_create() {
         php_fw="symfony"
     fi
 
+    # Symfony: Messenger workers made with the app — --worker (the async
+    # transport of Symfony's recipe) or --worker=high,async — and the
+    # Scheduler's, which is a transport too: --scheduler (scheduler_default)
+    # or --scheduler=reports. Later: cipi worker add|remove.
+    local sf_workers=() sf_x sf_list
+    if [[ "$php_fw" == "symfony" ]]; then
+        if [[ -n "${ARG_worker+x}" && "${ARG_worker}" != "false" ]]; then
+            sf_list="${ARG_worker}"; [[ "$sf_list" == "true" || -z "$sf_list" ]] && sf_list="async"
+            for sf_x in ${sf_list//,/ }; do
+                [[ "$sf_x" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$ ]] || { error "Invalid --worker '${sf_x}': a Messenger transport name, e.g. async"; exit 1; }
+                sf_workers+=("$sf_x")
+            done
+        fi
+        if [[ -n "${ARG_scheduler+x}" && "${ARG_scheduler}" != "false" ]]; then
+            sf_list="${ARG_scheduler}"; [[ "$sf_list" == "true" || -z "$sf_list" ]] && sf_list="default"
+            for sf_x in ${sf_list//,/ }; do
+                [[ "$sf_x" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,50}$ ]] || { error "Invalid --scheduler '${sf_x}': the name of a schedule, e.g. default"; exit 1; }
+                sf_workers+=("scheduler_${sf_x}")
+            done
+        fi
+    elif [[ -n "${ARG_worker+x}" ]]; then
+        error "--worker is for Symfony apps (--symfony): a Laravel app has its default worker, and more with cipi worker add"; exit 1
+    fi
+
     # Laravel Rust (lib/rust.sh): --rust, or --framework=laravel-rust — a
     # server compiled from the repository, on the blue/green slots of the
     # Node family.
@@ -342,15 +366,25 @@ app_create() {
     fi
     # Laravel Rust: a queue worker and the scheduler unless told otherwise,
     # as a Laravel app has them.
-    local rust_queue=false rust_scheduler=false
+    local rust_queue=false rust_scheduler=false rust_ssr=false
     if [[ "$is_rust" == true ]]; then
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/rust.sh"
         rust_queue=true; rust_scheduler=true
         [[ "${ARG_no_queue:-}" == "true" ]] && rust_queue=false
         [[ "${ARG_no_scheduler:-}" == "true" ]] && rust_scheduler=false
-    elif [[ "${ARG_no_queue:-}" == "true" || "${ARG_no_scheduler:-}" == "true" ]]; then
-        error "--no-queue and --no-scheduler are for Laravel Rust apps (--rust)"; exit 1
+        # --ssr: Inertia's server-side rendering, a Node process beside the app.
+        if [[ -n "${ARG_ssr+x}" ]]; then
+            rust_ssr=$(rust_bool "${ARG_ssr}") || { error "--ssr, --ssr=on or --ssr=off"; exit 1; }
+        fi
+        if [[ "$rust_ssr" == true ]]; then
+            local ssr_holder; ssr_holder=$(rust_ssr_holder)
+            [[ -z "$ssr_holder" ]] || { error "$(rust_ssr_taken_msg "$ssr_holder")"; exit 1; }
+            # The frontend build that also writes bootstrap/ssr/, unless --build names another.
+            [[ -n "${ARG_build:-}" ]] || NODE_OPT_BUILD="$RUST_SSR_BUILD"
+        fi
+    elif [[ "${ARG_no_queue:-}" == "true" || "${ARG_no_scheduler:-}" == "true" || -n "${ARG_ssr+x}" ]]; then
+        error "--no-queue, --no-scheduler and --ssr are for Laravel Rust apps (--rust)"; exit 1
     fi
 
     # Database engine (Laravel only) — chosen right after the type, before the
@@ -473,10 +507,10 @@ app_create() {
         if [[ -n "${ARG_db+x}" ]]; then
             db_new="${ARG_db}"
             [[ "$db_new" == "true" ]] && db_new="$app_user"
-        elif [[ "$app_type" == "wordpress" || "$is_rust" == true ]]; then
-            # WordPress cannot run without one, and a Laravel Rust app keeps its
-            # sessions, cache and queue in one: named after the app, unless
-            # --db= or --no-db.
+        elif [[ "$app_type" == "wordpress" || "$app_type" == "symfony" || "$is_rust" == true ]]; then
+            # WordPress cannot run without one, a Laravel Rust app keeps its
+            # sessions, cache and queue in one, and a Symfony app gets what a
+            # Laravel app gets: named after the app, unless --db= or --no-db.
             db_new="$app_user"
         elif [[ "$app_type" != "laravel" && -t 0 ]]; then
             read_input "New database for this app — its name, or empty for none" "" db_new
@@ -757,7 +791,7 @@ ENV
         step "shared/..."
         fw_make_shared_dirs "$app_user" "$php_fw" "$docroot"
         if [[ "$php_fw" == "wordpress" ]]; then
-            fw_wordpress_env "$app_user" "$url_host" "$env_label" "$docroot" "${db_new:-}" "${db_new_pass:-}" \
+            fw_wordpress_env "$app_user" "$url_host" "$env_label" "$docroot" "${db_new:-}" "${db_new_pass:-}" "" "$php_ver" "$branch" \
                 | app_write "$app_user" "${home}/shared/.env" 640
             if ! fw_wp_is_bedrock "$docroot"; then
                 fw_wordpress_config "$app_user" "$docroot" | app_write "$app_user" "${home}/shared/wp-config.php" 640
@@ -767,9 +801,29 @@ ENV
             fw_wp_cli_config "$app_user" "$docroot" | app_write "$app_user" "${home}/.wp-cli/config.yml"
             success "shared/: .env$(fw_wp_is_bedrock "$docroot" || echo ", wp-config.php"), $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
         else
+            # A Valkey of its own, as a Laravel app gets (lib/valkey.sh); the
+            # server's shared one with --valkey=shared or when an instance
+            # cannot be started; none on a server without Valkey.
+            local sf_vport="" sf_vpass=""
+            if [[ "${ARG_valkey:-own}" != "shared" && -f "${CIPI_LIB}/valkey.sh" ]]; then
+                # shellcheck source=/dev/null
+                source "${CIPI_LIB}/valkey.sh"
+                if valkey_available; then
+                    if valkey_instance_create "$app_user"; then
+                        valkey_port="$VALKEY_NEW_PORT"; sf_vport="$VALKEY_NEW_PORT"; sf_vpass="$VALKEY_NEW_PASS"
+                    else
+                        warn "Could not start a Valkey instance for '${app_user}' — it gets the shared one"
+                    fi
+                fi
+            fi
+            if [[ -z "$sf_vport" ]]; then
+                sf_vpass=$(vault_read server.json 2>/dev/null | jq -r '.valkey_password // .redis_password // empty' 2>/dev/null || true)
+                [[ -n "$sf_vpass" ]] && sf_vport=6379
+            fi
             fw_symfony_env "$app_user" "$url_host" "$env_label" "${db_new_engine:-}" "${db_new:-}" "${db_new_pass:-}" \
+                "$php_ver" "$branch" "$sf_vport" "$sf_vpass" "$([[ -n "${db_new:-}" ]] && fw_db_server_version "${db_new_engine:-}")" \
                 | app_write "$app_user" "${home}/shared/.env" 640
-            success "shared/: .env (the release's .env.local), $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
+            success "shared/: .env (the release's .env.local)${db_new:+ with DATABASE_URL}${sf_vport:+, Valkey${valkey_port:+ (own instance, 127.0.0.1:${valkey_port})}}, $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
         fi
     fi
 
@@ -779,7 +833,7 @@ ENV
         step ".env..."
         local rust_db_url=""
         [[ -n "$db_new" ]] && rust_db_url=$(rust_database_url "$db_new_engine" "$db_new" "$db_new" "$db_new_pass")
-        rust_env "$app_user" "$url_host" "$env_label" "$app_key" "$rust_db_url" \
+        rust_env "$app_user" "$url_host" "$env_label" "$app_key" "$rust_db_url" "$rust_ssr" \
             | app_write "$app_user" "${home}/shared/.env" 640
         success ".env$([[ -n "$rust_db_url" ]] && echo " with DATABASE_URL ($(rust_database_feature "$rust_db_url"))")"
     fi
@@ -828,6 +882,7 @@ ENV
             # database; and an hour for the first release build of every crate.
             app_set_json "$app_user" rust_queue "$rust_queue"
             app_set_json "$app_user" rust_scheduler "$rust_scheduler"
+            [[ "$rust_ssr" == true ]] && app_set_json "$app_user" rust_ssr true
             # A string, as deploy-config writes it: app_get reads a JSON false as unset.
             [[ -n "$db_new" ]] || app_set "$app_user" deploy_migrate "false"
             deploy_timeout_set "$app_user" build 3600 || true
@@ -952,9 +1007,16 @@ JSON
             reload_supervisor
             success "Worker (default queue)"
         fi
+    elif [[ "$php_fw" == "symfony" && ${#sf_workers[@]} -gt 0 ]]; then
+        local sf_t
+        for sf_t in "${sf_workers[@]}"; do
+            _create_supervisor_messenger_worker "$app_user" "$php_ver" "$sf_t"
+        done
+        reload_supervisor
+        success "Messenger worker$([[ ${#sf_workers[@]} -gt 1 ]] && echo s): ${sf_workers[*]} — started by the first deploy"
     elif [[ "$is_rust" == true ]]; then
         reload_supervisor
-        success "Blue/green slots on 127.0.0.1:${node_ports/ /, }$([[ "$rust_queue" == true ]] && echo " + queue worker") — started by the first deploy"
+        success "Blue/green slots on 127.0.0.1:${node_ports/ /, }$([[ "$rust_queue" == true ]] && echo " + queue worker")$([[ "$rust_ssr" == true ]] && echo " + Inertia SSR") — started by the first deploy"
     elif [[ "$app_type" == "node" && "$NODE_OPT_MODE" == "ssr" ]]; then
         reload_supervisor
         success "Blue/green slots on 127.0.0.1:${node_ports/ /, } — started by the first deploy"
@@ -1022,6 +1084,10 @@ ${app_user} ALL=(root) NOPASSWD: /usr/local/bin/cipi-cache-clear ${app_user} *
 SUDO
     if [[ "$app_type" == "node" ]]; then
         echo "${app_user} ALL=(root) NOPASSWD: /usr/local/bin/cipi-node-switch ${app_user} *" >> "/etc/sudoers.d/cipi-${app_user}"
+    fi
+    # Laravel Rust: the toolchain rust-toolchain.toml pins, asked of root by the deploy.
+    if [[ "$is_rust" == true ]]; then
+        echo "${app_user} ALL=(root) NOPASSWD: /usr/local/bin/cipi-rust-toolchain ${app_user} *" >> "/etc/sudoers.d/cipi-${app_user}"
     fi
     chmod 440 "/etc/sudoers.d/cipi-${app_user}"
     success "Permissions"
@@ -1122,6 +1188,12 @@ SUDO
             echo ""
         elif [[ "$php_fw" == "symfony" ]]; then
             echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — each release's .env.local (cipi app env ${app_user}); ~/shared/var/log, ~/shared/var/sessions${NC}"
+            echo -e "              ${DIM}APP_SECRET, DEFAULT_URI$([[ -n "$db_new" ]] && echo ", DATABASE_URL, MESSENGER_TRANSPORT_DSN (the database)")$([[ -n "${sf_vport:-}" ]] && echo ", REDIS_URL"), MAILER_DSN (nothing is sent until you set it)${NC}"
+            if [[ ${#sf_workers[@]} -gt 0 ]]; then
+                echo -e "  ${BOLD}Workers${NC}     ${DIM}messenger:consume ${sf_workers[*]} — cipi worker list ${app_user}${NC}"
+            else
+                echo -e "  ${BOLD}Workers${NC}     ${DIM}none yet. With Messenger: cipi worker add ${app_user} --queue=async; with the Scheduler: --queue=scheduler_default${NC}"
+            fi
             echo ""
         fi
         if [[ "$is_rust" == true ]]; then
@@ -1310,6 +1382,8 @@ app_show() {
         printf "  %-14s ${CYAN}%s${NC} ${DIM}(compiled on deploy, blue/green; experimental)${NC}\n" "Type" "Laravel Rust"
         printf "  %-14s ${CYAN}%s${NC}\n" "Queue worker" "$([[ "$(app_get "$app" rust_queue)" == "true" ]] && echo "on (queue:work)" || echo off)"
         printf "  %-14s ${CYAN}%s${NC}\n" "Scheduler" "$([[ "$(app_get "$app" rust_scheduler)" == "true" ]] && echo "on (schedule:run every minute)" || echo off)"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Inertia SSR" "$([[ "$(app_get "$app" rust_ssr)" == "true" ]] && echo "on (node bootstrap/ssr/app.js)" || echo off)"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Reverb" "$([[ -n "$(app_get "$app" reverb)" ]] && echo "on (127.0.0.1:$(app_get "$app" reverb_port))" || echo off)"
     elif [[ "$runtime_show" == "node" ]]; then
         printf "  %-14s ${CYAN}%s${NC}\n" "Type" "Node — $(app_get "$app" node_mode)$(f=$(app_get "$app" node_framework); [[ -n "$f" ]] && echo " (${f})")"
     elif [[ -n "$fw_show" ]]; then
@@ -1799,9 +1873,9 @@ app_edit() {
 
     # Laravel Rust: the queue worker, the scheduler and — when Cargo.toml has
     # more than one — the binary to serve with (lib/rust.sh).
-    if [[ -n "${ARG_queue+x}${ARG_scheduler+x}${ARG_rust_bin+x}" ]]; then
+    if [[ -n "${ARG_queue+x}${ARG_scheduler+x}${ARG_rust_bin+x}${ARG_ssr+x}" ]]; then
         [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] \
-            || { error "--queue, --scheduler and --rust-bin are for Laravel Rust apps"; exit 1; }
+            || { error "--queue, --scheduler, --ssr and --rust-bin are for Laravel Rust apps"; exit 1; }
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/rust.sh"
         local rv
@@ -1815,6 +1889,27 @@ app_edit() {
             app_set_json "$app" rust_scheduler "$rv"
             rust_crontab_write "$app" "$(app_get "$app" php)"
             success "Scheduler → $([[ "$rv" == true ]] && echo "on (schedule:run every minute)" || echo off)"
+        fi
+        if [[ -n "${ARG_ssr+x}" ]]; then
+            rv=$(rust_bool "${ARG_ssr}") || { error "--ssr=on or --ssr=off"; exit 1; }
+            if [[ "$rv" == true ]]; then
+                local ssr_holder; ssr_holder=$(rust_ssr_holder "$app")
+                [[ -z "$ssr_holder" ]] || { error "$(rust_ssr_taken_msg "$ssr_holder")"; exit 1; }
+            fi
+            app_set_json "$app" rust_ssr "$rv"
+            [[ -f "/home/${app}/shared/.env" ]] && _env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR "$rv"
+            # The default frontend build follows: the one that writes
+            # bootstrap/ssr/ with it on, the plain one with it off. A build
+            # command of the operator's own is left as it is.
+            local nb; nb=$(app_get "$app" node_build)
+            if [[ "$rv" == true && "$nb" == "npm run build" ]]; then
+                app_set "$app" node_build "$RUST_SSR_BUILD"; _sync_node_build_script "$app"
+            elif [[ "$rv" == false && "$nb" == "$RUST_SSR_BUILD" ]]; then
+                app_set "$app" node_build "npm run build"; _sync_node_build_script "$app"
+            elif [[ "$rv" == true && "$nb" != "$RUST_SSR_BUILD" ]]; then
+                warn "The frontend build is '${nb}': it has to write bootstrap/ssr/app.js (${RUST_SSR_BUILD})"
+            fi
+            success "Inertia SSR → $([[ "$rv" == true ]] && echo "on (node bootstrap/ssr/app.js, INERTIA_SSR=true)" || echo off)"
         fi
         if [[ -n "${ARG_rust_bin+x}" ]]; then
             if [[ -z "${ARG_rust_bin}" || "${ARG_rust_bin}" == "true" || "${ARG_rust_bin}" == "auto" ]]; then
@@ -1830,7 +1925,7 @@ app_edit() {
         _node_state_write "$app"
         _create_deployer_config_for_app "$app"
         [[ -n "${ARG_queue+x}" ]] && info "The worker follows on the next deploy, or now: cipi node restart ${app}"
-        [[ -n "${ARG_rust_bin+x}" ]] && info "Takes effect on the next deploy: cipi deploy ${app}"
+        [[ -n "${ARG_rust_bin+x}${ARG_ssr+x}" ]] && info "Takes effect on the next deploy: cipi deploy ${app}"
         changed=true
     fi
 
@@ -4046,6 +4141,8 @@ _create_deployer_config_from_template() {
         fi
         rust_bin=$(app_get "$an" rust_bin)
         [[ "$rust_bin" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] || rust_bin=""
+        local rust_ssr=false
+        [[ "$(app_get "$an" rust_ssr)" == "true" ]] && rust_ssr=true
         sed -e "s|__CIPI_APP_USER__|$an|g" \
             -e "s|__CIPI_DEPLOY_PATH__|$dh|g" \
             -e "s|__CIPI_PHP_VERSION__|$v|g" \
@@ -4056,6 +4153,7 @@ _create_deployer_config_from_template() {
             -e "s|__CIPI_STEP_TIMEOUT__|$(deploy_timeout_get "$an" step)|g" \
             -e "s|__CIPI_NODE_VERSION__|$(app_get "$an" node_version)|g" \
             -e "s|__CIPI_RUST_BIN__|$rust_bin|g" \
+            -e "s|__CIPI_RUST_SSR__|$rust_ssr|g" \
             -e "s|__CIPI_RUST_MIGRATE__|$rust_migrate|g" \
             -e "s|__CIPI_RUST_SCHEDULER__|$rust_sched|g" \
             "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"
@@ -5358,7 +5456,11 @@ _app_reverb_enable() {
     local app="${1:-}"; shift || true
     [[ -z "$app" ]] && { error "Usage: cipi app reverb enable <app> [--restart-supervisor]"; exit 1; }
     app_exists "$app" || { error "App '$app' not found"; exit 1; }
-    [[ "$(app_get "$app" custom)" == "true" ]] && { error "Reverb is only for Laravel apps"; exit 1; }
+    # A Laravel Rust app has a Reverb server of its own, in its binary; it is
+    # run beside the app's slots (cipi-node-switch) instead of by php artisan.
+    local is_rust=false
+    [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && is_rust=true
+    [[ "$is_rust" == false && "$(app_get "$app" custom)" == "true" ]] && { error "Reverb is only for Laravel and Laravel Rust apps"; exit 1; }
     parse_args "$@"
     local restart="${ARG_restart_supervisor:-false}"
 
@@ -5389,11 +5491,17 @@ _app_reverb_enable() {
 
     app_set "$app" reverb "true"
     app_set "$app" reverb_port "$port"
-    local conf="/etc/supervisor/conf.d/${app}.conf"
-    [[ -f "$conf" ]] || echo "" > "$conf"
-    _supervisor_remove_program "$app" "${app}-reverb"
-    _create_supervisor_reverb "$app" "$php_ver" "$port"
-    reload_supervisor
+    if [[ "$is_rust" == true ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/node.sh"
+        _node_state_write "$app"
+    else
+        local conf="/etc/supervisor/conf.d/${app}.conf"
+        [[ -f "$conf" ]] || echo "" > "$conf"
+        _supervisor_remove_program "$app" "${app}-reverb"
+        _create_supervisor_reverb "$app" "$php_ver" "$port"
+        reload_supervisor
+    fi
     _create_nginx_vhost "$app" "$domain" "$php_ver"
     reload_nginx || exit 1
     _reapply_ssl_if_present "$app"
@@ -5413,7 +5521,17 @@ _app_reverb_enable() {
     fi
     _reverb_ensure_capacity "$restart"
     echo ""
-    info "Require laravel/reverb in the app, then: cipi deploy ${app}"
+    if [[ "$is_rust" == true ]]; then
+        warn "Laravel calls this server one for local development: a single process, connections and channels in memory."
+        echo -e "  ${DIM}It suits one server with a moderate number of clients; every deploy and restart"
+        echo -e "  drops the open connections (Echo reconnects). REVERB_* in the .env can point at"
+        echo -e "  any other Reverb server instead.${NC}"
+        info "Add the \"reverb\" feature of laravel-rust in Cargo.toml, then: cipi deploy ${app}"
+        echo -e "  ${DIM}The server starts beside the app with that deploy (or, for a release that already"
+        echo -e "  has the feature: ${NC}cipi node restart ${app}${DIM}).${NC}"
+    else
+        info "Require laravel/reverb in the app, then: cipi deploy ${app}"
+    fi
 }
 
 _app_reverb_disable() {
@@ -5425,11 +5543,20 @@ _app_reverb_disable() {
     php_ver=$(app_get "$app" php)
     domain=$(app_get "$app" domain)
     step "Disabling Reverb for '${app}'..."
+    local is_rust=false
+    [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && is_rust=true
     supervisorctl stop "${app}-reverb" 2>/dev/null || true
-    _supervisor_remove_program "$app" "${app}-reverb"
-    reload_supervisor
+    if [[ "$is_rust" == false ]]; then
+        _supervisor_remove_program "$app" "${app}-reverb"
+        reload_supervisor
+    fi
     app_unset "$app" reverb
     app_unset "$app" reverb_port
+    if [[ "$is_rust" == true ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/node.sh"
+        _node_state_write "$app"
+    fi
     _create_nginx_vhost "$app" "$domain" "$php_ver"
     reload_nginx || exit 1
     _reapply_ssl_if_present "$app"
@@ -5445,6 +5572,12 @@ _app_reverb_disable() {
     # Only the two keys Cipi owns are dropped. The credentials stay: they are
     # what a re-enable — or a frontend bundle already built — depends on.
     _env_remove_keys "$envf" REVERB_SERVER_HOST REVERB_SERVER_PORT
+    # Laravel Rust: a restart on the other slot takes the program out of
+    # Supervisor and gives the app the .env it no longer broadcasts from.
+    if [[ "$is_rust" == true && -L "/home/${app}/current" ]]; then
+        _node_switch "$app" current >/dev/null 2>&1 \
+            || warn "The app was not restarted: cipi node restart ${app}"
+    fi
     log_action "REVERB DISABLE: $app"
     success "Reverb disabled for '${app}' (broadcasting back to '${prev}')"
 }

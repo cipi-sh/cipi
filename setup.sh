@@ -1327,6 +1327,9 @@ install_cipi() {
     chmod 700 /usr/local/bin/cipi-node-switch
     cp cipi-install/lib/cipi-node-run.sh /usr/local/bin/cipi-node-run
     chmod 755 /usr/local/bin/cipi-node-run
+    # Laravel Rust: the toolchain a repository pins, installed for its deploy (root)
+    cp cipi-install/lib/cipi-rust-toolchain.sh /usr/local/bin/cipi-rust-toolchain
+    chmod 700 /usr/local/bin/cipi-rust-toolchain
     install -d -m 755 /usr/local/share/cipi
     install -m 644 cipi-install/lib/cipi-webhook.php /usr/local/share/cipi/webhook.php
     # What a PHP-FPM's OPcache holds (cipi php opcache): PHP-FPM reads it, root owns it.
@@ -1400,7 +1403,7 @@ EOF
     # Templates (if any)
     cp cipi-install/templates/* /opt/cipi/templates/ 2>/dev/null || true
 
-    chown -R root:root /usr/local/bin/cipi /usr/local/bin/cipi-worker /usr/local/bin/cipi-cron-notify /usr/local/bin/cipi-auth-notify /usr/local/bin/cipi-app-notify /usr/local/bin/cipi-app-deploy /usr/local/bin/cipi-app-post-deploy /usr/local/bin/cipi-deploy-audit /usr/local/bin/cipi-node-switch /usr/local/bin/cipi-node-run /usr/local/bin/cipi-read-app-logs /usr/local/bin/cipi-health-check /usr/local/bin/cipi-monitor /usr/local/bin/cipi-metrics /usr/local/bin/cipi-scan-manifest /usr/local/bin/cipi-crowdsec-rescue /usr/local/bin/cipi-crowdsec-rescue-hole /usr/local/bin/cipi-frankenphp-link /usr/local/bin/cipi-cache-clear /opt/cipi /opt/cipi-frankenphp
+    chown -R root:root /usr/local/bin/cipi /usr/local/bin/cipi-worker /usr/local/bin/cipi-cron-notify /usr/local/bin/cipi-auth-notify /usr/local/bin/cipi-app-notify /usr/local/bin/cipi-app-deploy /usr/local/bin/cipi-app-post-deploy /usr/local/bin/cipi-deploy-audit /usr/local/bin/cipi-node-switch /usr/local/bin/cipi-node-run /usr/local/bin/cipi-rust-toolchain /usr/local/bin/cipi-read-app-logs /usr/local/bin/cipi-health-check /usr/local/bin/cipi-monitor /usr/local/bin/cipi-metrics /usr/local/bin/cipi-scan-manifest /usr/local/bin/cipi-crowdsec-rescue /usr/local/bin/cipi-crowdsec-rescue-hole /usr/local/bin/cipi-frankenphp-link /usr/local/bin/cipi-cache-clear /opt/cipi /opt/cipi-frankenphp
 
     # Shell tab-completion — installed for every shell, no activation needed:
     # /etc/bash_completion.d/cipi, the zsh vendor file, and an /etc/profile.d

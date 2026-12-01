@@ -214,6 +214,13 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi nginx http3 status --json, \
                                /usr/local/bin/cipi nginx http3 on, \
                                /usr/local/bin/cipi nginx http3 off, \
+                               /usr/local/bin/cipi nginx wildcards --json, \
+                               /usr/local/bin/cipi nginx wildcards sync, \
+                               /usr/local/bin/cipi rust status --json, \
+                               /usr/local/bin/cipi rust install, \
+                               /usr/local/bin/cipi rust update, \
+                               /usr/local/bin/cipi rust prune, \
+                               /usr/local/bin/cipi rust clean *, \
                                /usr/local/bin/cipi node list, \
                                /usr/local/bin/cipi node status *, \
                                /usr/local/bin/cipi node restart *, \

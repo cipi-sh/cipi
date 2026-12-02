@@ -1422,7 +1422,113 @@ app_framework() {
     return 0
 }
 
-# Generate apps-public.json: a plaintext projection of apps.json containing
+# ── The server's own domain (cipi server domain) ─────────────
+#
+# A wildcard record — *.example.com, or one level down: *.cipi.example.com —
+# that points at this server, saved without its "*.": the base. Cipi makes
+# names under it for what belongs to the server and not to one app's domain:
+#   webhooks.<base>/<app>          the Git webhook of an app, without cipi/agent
+#   api.<base>                     what `cipi api` suggests for the panel API
+#   <app>-<branch>-<rand>.<base>   a preview of a branch (cipi preview)
+# Nothing when none is set — and then everything is where it was before.
+[[ -z "${CIPI_WEBHOOKS_LABEL:-}" ]] && readonly CIPI_WEBHOOKS_LABEL="webhooks"
+[[ -z "${CIPI_WEBHOOK_RECEIVER:-}" ]] && readonly CIPI_WEBHOOK_RECEIVER="/usr/local/share/cipi/webhook.php"
+
+server_domain() {
+    local d
+    d=$(vault_read server.json 2>/dev/null | jq -r '.server_domain // empty' 2>/dev/null) || d=""
+    if [[ -n "$d" && "$d" != "null" ]]; then printf '%s\n' "$d"; fi
+    return 0
+}
+
+# <label>.<base> — nothing without a server domain.
+server_domain_host() {   # <label>
+    local base; base=$(server_domain)
+    if [[ -n "$base" ]]; then printf '%s.%s\n' "$1" "$base"; fi
+    return 0
+}
+
+# Is the name one Cipi makes under the server's domain (or the base itself)?
+server_domain_covers() {   # <name>
+    local base n; base=$(server_domain); [[ -n "$base" ]] || return 1
+    n=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    [[ "$n" == "$base" || "$n" == *".${base}" ]]
+}
+
+# ── Which endpoint a push reaches ────────────────────────────
+#
+# A Laravel app whose release has cipi/agent answers its own webhook, on its
+# own domain (/cipi/webhook): where the agent is, the agent comes first.
+# Every other app with a webhook — a Laravel app without the agent, a Node,
+# WordPress, Symfony or Laravel Rust app — is answered by Cipi's receiver
+# (lib/cipi-webhook.php): on the server's domain when there is one, else on
+# the app's domain, where a Laravel app still needs the agent.
+app_has_agent() {   # <app>
+    [[ "$(app_get "$1" custom 2>/dev/null || true)" != "true" ]] && [[ -f "/home/${1}/current/vendor/cipi/agent/composer.json" ]]
+}
+
+# agent | server | app | none
+app_webhook_mode() {   # <app>
+    local app="$1"
+    [[ -n "$(app_get "$app" webhook_token 2>/dev/null || true)" ]] || { echo none; return 0; }
+    if app_has_agent "$app"; then echo agent; return 0; fi
+    if [[ -n "$(server_domain)" ]]; then echo server; return 0; fi
+    if [[ "$(app_get "$app" custom)" == "true" ]]; then echo app; else echo agent; fi
+}
+
+# The URL a Git provider calls. Works before the app is in apps.json (cipi
+# app create asks while it sets up the repository): no release yet, so no
+# agent — the server's domain when there is one. $2: the app's domain, when
+# it is being changed or is not saved yet.
+app_webhook_url() {   # <app> [domain]
+    local app="$1" d="${2:-}" base
+    if ! app_has_agent "$app"; then
+        base=$(server_domain)
+        if [[ -n "$base" ]]; then
+            printf 'https://%s.%s/%s\n' "$CIPI_WEBHOOKS_LABEL" "$base" "$app"
+            return 0
+        fi
+    fi
+    [[ -n "$d" ]] || d=$(app_get "$app" domain 2>/dev/null || true)
+    [[ -n "$d" ]] || return 0
+    printf 'https://%s/cipi/webhook\n' "$(domain_url_host "$d")"
+}
+
+# Pushes deploy by themselves unless turned off (cipi app webhook auto).
+app_webhook_auto_on() {   # <app> → 0 when on
+    [[ "$(app_get "$1" webhook_auto 2>/dev/null || true)" != "off" ]]
+}
+
+# ~/.cipi/webhook.json — what Cipi's receiver checks a push against: the
+# secret, the branch, whether a push deploys at all, and whether the app is
+# the preview of a branch (its deletion is then noted for cipi preview).
+# The app user's file, 600; written again when any of the four changes. The
+# deploy wrapper reads "auto" too, so a push that reaches cipi/agent instead
+# is held by the same switch.
+app_webhook_config_write() {   # <app>
+    local app="$1" dir="/home/${1}/.cipi" json
+    json=$(vault_read apps.json | jq -c --arg a "$app" '.[$a] | {
+        token: (.webhook_token // ""),
+        branch: (.branch // "main"),
+        auto: ((.webhook_auto // "on") != "off"),
+        preview: ((.preview_of // "") != "")
+    }') || return 1
+    app_mkdir "$app" "$dir" 700
+    printf '%s\n' "$json" | app_write "$app" "${dir}/webhook.json" 600
+}
+
+# What an app is, in one word — what `cipi app run --commands` suggests
+# commands by and `cipi app logs` picks the application's own log by:
+#   laravel | wordpress | symfony | laravel-rust | node | custom
+app_kind() {   # <app>
+    local app="$1" fw
+    if [[ "$(app_get "$app" node_framework 2>/dev/null || true)" == "laravel-rust" ]]; then echo laravel-rust; return 0; fi
+    if [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" ]]; then echo node; return 0; fi
+    fw=$(app_framework "$app")
+    if [[ -n "$fw" ]]; then echo "$fw"; return 0; fi
+    if [[ "$(app_get "$app" custom 2>/dev/null || true)" == "true" ]]; then echo custom; else echo laravel; fi
+}
+
 # only non-sensitive fields. Secrets (webhook tokens, git IDs, DNS tokens) stay encrypted.
 _update_apps_public() {
     [[ -f "${CIPI_CONFIG}/apps.json" ]] || return 0
@@ -1437,7 +1543,8 @@ _update_apps_public() {
             cloned_from, predeploy_snapshot, limits, ini, health_url, health_expect,
             ssl_dns_provider, backup_profiles, search, databases, page_cache,
             runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports,
-            framework
+            framework,
+            preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on")
         })
     ' > "${CIPI_CONFIG}/apps-public.json" 2>/dev/null || return 0
     _cipi_safe_chmod 640 "${CIPI_CONFIG}/apps-public.json"

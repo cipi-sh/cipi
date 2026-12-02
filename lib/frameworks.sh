@@ -119,6 +119,9 @@ DISABLE_WP_CRON=true
 
 # Errors: not shown to visitors, not written to wp-content/debug.log. To look
 # into a problem: WP_DEBUG=true with WP_DEBUG_LOG=true, and DISPLAY left false.
+# wp-content/debug.log is the release's and goes at the next deploy; to keep
+# the log, name a file: WP_DEBUG_LOG=/home/${app}/logs/wordpress.log
+# Either way it is read with: sudo cipi app logs ${app} --type=wordpress
 WP_DEBUG=false
 WP_DEBUG_LOG=false
 WP_DEBUG_DISPLAY=false
@@ -285,6 +288,11 @@ foreach ([
         define($cipi_key, $cipi_env[$cipi_key]);
     }
 }
+// WP_DEBUG_LOG is true, false, or the file to write: a path keeps the log
+// across deploys (wp-content/debug.log is the release's, and goes with it).
+if (isset($cipi_env['WP_DEBUG_LOG']) && ($cipi_env['WP_DEBUG_LOG'][0] ?? '') === '/' && !defined('WP_DEBUG_LOG')) {
+    define('WP_DEBUG_LOG', $cipi_env['WP_DEBUG_LOG']);
+}
 foreach ([
     'WP_DEBUG', 'WP_DEBUG_LOG', 'WP_DEBUG_DISPLAY', 'SCRIPT_DEBUG',
     'DISALLOW_FILE_MODS', 'DISALLOW_FILE_EDIT', 'AUTOMATIC_UPDATER_DISABLED',
@@ -350,10 +358,7 @@ EOF
 # ~/.cipi/webhook.json — the secret and the branch the receiver checks a push
 # against, readable by the app user only. Written again when either changes.
 fw_webhook_config() {   # <app>
-    local app="$1" json
-    json=$(vault_read apps.json | jq -c --arg a "$app" '.[$a] | {token: (.webhook_token // ""), branch: (.branch // "main")}')
-    app_mkdir "$app" "/home/${app}/.cipi" 700
-    printf '%s\n' "$json" | app_write "$app" "/home/${app}/.cipi/webhook.json" 600
+    app_webhook_config_write "$1"
 }
 
 # The receiver in place, root's, readable by everyone (it holds no secret).

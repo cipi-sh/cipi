@@ -380,8 +380,12 @@ grep -qx 'php_admin_value\[open_basedir\] = /home/shop/:/var/log/cipi-apps/shop/
     && pass "a WordPress pool may read the webhook receiver" || fail "wp pool: ${p}"
 p=$(pool shop '{}' symfony)
 grep -q ':/usr/local/share/cipi/$' <<< "$(grep open_basedir <<< "$p")" && pass "…a Symfony one too, told by cipi app create before apps.json has it" || fail "sf pool arg"
+# Since 5.24.0 a Laravel app's pool may read the receiver too: Cipi answers its
+# pushes on the server's domain when it has no cipi/agent (cipi server domain).
 p=$(pool lara '{"lara":{"php":"8.4"}}')
-grep -qx 'php_admin_value\[open_basedir\] = /home/lara/:/var/log/cipi-apps/lara/:/tmp/:/proc/' <<< "$p" && pass "a Laravel pool: as before" || fail "laravel pool: ${p}"
+grep -qx 'php_admin_value\[open_basedir\] = /home/lara/:/var/log/cipi-apps/lara/:/tmp/:/proc/:/usr/local/share/cipi/' <<< "$p" && pass "a Laravel pool may read it too (5.24.0)" || fail "laravel pool: ${p}"
+p=$(pool site '{"site":{"php":"8.4","custom":true}}')
+grep -qx 'php_admin_value\[open_basedir\] = /home/site/:/var/log/cipi-apps/site/:/tmp/:/proc/' <<< "$p" && pass "a custom app's pool (no webhook): as before" || fail "custom pool: ${p}"
 FWL 'fw_crontab_write shop wordpress 8.4 ""' >/dev/null
 grep -q 'cipi-app-deploy shop 8.4 webhook' "$F/crontab" && grep -qF 'test -f /home/shop/current/wp-cron.php && cd /home/shop/current && /usr/bin/php8.4 /home/shop/current/wp-cron.php' "$F/crontab" \
     && pass "WordPress crontab: the deploy trigger and wp-cron every minute" || fail "wp cron: $(cat "$F/crontab")"
@@ -419,7 +423,7 @@ fn app.sh app_branch_set | hasq 'fw_webhook_config "$app"' && pass "a new branch
 fn sync.sh _sync_create_app | hasq '_sync_create_typed_app "$app" "$ad" "$dir" "$sync_kind"' && fn sync.sh _sync_update_app | hasq '_sync_update_typed_app "$app" "$ad" "$dir" "$sync_kind"' \
     && ! grep -q 'does not handle WordPress and Symfony' "${LIB}/sync.sh" && pass "cipi sync: WordPress, Symfony and Laravel Rust apps are imported and updated (a plain Node app is still left out)" || fail "sync"
 grep -q 'cipi app create --wordpress' "${ROOT}/cipi" && grep -q 'cipi app create --symfony' "${ROOT}/cipi" && grep -q -- '--wordpress --symfony' "${LIB}/completion.sh" && pass "help and completion" || fail "help"
-grep -q '^            framework$' "${LIB}/common.sh" && pass "apps-public.json (the panel's view) carries the framework" || fail "apps-public"
+grep -qE '^            framework,?$' "${LIB}/common.sh" && pass "apps-public.json (the panel's view) carries the framework" || fail "apps-public"
 
 # ══ cipi package: wp-cli, openclaw, claude-code ══════════════
 # A world of its own: a mirror for curl, a gpg that prints what a key file

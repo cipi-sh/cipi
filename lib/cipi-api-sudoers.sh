@@ -5,6 +5,15 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.24.0 adds the server's own domain (`server domain`: its state, set,
+# remove --yes, sync — the name is checked by the command, and `set` asks the
+# DNS before it writes anything), the Git webhook of an app for every type
+# (`app webhook show|auto|rotate`, next to `recreate`), and the previews of a
+# branch (`preview list|create|keep|delete`: `create` makes an app under the
+# server's domain alone, with a name Cipi chooses; `delete` and `keep` refuse
+# what is not a preview — an app is deleted with `app delete`, as before).
+# `preview sweep` is the cron's, not the panel's.
+#
 # 5.22.0 adds HTTP/2 and HTTP/3 (`nginx http2`, `nginx http3`) to the panel's
 # Firewall tab: on, off, and the state of each. Each with its arguments
 # spelled out, nothing after them — so no --force: an nginx below its
@@ -347,6 +356,18 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi yml apply *, \
                                /usr/local/bin/cipi yml auto *, \
                                /usr/local/bin/cipi app webhook recreate *, \
+                               /usr/local/bin/cipi app webhook show *, \
+                               /usr/local/bin/cipi app webhook auto *, \
+                               /usr/local/bin/cipi app webhook rotate *, \
+                               /usr/local/bin/cipi server domain status --json, \
+                               /usr/local/bin/cipi server domain set *, \
+                               /usr/local/bin/cipi server domain remove --yes, \
+                               /usr/local/bin/cipi server domain sync, \
+                               /usr/local/bin/cipi preview list --json, \
+                               /usr/local/bin/cipi preview list *, \
+                               /usr/local/bin/cipi preview create *, \
+                               /usr/local/bin/cipi preview keep *, \
+                               /usr/local/bin/cipi preview delete *, \
                                /usr/local/bin/cipi app fix-permissions, \
                                /usr/local/bin/cipi app fix-permissions *, \
                                /usr/local/bin/cipi api ip-whitelist, \

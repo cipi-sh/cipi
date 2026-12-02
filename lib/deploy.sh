@@ -555,6 +555,15 @@ _deploy_run() {
         if [[ -x /usr/local/bin/cipi-scan-manifest ]]; then
             /usr/local/bin/cipi-scan-manifest "$app" >/dev/null 2>&1 || true
         fi
+        # Where the agent is, the agent comes first: the release that went
+        # live may have brought cipi/agent (its webhook is then the app's
+        # own), or dropped it (Cipi's, on the server's domain). The
+        # provider's webhook follows. Only with a server domain: without
+        # one there is one URL, and nothing to move.
+        if [[ -n "$(server_domain)" && -n "$(app_get "$app" webhook_token)" ]]; then
+            declare -f webhook_reconcile >/dev/null 2>&1 || source "${CIPI_LIB}/server-domain.sh" 2>/dev/null || true
+            if declare -f webhook_reconcile >/dev/null 2>&1; then webhook_reconcile "$app" || true; fi
+        fi
         [[ $post_rc -ne 0 ]] && warn "Post-deploy steps failed — see the deploy log."
         local yml_mail=""
         [[ -n "${_DEPLOY_YML_LINE:-}" ]] && yml_mail="cipi.yml: ${_DEPLOY_YML_LINE}\n"
@@ -1621,42 +1630,33 @@ SSHCFG
 
 _deploy_webhook() {
     local app="$1"
-    local d; d=$(app_get "$app" domain)
-    local t; t=$(app_get "$app" webhook_token)
-    echo -e "\n${BOLD}Webhook for '${app}'${NC}"
-    echo -e "  URL:   ${CYAN}https://$(domain_url_host "$d")/cipi/webhook${NC}"
-    echo -e "  Token: ${CYAN}${t}${NC}"
+    # Where a push goes now — the app's own domain, or the server's (cipi
+    # server domain) — whether it deploys by itself, and what the provider
+    # has: one place says it (cipi app webhook show).
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/server-domain.sh"
+    app_webhook_show "$app"
+    local j url t
+    j=$(_webhook_show_json "$app")
+    [[ "$(jq -r '.available' <<< "$j")" == "true" ]] || return 0
+    [[ "$(jq -r '.registered' <<< "$j")" == "true" ]] && return 0
+    url=$(jq -r '.url' <<< "$j"); t=$(jq -r '.token' <<< "$j")
+    echo "  GitHub: Repo → Settings → Webhooks → Add"
+    echo "    Payload URL: ${url}"
+    echo "    Content type: application/json   Secret: ${t}   Events: Push only"
     echo ""
-
-    local git_prov; git_prov=$(app_get "$app" git_provider)
-    local git_whid; git_whid=$(app_get "$app" git_webhook_id)
-    if [[ -n "$git_prov" && -n "$git_whid" ]]; then
-        echo -e "  ${GREEN}✓ Auto-configured on ${git_prov} (ID: ${git_whid})${NC}"
-    else
-        echo "  GitHub: Repo → Settings → Webhooks → Add"
-        echo "    Payload URL: https://$(domain_url_host "$d")/cipi/webhook"
-        echo "    Secret: ${t}"
-        echo "    Events: Push only"
-        echo ""
-        echo "  GitLab: Repo → Settings → Webhooks"
-        echo "    URL: https://$(domain_url_host "$d")/cipi/webhook"
-        echo "    Secret token: ${t}"
-        echo ""
-        echo "  Bitbucket: Repo → Repository settings → Webhooks"
-        echo "    URL: https://$(domain_url_host "$d")/cipi/webhook"
-        echo "    Secret: ${t}   Events: Repository push"
-        echo ""
-        echo "  Azure DevOps: Project → Service hooks → Web Hooks"
-        echo "    URL: https://$(domain_url_host "$d")/cipi/webhook"
-        echo "    Header: X-Gitlab-Token: ${t}   Event: Code pushed"
-        echo ""
-        echo "  Origin / CodeCommit: no per-repo HTTP webhook — run: cipi deploy ${app}"
-    fi
+    echo "  GitLab: Repo → Settings → Webhooks"
+    echo "    URL: ${url}"
+    echo "    Secret token: ${t}"
     echo ""
-    if [[ "$(app_get "$app" runtime)" == "node" || -n "$(app_framework "$app")" ]]; then
-        echo "  Verified by Cipi itself (no cipi/agent needed for Node, WordPress and Symfony apps)."
-    else
-        echo "  Requires: composer require cipi/agent"
-    fi
+    echo "  Bitbucket: Repo → Repository settings → Webhooks"
+    echo "    URL: ${url}"
+    echo "    Secret: ${t}   Events: Repository push"
+    echo ""
+    echo "  Azure DevOps: Project → Service hooks → Web Hooks"
+    echo "    URL: ${url}"
+    echo "    Header: X-Gitlab-Token: ${t}   Event: Code pushed"
+    echo ""
+    echo "  Origin / CodeCommit: no per-repo HTTP webhook — run: cipi deploy ${app}"
     echo ""
 }

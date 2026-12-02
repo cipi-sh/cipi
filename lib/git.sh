@@ -1440,7 +1440,16 @@ git_recreate_webhook() {
         step "Rotating webhook secret..."
         wt=$(generate_token)
         app_set "$app" webhook_token "$wt"
-        if [[ -f "/home/${app}/shared/.env" ]]; then
+        if [[ "$(app_get "$app" runtime)" == "node" ]]; then
+            # Cipi's own receiver checks ~/.cipi/webhook.json, not the .env.
+            declare -f _node_webhook_config >/dev/null 2>&1 || source "${CIPI_LIB}/node.sh"
+            _node_webhook_config "$app"
+            success "Secret updated in ~/.cipi/webhook.json"
+        elif [[ -n "$(app_framework "$app")" ]]; then
+            declare -f fw_webhook_config >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+            fw_webhook_config "$app"
+            success "Secret updated in ~/.cipi/webhook.json"
+        elif [[ -f "/home/${app}/shared/.env" ]]; then
             _git_env_webhook_token "$app" "$wt"
             success "CIPI_WEBHOOK_TOKEN updated in shared/.env"
         fi

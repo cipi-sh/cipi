@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="786" height="424" viewBox="0 0 786 424" role="img" aria-label="A Laravel Rust app">
+<title>A Laravel Rust app</title>
+<rect width="786" height="424" rx="10" fill="#111827"/>
+<rect width="786" height="30" rx="10" fill="#1f2937"/><rect y="20" width="786" height="10" fill="#1f2937"/>
+<circle cx="18" cy="15" r="5" fill="#f87171"/><circle cx="36" cy="15" r="5" fill="#fbbf24"/><circle cx="54" cy="15" r="5" fill="#4ade80"/>
+<text x="393.0" y="19" text-anchor="middle" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="12" fill="#9ca3af">A Laravel Rust app</text>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,Liberation Mono,monospace" font-size="13" xml:space="preserve">
+<text x="18" y="50"><tspan fill="#4ade80">cipi@vps:~$ </tspan><tspan fill="#fafafa">sudo cipi app create --rust --user=blog --domain=blog.example.com --repository=git@g</tspan></text>
+<text x="18" y="70"><tspan fill="#d4d4d8">  </tspan><tspan fill="#fafafa">ithub.com:acme/blog.git --engine=pgsql</tspan></text>
+<text x="18" y="90"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Build tools</tspan></text>
+<text x="18" y="110"><tspan fill="#60a5fa">→ </tspan><tspan fill="#d4d4d8">Downloading rustup (x86_64-unknown-linux-gnu)...</tspan></text>
+<text x="18" y="130"><tspan fill="#60a5fa">→ </tspan><tspan fill="#d4d4d8">Installing Rust (stable, minimal profile) in /opt/cipi/rust...</tspan></text>
+<text x="18" y="150"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Rust 1.99.0</tspan></text>
+<text x="18" y="170"><tspan fill="#60a5fa">→ </tspan><tspan fill="#d4d4d8">Creating &#x27;blog&#x27; (laravel-rust)...</tspan></text>
+<text x="18" y="190"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">User   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Directories   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Deploy key</tspan></text>
+<text x="18" y="210"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Database blog (PostgreSQL)</tspan></text>
+<text x="18" y="230"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">.env with DATABASE_URL (database-postgres)</tspan></text>
+<text x="18" y="250"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">PHP-FPM 8.5 (webhook only)   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Nginx → blog.example.com</tspan></text>
+<text x="18" y="270"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Blue/green slots on 127.0.0.1:3100, 3101 + queue worker — started by the first deploy</tspan></text>
+<text x="18" y="290"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Scheduler + deploy trigger   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Deployer   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Permissions</tspan></text>
+<text x="18" y="310"></text>
+<text x="18" y="330"><tspan fill="#d4d4d8">  Runtime:    </tspan><tspan fill="#fafafa">Laravel Rust — Rust 1.99.0, blue/green on 127.0.0.1:3100, 3101</tspan></text>
+<text x="18" y="350"><tspan fill="#d4d4d8">  Frontend:   </tspan><tspan fill="#fafafa">npm run build</tspan><tspan fill="#8b8b93">  (Node 24; skipped without a package.json)</tspan></text>
+<text x="18" y="370"><tspan fill="#d4d4d8">  Health:     </tspan><tspan fill="#fafafa">/up</tspan><tspan fill="#d4d4d8">     Queue: </tspan><tspan fill="#fafafa">queue:work</tspan><tspan fill="#d4d4d8">   Scheduler: </tspan><tspan fill="#fafafa">schedule:run every minute</tspan></text>
+<text x="18" y="390"><tspan fill="#d4d4d8">  Next: </tspan><tspan fill="#fafafa">cipi deploy blog</tspan><tspan fill="#8b8b93">  (the first build compiles every crate: several minutes)</tspan></text>
+</g></svg>

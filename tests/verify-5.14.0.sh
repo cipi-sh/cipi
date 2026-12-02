@@ -476,7 +476,8 @@ for want in image-optimizers avif ffmpeg imagemagick poppler-utils browsershot f
             sec-recon sec-gitleaks sec-nuclei sec-zap sec-nikto sec-wpscan sec-trivy sec-semgrep sec-checkov; do
     [[ "$ids" == *" ${want} "* ]] || fail "catalog misses ${want}"
 done
-[[ "$(_pkg_ids | wc -l | tr -d ' ')" == 20 ]] && pass "catalog: 20 entries, 7 of them upstream (${ids# })" || fail "catalog size: ${ids}"
+# 5.23.0: three developer tools — wp-cli and openclaw upstream, claude-code from its vendor's repository.
+[[ "$(_pkg_ids | wc -l | tr -d ' ')" == 23 && "$(_pkg_upstream | grep -c '^sec-')" == 7 ]] && pass "catalog: 23 entries, 7 of them the upstream scanners (${ids# })" || fail "catalog size: ${ids}"
 [[ "$(_pkg_kind_for browsershot)" == libraries && "$(_pkg_kind_for fonts-cjk)" == libraries && "$(_pkg_kind_for pdftk)" == tools ]] \
     && pass "browsershot and fonts-cjk are libraries (nothing on PATH), the rest tools" || fail "kinds"
 bad=""; while IFS='|' read -r id apt bins desc; do
@@ -493,7 +494,7 @@ o=$(pk install nginx); [[ $? -ne 0 && "$o" == *"not in the Cipi package allowlis
 
 pkg_world noble
 j=$(pk list --json)
-jq -e '.packages | length == 20' <<< "$j" >/dev/null && pass "list --json: 20 entries" || fail "list json: ${j}"
+jq -e '.packages | length == 23' <<< "$j" >/dev/null && pass "list --json: 23 entries" || fail "list json: ${j}"
 jq -e '[.packages[] | select(.source == "ubuntu")] | length == 13' <<< "$j" >/dev/null && jq -e '.packages[] | select(.id == "sec-zap") | .source == "upstream" and .version == "2.17.0" and .installed_version == null and .outdated == false and .binaries == ["zap.sh"] and .missing == ["zap.sh"]' <<< "$j" >/dev/null \
     && pass "…source, version, installed_version, outdated: 13 from Ubuntu, sec-zap upstream 2.17.0" || fail "list json upstream: $(jq -c '.packages[] | select(.id=="sec-zap")' <<< "$j")"
 jq -e '.packages[] | select(.id == "browsershot") | .kind == "libraries" and .binaries == [] and .installed == false and .partial == false and (.missing | index("libnss3")) and (.missing | index("libcairo2") | not)' <<< "$j" >/dev/null \
@@ -563,14 +564,14 @@ o=$(pk remove fonts-cjk); [[ $? -ne 0 && "$(mark fonts-noto-cjk)" == manual ]] \
 nopin=""; badpin=""
 while IFS='|' read -r id method ver _deps _build _cmds _desc; do
     case "$method" in
-        zip|tar|deb|git)
+        zip|tar|deb|git|phar)
             for arch in amd64 arm64; do
                 pin=$(_pkg_up_pin "$id" "$arch"); url="${pin%%|*}"; h="${pin#*|}"
                 if [[ -z "$pin" || -z "$h" ]]; then nopin="${nopin} ${id}/${arch}"; continue; fi
                 if [[ "$method" == git ]]; then [[ "$h" =~ ^[0-9a-f]{40}$ ]] || badpin="${badpin} ${id}"
                 else [[ "$h" =~ ^[0-9a-f]{64}$ && "$url" == https://*"${ver}"* ]] || badpin="${badpin} ${id}/${arch}"; fi
             done ;;
-        venv|gem) [[ "$ver" =~ ^[0-9]+(\.[0-9]+)+$ ]] || badpin="${badpin} ${id}" ;;
+        venv|gem|npm) [[ "$ver" =~ ^[0-9]+(\.[0-9]+)+$ ]] || badpin="${badpin} ${id}" ;;
         *) badpin="${badpin} ${id}(method ${method})" ;;
     esac
 done <<< "$(_pkg_upstream)"
@@ -890,7 +891,7 @@ grep -q 'NGINX CUSTOM SET: shop' "$NG/actions.log" && grep -q 'NGINX CUSTOM RESE
 grep -q '"$(_nginx_custom_file "$app")"; reload_nginx' "${LIB}/app.sh" && pass "app delete removes the app's directives file" || fail "app delete keeps the file"
 sud=$(sed -n '/SUDOEOF/,/^SUDOEOF/p' "${LIB}/cipi-api-sudoers.sh")
 grep -q 'cipi nginx show \*' <<< "$sud" && grep -q 'cipi nginx set \*' <<< "$sud" && grep -q 'cipi nginx reset \*' <<< "$sud" && ! grep -q 'cipi nginx edit\|cipi nginx upgrade\|cipi nginx default-server' <<< "$sud" && pass "the panel's sudoers: nginx show, set, reset — nothing else of nginx" || fail "sudoers nginx"
-grep -q '_help_cmd "cipi nginx edit <app>"' "${ROOT}/cipi" && grep -q 'sub="show edit set reset http2 http3 real-ip default-server upgrade security"' "${LIB}/completion.sh" && pass "help and completion: nginx show, edit, set, reset" || fail "help nginx"
+grep -q '_help_cmd "cipi nginx edit <app>"' "${ROOT}/cipi" && grep -q 'sub="show edit set reset http2 http3 real-ip default-server upgrade security' "${LIB}/completion.sh" && pass "help and completion: nginx show, edit, set, reset" || fail "help nginx"
 bash -n "${LIB}/nginx-lint.sh" && sed -n "/<<'CIPINGINXLINT'/,/^CIPINGINXLINT\$/p" "${LIB}/nginx-lint.sh" | sed '1d;$d' | python3 -c "import ast, sys; ast.parse(sys.stdin.read())" 2>/dev/null && pass "nginx-lint.sh parses, and so does the Python in it" || fail "lint compile"
 [[ ! -e "${LIB}/cipi-nginx-lint.py" ]] && ! ls "${LIB}"/*.py 2>/dev/null | grep -q nginx && pass "the check is in a lib/*.sh: self-update of any version installs it" || fail "the lint is a file self-update does not copy"
 printf '%s' 'if ($http_user_agent ~* "(bot|crawler)") { return 403; }

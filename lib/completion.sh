@@ -55,8 +55,8 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status disk version self-update pending autoupdate reboot valkey service app use node alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance backup ini yml nginx cache api gui git sync ssh notification smtp reset credentials completion help"
-    local topics="app use node domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache api gui notification smtp reset credentials server updates valkey completion all"
+    local commands="status disk version self-update pending autoupdate reboot valkey service app use node rust alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance backup ini yml nginx cache api gui git sync ssh notification smtp reset credentials completion help"
+    local topics="app use node rust domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
     local start=1 j
@@ -144,7 +144,7 @@ _cipi_complete() {
             case $pos in
                 1) sub="create list show edit convert clone reverb limits jit delete suspend unsuspend env logs tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
-                       create) sub="--custom --octane --engine= --valkey= --node= --framework= --node-version= --build= --start= --output= --health-path=" ;;
+                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --rust --no-queue --no-scheduler --ssr" ;;
                        reverb) sub="enable disable status" ;;
                        run)    sub="--commands" ;;
                        list)   ;;
@@ -266,6 +266,12 @@ _cipi_complete() {
                 3) case "$w1" in upgrade|switch) sub="--yes" ;; link) sub="$(_cipi_apps)" ;; esac ;;
             esac ;;
 
+        rust)
+            case $pos in
+                1) sub="status install update remove clean prune" ;;
+                2) case "$w1" in clean) sub="$(_cipi_apps)" ;; esac ;;
+            esac ;;
+
         node)
             case $pos in
                 1) sub="install default list upgrade remove status restart logs" ;;
@@ -337,7 +343,7 @@ _cipi_complete() {
             case $pos in
                 1) sub="list install remove" ;;
                 2) case "$w1" in
-                       install|remove) sub="image-optimizers avif ffmpeg imagemagick poppler-utils browsershot fonts-cjk pdftk libreoffice pandoc tesseract sec-recon sec-gitleaks sec-nuclei sec-zap sec-nikto sec-wpscan sec-trivy sec-semgrep sec-checkov jpegoptim optipng pngquant gifsicle webp" ;;
+                       install|remove) sub="image-optimizers avif ffmpeg imagemagick poppler-utils browsershot fonts-cjk pdftk libreoffice pandoc tesseract sec-recon sec-gitleaks sec-nuclei sec-zap sec-nikto sec-wpscan sec-trivy sec-semgrep sec-checkov wp-cli claude-code openclaw jpegoptim optipng pngquant gifsicle webp" ;;
                        list)           sub="--json" ;;
                    esac ;;
                 3) case "$w1" in
@@ -471,9 +477,10 @@ _cipi_complete() {
 
         nginx)
             case $pos in
-                1) sub="show edit set reset http2 http3 real-ip default-server upgrade security" ;;
+                1) sub="show edit set reset http2 http3 real-ip default-server upgrade security wildcards" ;;
                 2) case "$w1" in
                        default-server) sub="status on off" ;;
+                       wildcards)      sub="status sync --json" ;;
                        http2|http3)    sub="on off status" ;;
                        real-ip)        sub="cloudflare status refresh off" ;;
                        upgrade)        sub="--yes" ;;

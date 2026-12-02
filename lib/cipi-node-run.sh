@@ -11,6 +11,13 @@
 # is what nginx proxies to. The start command runs as an argv array, not
 # through a shell.
 #
+# A Laravel Rust app (CIPI_NODE_FRAMEWORK=laravel-rust, lib/rust.sh) is started
+# by the same launcher: its binary reads .env from the release itself — with
+# Laravel's own rules, "\${APP_NAME}" included, which the loader below does not
+# have — so nothing is loaded here, and the slot's address is given under the
+# names that server reads (SERVER_HOST, SERVER_PORT; the process environment
+# wins over .env). Its queue worker (CIPI_NODE_ROLE=worker) has no port.
+#
 # Usage: cipi-node-run <app>
 #############################################
 set -uo pipefail
@@ -21,11 +28,20 @@ if [[ "$(id -un)" != "$APP" ]]; then
     echo "cipi-node-run: must run as '${APP}'" >&2
     exit 2
 fi
-[[ -n "${PORT:-}" && -n "${CIPI_NODE_START:-}" ]] || { echo "cipi-node-run: PORT and CIPI_NODE_START are required" >&2; exit 2; }
+[[ -n "${CIPI_NODE_START:-}" ]] || { echo "cipi-node-run: PORT and CIPI_NODE_START are required" >&2; exit 2; }
+[[ -n "${PORT:-}" || "${CIPI_NODE_ROLE:-}" == "worker" ]] || { echo "cipi-node-run: PORT and CIPI_NODE_START are required" >&2; exit 2; }
 case "$PWD" in
     "/home/${APP}/releases/"*) ;;
     *) echo "cipi-node-run: working directory ${PWD} is not a release of ${APP}" >&2; exit 2 ;;
 esac
+
+if [[ "${CIPI_NODE_FRAMEWORK:-}" == "laravel-rust" ]]; then
+    export SERVER_HOST=127.0.0.1
+    [[ -n "${PORT:-}" ]] && export SERVER_PORT="$PORT"
+    unset APP_BASE_PATH
+    read -r -a argv <<< "$CIPI_NODE_START"
+    exec "${argv[@]}"
+fi
 
 if [[ -f .env ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do

@@ -908,7 +908,14 @@ deployer_audit_ensure_hook() {
     # whatever a symlink of that name pointed at.
     local cur; cur=$(app_read "$app" "$df") || return 1
     grep -q 'cipi:deploy-audit' <<< "$cur" && return 0
-    [[ -n "$custom" ]] || custom=$(app_get "$app" custom 2>/dev/null || echo false)
+    if [[ -z "$custom" ]]; then
+        custom=$(app_get "$app" custom 2>/dev/null || echo false)
+        # Node, Laravel Rust, WordPress and Symfony apps are custom apps that
+        # deploy in releases: theirs is the releases hook, whoever calls.
+        if [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" || -n "$(app_framework "$app" 2>/dev/null || true)" ]]; then
+            custom=false
+        fi
+    fi
     tpl="${CIPI_LIB}/deployer/audit-releases.php"
     [[ "$custom" == "true" ]] && tpl="${CIPI_LIB}/deployer/audit-custom.php"
     [[ -f "$tpl" ]] || return 1
@@ -951,7 +958,13 @@ deployer_release_name_ensure_hook() {
     local app="$1" df cur tpl
     df="/home/${app}/.deployer/deploy.php"
     [[ -f "$df" ]] || return 1
-    [[ "$(app_get "$app" custom 2>/dev/null || true)" == "true" ]] && return 0
+    # A custom app has no releases — but a Node, Laravel Rust, WordPress or
+    # Symfony one has. (Node apps are custom apps too, and were left out here
+    # with them: the guard was never added to their recipe.)
+    if [[ "$(app_get "$app" custom 2>/dev/null || true)" == "true" && -z "$(app_framework "$app")" \
+          && "$(app_get "$app" runtime 2>/dev/null || true)" != "node" ]]; then
+        return 0
+    fi
     cur=$(app_read "$app" "$df") || return 1
     grep -q 'cipi:release-name' <<< "$cur" && return 0
     grep -qE "recipe/(laravel|common)\.php" <<< "$cur" || return 0
@@ -1348,6 +1361,15 @@ panel_cert_delete() {
 
 app_get() { vault_read apps.json | jq -r --arg a "$1" --arg k "$2" '.[$a][$k] // empty'; }
 
+# "wordpress" or "symfony" for an app of those, deployed in releases
+# (cipi app create --wordpress|--symfony, lib/frameworks.sh); nothing for
+# every other app — a custom app that runs WordPress from htdocs included.
+app_framework() {
+    local f; f=$(app_get "${1:-}" framework 2>/dev/null || true)
+    case "$f" in wordpress|symfony) printf '%s\n' "$f" ;; esac
+    return 0
+}
+
 # Generate apps-public.json: a plaintext projection of apps.json containing
 # only non-sensitive fields. Secrets (webhook tokens, git IDs, DNS tokens) stay encrypted.
 _update_apps_public() {
@@ -1362,7 +1384,8 @@ _update_apps_public() {
             octane, octane_port, reverb, reverb_port, horizon, schedule, node_build,
             cloned_from, predeploy_snapshot, limits, ini, health_url, health_expect,
             ssl_dns_provider, backup_profiles, search, databases, page_cache,
-            runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports
+            runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports,
+            framework
         })
     ' > "${CIPI_CONFIG}/apps-public.json" 2>/dev/null || return 0
     _cipi_safe_chmod 640 "${CIPI_CONFIG}/apps-public.json"
@@ -1901,11 +1924,259 @@ parse_args() {
 }
 
 reload_nginx() {
+    # A name under another app's wildcard is held on 443 by its own app only
+    # (nginx_wildcard_guard_sync, below) — written before every reload.
+    nginx_wildcard_guard_sync || true
     if ! nginx -t 2>&1; then
         error "nginx config test failed. Fix config and run: nginx -t"
         return 1
     fi
     systemctl reload nginx || { error "systemctl reload nginx failed"; return 1; }
+}
+
+# ── Exact names under another app's wildcard ─────────────────
+#
+# nginx picks the server of a request among the servers of the socket it came
+# in on: an exact name ("crm.example.com") wins over a wildcard
+# ("*.example.com") only when both are on that socket. A vhost of Cipi is on
+# :80 always, on :443 once its app has a certificate, and on 443/udp (QUIC)
+# with HTTP/3 on — so when the wildcard's app has HTTPS and the other one has
+# not (no certificate yet, one that failed, a panel vhost certbot wrote and
+# HTTP/3 never touches), https://crm.example.com is answered by the wildcard's
+# app, with its certificate, which is valid for that name. Plain HTTP reached
+# the right app; HTTPS — what a browser now tries first, or remembers from
+# HSTS, or gets over an HTTP/2 or HTTP/3 connection it opened for a tenant and
+# reuses for every name the certificate covers — reached the other. "Often but
+# not always": the browser decided.
+#
+# The guard holds each such name on the socket where its own app is missing,
+# in a server block that refuses the TLS handshake (a browser then goes back
+# to plain HTTP, which is where the app is) and answers 421 to a request that
+# arrives on a connection opened for another name (the browser opens a new
+# one). It is one file, written from what nginx loads, before every reload:
+# a name gets its own HTTPS and leaves the guard; a wildcard goes and so does
+# the guard. It sorts after every vhost: should a vhost gain the name on 443
+# before the guard is written again, nginx keeps the first of two servers with
+# one name on one socket — the app's.
+[[ -z "${CIPI_NGINX_ENABLED:-}" ]] && readonly CIPI_NGINX_ENABLED="/etc/nginx/sites-enabled"
+[[ -z "${CIPI_NGINX_AVAILABLE:-}" ]] && readonly CIPI_NGINX_AVAILABLE="/etc/nginx/sites-available"
+[[ -z "${CIPI_NGINX_CONFD:-}" ]] && readonly CIPI_NGINX_CONFD="/etc/nginx/conf.d"
+# "~" sorts after every letter and digit: last of sites-enabled, after every app.
+[[ -z "${CIPI_WILDCARD_GUARD:-}" ]] && readonly CIPI_WILDCARD_GUARD="~cipi-wildcard-guard"
+
+# What the guard has to hold, one name per line:
+#   <tcp|quic|both> TAB <name> TAB <wildcard> TAB <vhost of the name> TAB <vhost of the wildcard>
+# Read from the files nginx loads (sites-enabled, conf.d) — Cipi's vhosts,
+# the panel's, and any other — the guard itself left out. A name is one of
+# server_name (no regex, no variable, not "_") in a server block on :80 or
+# :443; nginx's own matching: "*.example.com" covers every name that ends in
+# ".example.com", at any depth, and not example.com. A name in the same file
+# as the wildcard is that app's own business, and left alone.
+nginx_wildcard_guard_plan() {
+    local -a files=()
+    local f
+    for f in "${CIPI_NGINX_ENABLED}"/* "${CIPI_NGINX_CONFD}"/*.conf; do
+        [[ -f "$f" ]] || continue
+        [[ "$(basename -- "$f")" == "$CIPI_WILDCARD_GUARD" ]] && continue
+        files+=("$f")
+    done
+    [[ ${#files[@]} -gt 0 ]] || return 0
+    awk -v SQ="'" '
+        # The four sockets a name can be answered on over TLS, each with its own
+        # list of servers: 1 = 443/tcp IPv4, 2 = 443/tcp IPv6, 3 = 443/udp (QUIC)
+        # IPv4, 4 = 443/udp IPv6.
+        BEGIN { tok[1] = "tcp4"; tok[2] = "tcp6"; tok[3] = "quic4"; tok[4] = "quic6" }
+        function base(p,   n, a) { n = split(p, a, "/"); return a[n] }
+        function flush(   k, i) {
+            if (!inblock) return
+            if (!listens) web = 1          # no listen: nginx listens on :80
+            if (web) for (k in bn) {
+                for (i = 1; i <= 4; i++) if (has[i]) {
+                    on[i, k] = 1
+                    if (substr(k, 1, 2) == "*.") won[i, k] = 1
+                }
+                if (!(k in names)) names[k] = 1
+                if (index(" " filesof[k] " ", " " f " ") == 0) filesof[k] = filesof[k] (filesof[k] == "" ? "" : " ") f
+            }
+            delete bn; inblock = 0; web = 0; listens = 0
+            for (i = 1; i <= 4; i++) has[i] = 0
+        }
+        function shares(a, b,   n, x, i) {
+            n = split(filesof[a], x, " ")
+            for (i = 1; i <= n; i++) if (index(" " filesof[b] " ", " " x[i] " ")) return 1
+            return 0
+        }
+        FNR == 1 { flush(); depth = 0; f = base(FILENAME) }
+        {
+            line = $0
+            gsub(SQ "[^" SQ "]*" SQ, SQ SQ, line); gsub(/"[^"]*"/, "\"\"", line)
+            sub(/#.*/, "", line)
+            if (depth == 0 && line ~ /^[ \t]*server[ \t]*\{/) { flush(); inblock = 1 }
+            if (inblock && depth == 1 && line ~ /^[ \t]*listen[ \t]+[^;]*;/) {
+                d = line; sub(/^[ \t]*listen[ \t]+/, "", d); sub(/;.*/, "", d)
+                n = split(d, t, /[ \t]+/); listens = 1
+                port = t[1]
+                # A unix socket is not a port: its names are not on the web for it.
+                if (port !~ /^unix:/) {
+                    v6 = (port ~ /^\[/) ? 1 : 0
+                    if (port ~ /:[0-9]+$/) sub(/.*:/, "", port)
+                    else if (port !~ /^[0-9]+$/) port = "80"
+                    if (port == "80") web = 1
+                    if (port == "443") {
+                        web = 1; q = 0; dual = 0
+                        for (i = 2; i <= n; i++) { if (t[i] == "quic") q = 1; if (t[i] == "ipv6only=off") dual = 1 }
+                        has[(q ? 3 : 1) + v6] = 1
+                        if (dual) has[q ? 3 : 1] = 1
+                    }
+                }
+            }
+            if (inblock && depth == 1 && line ~ /^[ \t]*server_name[ \t]+[^;]*;/) {
+                d = line; sub(/^[ \t]*server_name[ \t]+/, "", d); sub(/;.*/, "", d)
+                n = split(d, t, /[ \t]+/)
+                for (i = 1; i <= n; i++) {
+                    k = tolower(t[i]); sub(/\.$/, "", k)
+                    if (k == "" || k == "_" || k ~ /^~/ || k ~ /[$"]/ || index(k, SQ) || k ~ /\*$/) continue
+                    bn[k] = 1
+                }
+            }
+            o = gsub(/\{/, "{", line); c = gsub(/\}/, "}", line)
+            depth += o - c
+            if (inblock && depth <= 0) { flush(); depth = 0 }
+        }
+        END {
+            flush()
+            for (w in names) {
+                if (substr(w, 1, 2) != "*.") continue
+                b = substr(w, 2)
+                for (k in names) {
+                    if (k == w || length(k) <= length(b) || substr(k, length(k) - length(b) + 1) != b) continue
+                    if (shares(k, w)) continue
+                    # nginx takes the longest wildcard that matches: the one named is that one.
+                    for (i = 1; i <= 4; i++)
+                        if (((i, w) in won) && !((i, k) in on) && (!((i, k) in g) || length(w) > length(g[i, k]))) g[i, k] = w
+                }
+            }
+            for (k in names) {
+                m = ""; w = ""; s = ""
+                for (i = 1; i <= 4; i++) if ((i, k) in g) {
+                    m = m i; s = s (s == "" ? "" : "+") tok[i]
+                    if (w == "") w = g[i, k]
+                }
+                if (m == "") continue
+                # Both families of a protocol are one word, as Cipi writes them
+                # together; one family alone (a vhost edited by hand) is named.
+                if (m == "1234") s = "both"; else if (m == "12") s = "tcp"; else if (m == "34") s = "quic"
+                split(filesof[k], x, " "); split(filesof[w], y, " ")
+                printf "%s\t%s\t%s\t%s\t%s\n", s, k, w, x[1], y[1]
+            }
+        }' "${files[@]}" 2>/dev/null | LC_ALL=C sort -t $'\t' -k2,2 || true
+    return 0
+}
+
+# The guard's file for a plan (stdin); nothing when the plan is empty.
+_nginx_wildcard_guard_render() {
+    local plan; plan=$(cat)
+    [[ -n "$plan" ]] || return 0
+    local s k w fk fw names
+    printf '%s\n' \
+        "# Managed by Cipi — written again before every nginx reload Cipi makes. Do not edit." \
+        "#" \
+        "# These names fall under another app's wildcard, and their own vhost is not on" \
+        "# the socket below: nginx would answer them with the wildcard's app. Here they" \
+        "# are refused instead — TLS handshake refused, 421 to a reused connection — and" \
+        "# a browser goes back to plain HTTP, where their own app is. A name leaves this" \
+        "# file as soon as its app has HTTPS: sudo cipi ssl install <app>" \
+        "# Report: sudo cipi nginx wildcards" \
+        "#"
+    while IFS=$'\t' read -r s k w fk fw; do
+        [[ -n "$k" ]] || continue
+        printf '#   %-40s %-6s under %s (%s) — its vhost: %s\n' "$k" "$s" "$w" "$fw" "$fk"
+    done <<< "$plan"
+    # One server block per set of sockets: the three Cipi's own vhosts lead to
+    # first, then whatever a vhost written by hand (one address family) adds.
+    local classes sockets tkn
+    classes=$(awk -F'\t' '$1 != "" { print $1 }' <<< "$plan" | LC_ALL=C sort -u \
+        | awk '{ o = ($0 == "both") ? 1 : ($0 == "tcp") ? 2 : ($0 == "quic") ? 3 : 4; print o "\t" $0 }' | LC_ALL=C sort -k1,1n -k2,2 | cut -f2)
+    for s in $classes; do
+        names=$(awk -F'\t' -v s="$s" '$1 == s { print $2 }' <<< "$plan" | paste -sd' ' -)
+        [[ -n "$names" ]] || continue
+        case "$s" in
+            both) sockets="tcp4 tcp6 quic4 quic6" ;;
+            tcp)  sockets="tcp4 tcp6" ;;
+            quic) sockets="quic4 quic6" ;;
+            *)    sockets="${s//+/ }" ;;
+        esac
+        printf '\nserver {\n'
+        for tkn in $sockets; do
+            case "$tkn" in
+                tcp4)  printf '    listen 443 ssl;\n' ;;
+                tcp6)  printf '    listen [::]:443 ssl;\n' ;;
+                quic4) printf '    listen 443 quic;\n' ;;
+                quic6) printf '    listen [::]:443 quic;\n' ;;
+            esac
+        done
+        printf '    server_name %s;\n' "$names"
+        printf '    ssl_reject_handshake on;\n    access_log off;\n    return 421;\n}\n'
+    done
+}
+
+# Said when a name was just given to <app> (create, alias add, a new domain):
+# which of its names fall under another app's wildcard and are held on HTTPS
+# until the app has a certificate — otherwise the first anyone hears of it is
+# a browser refusing the connection. Nothing when there is none.
+nginx_wildcard_guard_note() {
+    local app="$1" s k w fk fw
+    while IFS=$'\t' read -r s k w fk fw; do
+        [[ -n "$k" && "$fk" == "$app" ]] || continue
+        case "$s" in quic|quic4|quic6|quic4+quic6) continue ;; esac
+        info "'${k}' is under ${w} of '${fw}': over HTTPS it is refused, not answered by '${fw}', until '${app}' has its own certificate — cipi ssl install ${app}"
+    done < <(nginx_wildcard_guard_plan 2>/dev/null || true)
+    return 0
+}
+
+# Write (or remove) the guard so that it matches what nginx loads. Never makes
+# nginx refuse its configuration: a guard nginx would not load is taken out
+# again, with a warning. 0 always — a reload is never held back by it.
+nginx_wildcard_guard_sync() {
+    command -v nginx >/dev/null 2>&1 || return 0
+    [[ -d "$CIPI_NGINX_ENABLED" && -d "$CIPI_NGINX_AVAILABLE" ]] || return 0
+    local avail="${CIPI_NGINX_AVAILABLE}/${CIPI_WILDCARD_GUARD}" link="${CIPI_NGINX_ENABLED}/${CIPI_WILDCARD_GUARD}"
+    local want ver
+    # ssl_reject_handshake: nginx 1.19.4.
+    ver=$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+    if [[ -n "$ver" && "$(printf '%s\n%s\n' 1.19.4 "$ver" | sort -V | head -n 1)" != 1.19.4 ]]; then
+        rm -f "$link" "$avail" 2>/dev/null || true
+        return 0
+    fi
+    want=$(nginx_wildcard_guard_plan | _nginx_wildcard_guard_render)
+    if [[ -z "$want" ]]; then
+        [[ -e "$link" || -L "$link" || -e "$avail" ]] || return 0
+        rm -f "$link" "$avail" 2>/dev/null || true
+        return 0
+    fi
+    if [[ -f "$avail" && "$(cat "$avail" 2>/dev/null)" == "$want" ]]; then
+        [[ -L "$link" ]] || ln -sfn "$avail" "$link" 2>/dev/null || true
+        return 0
+    fi
+    if ! { printf '%s\n' "$want" > "${avail}.tmp" && chmod 644 "${avail}.tmp" && mv -f "${avail}.tmp" "$avail"; } 2>/dev/null; then
+        rm -f "${avail}.tmp" 2>/dev/null || true
+        warn "Could not write ${avail}"
+        return 0
+    fi
+    ln -sfn "$avail" "$link" 2>/dev/null || true
+    # The guard is the one change here: when nginx refuses the configuration
+    # with it and takes it without, it goes.
+    if ! nginx -t >/dev/null 2>&1; then
+        rm -f "$link" 2>/dev/null || true
+        if nginx -t >/dev/null 2>&1; then
+            rm -f "$avail" 2>/dev/null || true
+            warn "nginx would not load ${avail} — left out. The names it would hold: sudo cipi nginx wildcards"
+        else
+            # Something else is wrong: the guard stays as it should be, nginx -t says what.
+            ln -sfn "$avail" "$link" 2>/dev/null || true
+        fi
+    fi
+    return 0
 }
 
 reload_php_fpm() {
@@ -2777,6 +3048,38 @@ user=${app}
 numprocs=${procs}
 redirect_stderr=true
 stdout_logfile=/var/log/cipi-apps/${app}/worker-${queue}.log
+stdout_logfile_maxbytes=10MB
+stopwaitsecs=${timeout}
+EOF
+}
+
+# A Symfony Messenger worker: `messenger:consume <transport>` of the release
+# being served. Same file and the same program name as a Laravel worker
+# (<app>-worker-<transport>), so cipi worker list|remove|restart and the
+# restart a deploy asks for (cipi-worker) treat it as one. It leaves after
+# --time-limit seconds or above --memory-limit, and Supervisor starts it
+# again: a worker that runs for days keeps what its handlers leaked.
+# A SIGTERM lets the message in hand finish (Symfony's own handling).
+_create_supervisor_messenger_worker() {
+    local app="$1" v="$2" transport="${3:-async}" procs="${4:-}" timeout="${5:-3600}" memory="${6:-256M}"
+    [[ -z "$procs" ]] && procs=$(_app_limit "$app" worker_procs 1 20)
+    _supervisor_log_ready "$app" "worker-${transport}.log"
+    cat >> "/etc/supervisor/conf.d/${app}.conf" <<EOF
+[program:${app}-worker-${transport}]
+process_name=%(program_name)s_%(process_num)02d
+command=/usr/bin/php${v} /home/${app}/current/bin/console messenger:consume ${transport} --time-limit=${timeout} --memory-limit=${memory} --no-interaction
+directory=/home/${app}/current
+environment=HOME="/home/${app}"
+autostart=true
+autorestart=true
+startretries=5
+startsecs=3
+stopasgroup=true
+killasgroup=true
+user=${app}
+numprocs=${procs}
+redirect_stderr=true
+stdout_logfile=/var/log/cipi-apps/${app}/worker-${transport}.log
 stdout_logfile_maxbytes=10MB
 stopwaitsecs=${timeout}
 EOF

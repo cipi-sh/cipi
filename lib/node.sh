@@ -296,6 +296,12 @@ _node_remove_cmd() {
     _node_valid_major "$major" || { error "Usage: cipi node remove <major>"; exit 1; }
     local users; users=$(_node_apps_on "$major" | paste -sd, -)
     [[ -z "$users" ]] || { error "Node ${major} is used by: ${users}"; exit 1; }
+    # A package installed with this major runs on it (cipi package: OpenClaw).
+    local pkgs=""
+    if [[ -f "${CIPI_LIB}/package.sh" ]]; then
+        pkgs=$( (source "${CIPI_LIB}/package.sh" 2>/dev/null && _pkg_node_users "$major") 2>/dev/null | paste -sd, - || true)
+    fi
+    [[ -z "$pkgs" ]] || { error "Node ${major} runs the package(s): ${pkgs} — first: cipi package remove <name>"; exit 1; }
     [[ "$(node_default_major)" != "$major" ]] || { error "Node ${major} is the server default — first: cipi node default <other major>|system"; exit 1; }
     [[ -L "${NODE_ROOT}/${major}" ]] || { info "Node ${major} is not installed"; return 0; }
     local dir; dir=$(readlink -f "${NODE_ROOT}/${major}")
@@ -317,6 +323,9 @@ _node_preset() {
         astro)      echo "ssr|npm run build|node ./dist/server/entry.mjs|" ;;
         remix)      echo "ssr|npm run build|npm run start|" ;;
         vite)       echo "spa|npm run build||dist" ;;
+        # Laravel Rust (cipi app create --rust, lib/rust.sh): the build is the
+        # frontend's; the server is the binary the recipe compiles.
+        laravel-rust) echo "ssr|npm run build|bin/app|" ;;
         *) return 1 ;;
     esac
 }
@@ -334,6 +343,16 @@ _node_valid_start() {
         fi
     done
     (( n >= 2 && n <= 12 ))
+}
+
+# The start command of an app of a given framework. A Laravel Rust app starts
+# its own binary and nothing else: bin/app is not a setting.
+_node_start_ok() {   # <command> [framework]
+    if [[ "${2:-}" == "laravel-rust" ]]; then
+        [[ "$1" == "bin/app" ]]
+        return
+    fi
+    _node_valid_start "$1"
 }
 
 # Build output served by nginx: a directory inside the release, never its root.
@@ -369,6 +388,14 @@ _node_resolve_create_opts() {
     NODE_OPT_START="${ARG_start:-${p_start:-npm run start}}"
     NODE_OPT_OUTPUT="${ARG_output:-${p_output:-dist}}"
     NODE_OPT_HEALTH="${ARG_health_path:-/}"
+    if [[ "$fw" == "laravel-rust" ]]; then
+        # A server, its binary, and the health route every Laravel Rust app has.
+        [[ "$NODE_OPT_MODE" == "ssr" ]] || { error "A Laravel Rust app is a server: --node=${NODE_OPT_MODE} does not apply"; return 1; }
+        [[ -z "${ARG_start:-}" && -z "${ARG_output:-}" ]] \
+            || { error "--start and --output are not for Laravel Rust apps: the app starts the binary Cipi builds (bin/app)"; return 1; }
+        NODE_OPT_START="bin/app"
+        NODE_OPT_HEALTH="${ARG_health_path:-/up}"
+    fi
     local server_default; server_default=$(node_default_major)
     NODE_OPT_VERSION="${ARG_node_version:-${server_default:-$NODE_DEFAULT_MAJOR}}"
 
@@ -377,7 +404,7 @@ _node_resolve_create_opts() {
     _validate_node_build_cmd "$NODE_OPT_BUILD" && [[ -n "$NODE_OPT_BUILD" ]] \
         || { error "Invalid --build. Use npm/npx/yarn/pnpm/bun/node and safe characters only."; return 1; }
     if [[ "$NODE_OPT_MODE" == "ssr" ]]; then
-        _node_valid_start "$NODE_OPT_START" \
+        _node_start_ok "$NODE_OPT_START" "$fw" \
             || { error "Invalid --start. A runner (node npm npx pnpm yarn bun) and plain arguments, no shell syntax."; return 1; }
         _node_valid_health "$NODE_OPT_HEALTH" || { error "Invalid --health-path"; return 1; }
         NODE_OPT_OUTPUT=""
@@ -421,7 +448,12 @@ _node_state_write() {
         domain: $h,
         active: ($cur.active // -1),
         releases: ($cur.releases // ["", ""])
-    }')
+    } + (if .node_framework == "laravel-rust"
+         then {framework: "laravel-rust", queue: ((.rust_queue // false) == true),
+               ssr: ((.rust_ssr // false) == true),
+               reverb: ((.reverb // "") | tostring == "true"),
+               reverb_port: ((.reverb_port // "") | tostring)}
+         else {} end)')
     [[ -n "$state" ]] || return 1
     (umask 077; printf '%s\n' "$state" > "${NODE_STATE_DIR}/${app}.json")
 }
@@ -513,6 +545,13 @@ _node_nginx_vhost() {
     if [[ "$mode" == "ssr" ]]; then
         _ensure_nginx_octane_map
         _node_upstream_ensure "$app"
+        # Laravel Rust with Reverb on (cipi app reverb): the Pusher paths go
+        # to the Reverb server, as they do for a Laravel app.
+        local reverb=""
+        if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && declare -f _nginx_reverb_location_block >/dev/null 2>&1; then
+            reverb=$(_nginx_reverb_location_block "$app")
+            [[ -n "$reverb" ]] && reverb+=$'\n'
+        fi
         cat > "/etc/nginx/sites-available/${app}" <<EOF
 ${www_block}server {
     listen 80;
@@ -522,7 +561,7 @@ ${www_block}server {
     access_log /var/log/cipi-apps/${app}/nginx-access.log;
     error_log /var/log/cipi-apps/${app}/nginx-error.log;
     client_max_body_size 64M;
-${webhook}${routes}    location / {
+${webhook}${reverb}${routes}    location / {
 ${auth}        proxy_pass http://cipi_node_${app};
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -616,7 +655,16 @@ _node_recipe_config_write() {
 _node_desired_from_yml() {
     local app="$1" nj="$2" cur fw preset="" p_mode="" p_build="" p_start="" p_output=""
     cur=$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')
+    # A Laravel Rust app is a server that starts its own binary: cipi.yml may
+    # set the Node of its frontend build, the build command and the health
+    # path — not what kind of app it is.
+    if [[ "$(jq -r '.node_framework // empty' <<< "$cur")" == "laravel-rust" ]]; then
+        local bad
+        bad=$(jq -r '[keys[] | select(. == "mode" or . == "start" or . == "output" or . == "framework")] | join(", ")' <<< "$nj")
+        [[ -z "$bad" ]] || { error "node.${bad%%,*} is not for a Laravel Rust app (version, build and health_path are)"; return 1; }
+    fi
     fw=$(jq -r '.framework // empty' <<< "$nj")
+    [[ "$fw" != "laravel-rust" ]] || { error "node.framework: a Laravel Rust app is made with cipi app create --rust, not from cipi.yml"; return 1; }
     if [[ -n "$fw" ]]; then
         preset=$(_node_preset "$fw") || { error "node.framework '${fw}' is not one of: next nuxt sveltekit astro remix vite"; return 1; }
         IFS='|' read -r p_mode p_build p_start p_output <<< "$preset"
@@ -641,7 +689,8 @@ _node_desired_from_yml() {
     _node_valid_major "$version" || { error "node.version must be an even (LTS) major such as 22 or 24"; return 1; }
     { _validate_node_build_cmd "$build" && [[ -n "$build" ]]; } || { error "node.build: npm/npx/yarn/pnpm/bun/node and safe characters only"; return 1; }
     if [[ "$mode" == "ssr" ]]; then
-        _node_valid_start "$start" || { error "node.start: a Node runner (node npm npx pnpm yarn bun) and plain arguments"; return 1; }
+        _node_start_ok "$start" "$(jq -r '.node_framework // empty' <<< "$cur")" \
+            || { error "node.start: a Node runner (node npm npx pnpm yarn bun) and plain arguments"; return 1; }
         _node_valid_health "$health" || { error "node.health_path is not a valid path"; return 1; }
     else
         _node_valid_output "$output" || { error "node.output: a directory inside the repository, e.g. dist"; return 1; }
@@ -674,10 +723,11 @@ _node_desired_diff() {
 node_app_cleanup() {
     local app="$1"
     [[ -f "${NODE_STATE_DIR}/${app}.json" ]] && _node_switch "$app" --stop >/dev/null 2>&1 || true
-    supervisorctl stop "${app}-node-blue" "${app}-node-green" >/dev/null 2>&1 || true
+    supervisorctl stop "${app}-node-blue" "${app}-node-green" "${app}-queue" "${app}-ssr" "${app}-reverb" >/dev/null 2>&1 || true
     rm -f "/etc/supervisor/conf.d/${app}-node.conf"
     rm -f "/etc/nginx/conf.d/cipi-node-${app}.conf"
     rm -f "${NODE_STATE_DIR}/${app}.json"
+    rm -f "/var/lib/cipi/rust/${app}.toolchain"
 }
 
 # ── per-app commands ──────────────────────────────────────────

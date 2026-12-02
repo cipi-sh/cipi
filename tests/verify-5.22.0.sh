@@ -683,7 +683,7 @@ done && pass "the panel's sudoers: on, off and the state of each, spelled out"
 ! grep -E 'cipi nginx http[23] (on|off) ?\*|cipi nginx http[23] \*' "$SUD" >/dev/null && pass "…nothing after them (no --force from the panel)" || fail "sudoers wildcard"
 grep -q '_help_cmd "cipi nginx http2 on"' "${ROOT}/cipi" && grep -q '_help_cmd "cipi nginx http3 on"' "${ROOT}/cipi" && grep -q '_help_cmd "cipi nginx http2|http3 status"' "${ROOT}/cipi" \
     && pass "cipi help nginx lists them" || fail "help"
-grep -q 'sub="show edit set reset http2 http3 real-ip default-server upgrade security"' "${LIB}/completion.sh" && grep -q 'http2|http3)    sub="on off status"' "${LIB}/completion.sh" && pass "completion: http2, http3 and their actions" || fail "completion"
+grep -q 'sub="show edit set reset http2 http3 real-ip default-server upgrade security' "${LIB}/completion.sh" && grep -q 'http2|http3)    sub="on off status"' "${LIB}/completion.sh" && pass "completion: http2, http3 and their actions" || fail "completion"
 
 # ── setup.sh installs neither ────────────────────────────────
 ! grep -qE 'cipi-http[23]\.conf|listen[^;]*quic|^[[:space:]]*http2 on' "${ROOT}/setup.sh" && pass "setup.sh installs neither: a new server is HTTP/1.1 over TLS" || fail "setup.sh turns one on"

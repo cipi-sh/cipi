@@ -38,9 +38,10 @@ echo "-- nginx denies cipi.yml"
 grep -q '_nginx_cipi_yml_deny_block' "${LIB}/app.sh" \
     && pass "helper _nginx_cipi_yml_deny_block exists" || fail "no deny helper"
 # Three vhost flavours (custom / octane / php-fpm) must all emit it.
+# 5.23.0: and the WordPress and Symfony templates.
 n=$(grep -c '${cipi_yml_deny}' "${LIB}/app.sh" || true)
-[[ "$n" -eq 3 ]] && pass "all three vhost templates include the deny" \
-    || fail "expected 3 \${cipi_yml_deny} insertions, got ${n}"
+[[ "$n" -eq 5 ]] && pass "every PHP vhost template includes the deny" \
+    || fail "expected 5 \${cipi_yml_deny} insertions, got ${n}"
 # 5.8.0 widened the pattern to the per-environment cipi-<env>.yml as well.
 grep -qF 'cipi(-[a-z0-9_-]+)?\.ya?ml$' "${LIB}/app.sh" \
     && pass "deny matches cipi.yml and cipi.yaml (any path, any case)" \

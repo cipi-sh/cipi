@@ -153,7 +153,7 @@ _app_docroot_clean() {   # <docroot as given>
 # the engine (--engine=, a menu at a terminal with two engines installed, the
 # server's default) and that no database of that name is there — --db makes
 # one, it does not take one over. Sets APP_CREATE_DB_ENGINE; 1 with the reason.
-_app_create_db_check() {   # <laravel|custom|node> <app> <database>
+_app_create_db_check() {   # <laravel|custom|node|wordpress|symfony> <app> <database>
     local app_type="$1" app="$2" name="$3" engine="${ARG_engine:-}"
     APP_CREATE_DB_ENGINE=""
     if [[ "$app_type" == "laravel" ]]; then
@@ -166,6 +166,14 @@ _app_create_db_check() {   # <laravel|custom|node> <app> <database>
         return 1
     }
     db_ensure_engine_state
+    # WordPress speaks MySQL only: no menu, and PostgreSQL is refused.
+    if [[ "$app_type" == "wordpress" ]]; then
+        if [[ -n "$engine" && "$engine" != "true" ]]; then
+            engine=$(db_normalize_engine "$engine") || { error "Invalid engine. Use: mariadb"; return 1; }
+            [[ "$engine" == "mariadb" ]] || { error "WordPress runs on $(db_mysql_label) only — --engine=mariadb, or leave it out"; return 1; }
+        fi
+        engine="mariadb"
+    fi
     if [[ -z "$engine" || "$engine" == "true" ]]; then
         engine=""
         if [[ -t 0 ]] && db_engine_is_installed mariadb && db_engine_is_installed pgsql; then
@@ -211,20 +219,84 @@ app_create() {
     local db_engine="${ARG_engine:-}"
     local octane_server="" octane_port="" valkey_port=""
 
+    # WordPress and Symfony, deployed in releases (lib/frameworks.sh):
+    # --wordpress, --symfony, or --framework=wordpress|symfony — the Node
+    # frameworks (--framework=next, vite…) stay Node's.
+    local php_fw=""
+    case "${ARG_framework:-}" in
+        wordpress|symfony) php_fw="$ARG_framework"; unset ARG_framework ;;
+    esac
+    if [[ "${ARG_wordpress:-}" == "true" ]]; then
+        [[ "$php_fw" == "symfony" ]] && { error "--wordpress and --symfony exclude each other"; exit 1; }
+        php_fw="wordpress"
+    fi
+    if [[ "${ARG_symfony:-}" == "true" ]]; then
+        [[ "$php_fw" == "wordpress" ]] && { error "--wordpress and --symfony exclude each other"; exit 1; }
+        php_fw="symfony"
+    fi
+
+    # Symfony: Messenger workers made with the app — --worker (the async
+    # transport of Symfony's recipe) or --worker=high,async — and the
+    # Scheduler's, which is a transport too: --scheduler (scheduler_default)
+    # or --scheduler=reports. Later: cipi worker add|remove.
+    local sf_workers=() sf_x sf_list
+    if [[ "$php_fw" == "symfony" ]]; then
+        if [[ -n "${ARG_worker+x}" && "${ARG_worker}" != "false" ]]; then
+            sf_list="${ARG_worker}"; [[ "$sf_list" == "true" || -z "$sf_list" ]] && sf_list="async"
+            for sf_x in ${sf_list//,/ }; do
+                [[ "$sf_x" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$ ]] || { error "Invalid --worker '${sf_x}': a Messenger transport name, e.g. async"; exit 1; }
+                sf_workers+=("$sf_x")
+            done
+        fi
+        if [[ -n "${ARG_scheduler+x}" && "${ARG_scheduler}" != "false" ]]; then
+            sf_list="${ARG_scheduler}"; [[ "$sf_list" == "true" || -z "$sf_list" ]] && sf_list="default"
+            for sf_x in ${sf_list//,/ }; do
+                [[ "$sf_x" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,50}$ ]] || { error "Invalid --scheduler '${sf_x}': the name of a schedule, e.g. default"; exit 1; }
+                sf_workers+=("scheduler_${sf_x}")
+            done
+        fi
+    elif [[ -n "${ARG_worker+x}" ]]; then
+        error "--worker is for Symfony apps (--symfony): a Laravel app has its default worker, and more with cipi worker add"; exit 1
+    fi
+
+    # Laravel Rust (lib/rust.sh): --rust, or --framework=laravel-rust — a
+    # server compiled from the repository, on the blue/green slots of the
+    # Node family.
+    local is_rust=false
+    [[ "${ARG_rust:-}" == "true" || "${ARG_framework:-}" == "laravel-rust" ]] && is_rust=true
+    if [[ "$is_rust" == true ]]; then
+        [[ -z "$php_fw" && "$is_custom" != "true" && -z "${ARG_octane+x}" ]] \
+            || { error "--rust cannot be combined with --custom, --octane, --wordpress or --symfony"; exit 1; }
+        case "${ARG_framework:-laravel-rust}" in
+            laravel-rust) ;;
+            *) error "--rust cannot be combined with --framework=${ARG_framework}"; exit 1 ;;
+        esac
+        case "${ARG_node:-ssr}" in
+            ssr|true) ;;
+            *) error "--rust cannot be combined with --node=${ARG_node}: a Laravel Rust app is a server"; exit 1 ;;
+        esac
+        ARG_node="ssr"; ARG_framework="laravel-rust"
+    fi
+
     # Wizard, first step: what kind of app. Asked on a terminal when no flag
-    # already says it (--custom, --octane, --node, --framework); the panel API
-    # passes flags and never sees a menu.
-    if [[ -t 0 && "$is_custom" != "true" && -z "${ARG_octane+x}" && -z "${ARG_node+x}" && -z "${ARG_framework:-}" ]]; then
+    # already says it (--custom, --octane, --node, --framework, --wordpress,
+    # --symfony, --rust); the panel API passes flags and never sees a menu.
+    if [[ -t 0 && "$is_custom" != "true" && -z "${ARG_octane+x}" && -z "${ARG_node+x}" && -z "${ARG_framework:-}" && -z "$php_fw" ]]; then
         local kind
         read_choice "App type" "laravel" kind \
             "laravel|Laravel — PHP-FPM or Octane, database, queue worker, scheduler" \
+            "rust|Laravel Rust (beta) — compiled on deploy, blue/green, database, queue worker, scheduler" \
+            "wordpress|WordPress — from Git, zero-downtime releases, uploads kept across deploys" \
+            "symfony|Symfony — from Git, zero-downtime releases, Doctrine migrations" \
             "custom|Plain PHP or static site — Git optional (SFTP only without it)" \
             "spa|Node, client-side app — Vite + React/Vue/Svelte, built and served by nginx" \
             "static|Node, pre-rendered site — Astro, Nuxt generate, Next export" \
             "ssr|Node, server-rendered — Next, Nuxt, SvelteKit, Astro, Remix; blue/green deploys"
         case "$kind" in
-            custom)         is_custom="true" ;;
-            spa|static|ssr) ARG_node="$kind" ;;
+            custom)            is_custom="true" ;;
+            wordpress|symfony) php_fw="$kind" ;;
+            spa|static|ssr)    ARG_node="$kind" ;;
+            rust)              is_rust=true; ARG_node="ssr"; ARG_framework="laravel-rust" ;;
         esac
         if [[ "$kind" == "laravel" ]]; then
             local runtime
@@ -238,7 +310,7 @@ app_create() {
                 "vite|Vite — React, Vue, Svelte (npm run build → dist)" \
                 "none|Other — npm run build → dist"
             [[ "$fw" != "none" ]] && ARG_framework="$fw"
-        elif [[ "$kind" == "ssr" ]]; then
+        elif [[ "$kind" == "ssr" && "$is_rust" != true ]]; then
             local fw
             read_choice "Framework" "next" fw \
                 "next|Next.js" "nuxt|Nuxt" "sveltekit|SvelteKit" "astro|Astro (server output)" "remix|Remix" \
@@ -254,9 +326,16 @@ app_create() {
         fi
     fi
 
-    # App type: laravel (default), custom, or node
+    # App type: laravel (default), custom, wordpress, symfony, or node
     local app_type="laravel"
     [[ "$is_custom" == "true" ]] && app_type="custom"
+    if [[ -n "$php_fw" ]]; then
+        [[ "$is_custom" == "true" || -n "${ARG_octane+x}" || -n "${ARG_node+x}" || -n "${ARG_framework:-}" ]] && {
+            error "--${php_fw} cannot be combined with --custom, --octane, --node or a Node --framework"; exit 1; }
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/frameworks.sh"
+        app_type="$php_fw"
+    fi
 
     # Valkey: an instance of its own (default) or the server's shared one.
     case "${ARG_valkey:-own}" in
@@ -284,6 +363,28 @@ app_create() {
             error "--node cannot be combined with --custom or --octane"; exit 1; }
         _node_resolve_create_opts || exit 1
         app_type="node"
+    fi
+    # Laravel Rust: a queue worker and the scheduler unless told otherwise,
+    # as a Laravel app has them.
+    local rust_queue=false rust_scheduler=false rust_ssr=false
+    if [[ "$is_rust" == true ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/rust.sh"
+        rust_queue=true; rust_scheduler=true
+        [[ "${ARG_no_queue:-}" == "true" ]] && rust_queue=false
+        [[ "${ARG_no_scheduler:-}" == "true" ]] && rust_scheduler=false
+        # --ssr: Inertia's server-side rendering, a Node process beside the app.
+        if [[ -n "${ARG_ssr+x}" ]]; then
+            rust_ssr=$(rust_bool "${ARG_ssr}") || { error "--ssr, --ssr=on or --ssr=off"; exit 1; }
+        fi
+        if [[ "$rust_ssr" == true ]]; then
+            local ssr_holder; ssr_holder=$(rust_ssr_holder)
+            [[ -z "$ssr_holder" ]] || { error "$(rust_ssr_taken_msg "$ssr_holder")"; exit 1; }
+            # The frontend build that also writes bootstrap/ssr/, unless --build names another.
+            [[ -n "${ARG_build:-}" ]] || NODE_OPT_BUILD="$RUST_SSR_BUILD"
+        fi
+    elif [[ "${ARG_no_queue:-}" == "true" || "${ARG_no_scheduler:-}" == "true" || -n "${ARG_ssr+x}" ]]; then
+        error "--no-queue, --no-scheduler and --ssr are for Laravel Rust apps (--rust)"; exit 1
     fi
 
     # Database engine (Laravel only) — chosen right after the type, before the
@@ -320,6 +421,12 @@ app_create() {
         [[ -z "$repository" ]] && read_input "Git repository URL (SSH)" "" repository
     fi
     [[ "$app_type" == "laravel" && -z "$repository" ]] && { error "Git repository is required for Laravel apps"; exit 1; }
+    if [[ -n "$php_fw" && -z "$repository" ]]; then
+        error "Git repository is required for $(fw_label "$php_fw") apps: each deploy is a release of it"
+        echo "  A site uploaded over SFTP, with no repository, is a custom app: cipi app create --custom"
+        exit 1
+    fi
+    [[ "$is_rust" == true && -z "$repository" ]] && { error "Git repository is required for Laravel Rust apps: each deploy builds a release of it"; exit 1; }
     [[ "$app_type" == "node" && -z "$repository" ]] && { error "Git repository is required for Node apps"; exit 1; }
     if [[ "$app_type" == "custom" && -z "$repository" ]]; then
         branch=""
@@ -342,7 +449,7 @@ app_create() {
     # cipi app edit --node-build. Node apps declare theirs as --build; custom
     # apps have no build step.
     local node_build="${ARG_node_build:-}"
-    if [[ "$app_type" == "laravel" ]]; then
+    if [[ "$app_type" == "laravel" || -n "$php_fw" ]]; then
         if [[ -z "${ARG_node_build+x}" && -t 0 ]]; then
             echo -e "  Asset build on every deploy, e.g. ${CYAN}npm ci && npm run build${NC} — empty for none"
             read_input "Build command" "" node_build
@@ -350,7 +457,7 @@ app_create() {
         _validate_node_build_cmd "$node_build" || {
             error "Invalid build command. Use npm/npx/yarn/pnpm/bun/node and safe characters only."; exit 1; }
     elif [[ -n "$node_build" ]]; then
-        error "--node-build is for Laravel apps (Node apps take --build=; custom apps have no build step)"; exit 1
+        error "--node-build is for Laravel apps, and WordPress and Symfony ones (Node apps take --build=; custom apps have no build step)"; exit 1
     fi
 
     # Custom app: docroot only (Nginx always uses index.php)
@@ -369,6 +476,27 @@ app_create() {
         }
     fi
 
+    # WordPress: the root of the repository, or web/ (Bedrock). Symfony: public/.
+    if [[ -n "$php_fw" ]]; then
+        if [[ "$php_fw" == "wordpress" && -z "${ARG_docroot+x}" && -t 0 ]]; then
+            local wp_layout
+            read_choice "WordPress layout" "classic" wp_layout \
+                "classic|WordPress at the root of the repository (wp-config.php written by Cipi)" \
+                "bedrock|Bedrock (roots.io) — served from web/, configured by .env"
+            [[ "$wp_layout" == "bedrock" ]] && ARG_docroot="web"
+        fi
+        if [[ -n "${ARG_docroot+x}" && "${ARG_docroot}" != "true" ]]; then
+            docroot=$(_app_docroot_clean "${ARG_docroot}") || {
+                error "Invalid docroot. A folder inside the repository: public, web — or / for its root"; exit 1; }
+        else
+            docroot=$(fw_default_docroot "$php_fw")
+        fi
+        if [[ "$php_fw" == "wordpress" && -n "$docroot" ]] && ! fw_wp_is_bedrock "$docroot"; then
+            error "A WordPress app is served from the root of its repository, or from web/ (Bedrock): --docroot=web"
+            exit 1
+        fi
+    fi
+
     # A new database for a custom or a Node app: --db=NAME (--db alone: the
     # app's name), or asked at a terminal — the WordPress of a custom app needs
     # one, and until now it took a second command (cipi db create --name=NAME
@@ -379,6 +507,11 @@ app_create() {
         if [[ -n "${ARG_db+x}" ]]; then
             db_new="${ARG_db}"
             [[ "$db_new" == "true" ]] && db_new="$app_user"
+        elif [[ "$app_type" == "wordpress" || "$app_type" == "symfony" || "$is_rust" == true ]]; then
+            # WordPress cannot run without one, a Laravel Rust app keeps its
+            # sessions, cache and queue in one, and a Symfony app gets what a
+            # Laravel app gets: named after the app, unless --db= or --no-db.
+            db_new="$app_user"
         elif [[ "$app_type" != "laravel" && -t 0 ]]; then
             read_input "New database for this app — its name, or empty for none" "" db_new
         fi
@@ -424,9 +557,12 @@ app_create() {
         if ! node_is_installed "$NODE_OPT_VERSION"; then
             _node_install_major "$NODE_OPT_VERSION" || exit 1
         fi
+        if [[ "$is_rust" == true ]]; then
+            rust_install || exit 1
+        fi
     fi
 
-    echo ""; info "Creating '${app_user}' (${app_type}${octane_server:+, octane=${octane_server}})..."; echo ""
+    echo ""; info "Creating '${app_user}' ($([[ "$is_rust" == true ]] && echo laravel-rust || echo "$app_type")${octane_server:+, octane=${octane_server}})..."; echo ""
 
     local user_pass db_pass webhook_token app_key home url_host
     # A wildcard primary is a valid nginx server_name but not a hostname, so
@@ -438,9 +574,11 @@ app_create() {
         db_pass=$(generate_password 40)
         webhook_token=$(generate_token)
         app_key=$(generate_app_key)
-    elif [[ "$app_type" == "node" ]]; then
+    elif [[ "$app_type" == "node" || -n "$php_fw" ]]; then
         webhook_token=$(generate_token)
         app_key=""
+        # Laravel Rust reads the same kind of key: base64 of 32 random bytes.
+        [[ "$is_rust" == true ]] && app_key=$(generate_app_key)
     else
         webhook_token=""
         app_key=""
@@ -473,8 +611,14 @@ app_create() {
             # its own, so the site that is uploaded replaces it by being there.
             _app_coming_soon_install "$home" "$docroot" "$domain"
         fi
+    elif [[ -n "$php_fw" ]]; then
+        # shared/ (.env, the uploads, var/log…) is written by the app user once the home is its own, below.
+        mkdir -p "${home}"/{shared,logs,.ssh,.deployer,.cipi}
     elif [[ "$app_type" == "laravel" ]]; then
         mkdir -p "${home}"/{shared/storage/{app/public,framework/{cache/data,sessions,views},logs},logs,.ssh,.deployer}
+    elif [[ "$is_rust" == true ]]; then
+        # shared/.env is written once the database is there, below (step 5).
+        mkdir -p "${home}"/{shared/storage/{app,logs},logs,.ssh,.deployer,.cipi}
     elif [[ "$app_type" == "node" ]]; then
         mkdir -p "${home}"/{shared,logs,.ssh,.deployer,.cipi}
         # Read at build time (Vite/Next/Astro load .env from the release) and,
@@ -488,7 +632,9 @@ NODE_ENV=production
 CIPI_ENV=${env_label}
 ENV
     fi
-    if [[ "$app_type" == "node" ]]; then
+    if [[ "$is_rust" == true ]]; then
+        rust_bashrc "$app_user" "$NODE_OPT_VERSION" "$php_ver" > "${home}/.bashrc"
+    elif [[ "$app_type" == "node" ]]; then
         cat > "${home}/.bashrc" <<BASH
 export PATH="${NODE_ROOT}/${NODE_OPT_VERSION}/bin:/usr/local/bin:\$PATH"
 alias ll='ls -al'
@@ -501,6 +647,18 @@ export PATH="/usr/local/bin:\$PATH"
 alias ll='ls -al'
 alias php='/usr/bin/php${php_ver}'
 alias composer='/usr/bin/php${php_ver} /usr/local/bin/composer'
+alias deploy='/usr/bin/php${php_ver} /usr/local/bin/dep deploy -f ${home}/.deployer/deploy.php'
+PS1='\[\033[0;32m\]\u\[\033[0m\]@\h:\[\033[0;34m\]\w\[\033[0m\]\$ '
+BASH
+    elif [[ -n "$php_fw" ]]; then
+        local fw_alias=""
+        [[ "$php_fw" == "symfony" ]] && fw_alias="alias console='php ${home}/current/bin/console'"
+        cat > "${home}/.bashrc" <<BASH
+export PATH="/usr/local/bin:\$PATH"
+alias ll='ls -al'
+alias php='/usr/bin/php${php_ver}'
+alias composer='/usr/bin/php${php_ver} /usr/local/bin/composer'
+${fw_alias}
 alias deploy='/usr/bin/php${php_ver} /usr/local/bin/dep deploy -f ${home}/.deployer/deploy.php'
 PS1='\[\033[0;32m\]\u\[\033[0m\]@\h:\[\033[0;34m\]\w\[\033[0m\]\$ '
 BASH
@@ -538,7 +696,7 @@ BASH
     success "Deploy key"
 
     # 3b. Git provider integration (auto-add deploy key; webhook only for Laravel)
-    if [[ "$app_type" == "laravel" || "$app_type" == "node" ]]; then
+    if [[ "$app_type" == "laravel" || "$app_type" == "node" || -n "$php_fw" ]]; then
         git_setup_repo "$app_user" "$repository" "$url_host" "$webhook_token" "$deploy_key"
     else
         git_setup_repo "$app_user" "$repository" "$url_host" "" "$deploy_key" "skip_webhook"
@@ -626,6 +784,60 @@ ENV
         success ".env with DB${redis_env:+, Valkey${valkey_port:+ (own instance, 127.0.0.1:${valkey_port})}} + webhook"
     fi
 
+    # 5b. WordPress / Symfony: shared/ — the .env every release reads, the
+    # folders that outlive a release, and (classic WordPress) wp-config.php.
+    # Written by the app user, in its own home (app_write, lib/common.sh).
+    if [[ -n "$php_fw" ]]; then
+        step "shared/..."
+        fw_make_shared_dirs "$app_user" "$php_fw" "$docroot"
+        if [[ "$php_fw" == "wordpress" ]]; then
+            fw_wordpress_env "$app_user" "$url_host" "$env_label" "$docroot" "${db_new:-}" "${db_new_pass:-}" "" "$php_ver" "$branch" \
+                | app_write "$app_user" "${home}/shared/.env" 640
+            if ! fw_wp_is_bedrock "$docroot"; then
+                fw_wordpress_config "$app_user" "$docroot" | app_write "$app_user" "${home}/shared/wp-config.php" 640
+            fi
+            # `wp` (cipi package install wp-cli) on the live release, from anywhere.
+            app_mkdir "$app_user" "${home}/.wp-cli"
+            fw_wp_cli_config "$app_user" "$docroot" | app_write "$app_user" "${home}/.wp-cli/config.yml"
+            success "shared/: .env$(fw_wp_is_bedrock "$docroot" || echo ", wp-config.php"), $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
+        else
+            # A Valkey of its own, as a Laravel app gets (lib/valkey.sh); the
+            # server's shared one with --valkey=shared or when an instance
+            # cannot be started; none on a server without Valkey.
+            local sf_vport="" sf_vpass=""
+            if [[ "${ARG_valkey:-own}" != "shared" && -f "${CIPI_LIB}/valkey.sh" ]]; then
+                # shellcheck source=/dev/null
+                source "${CIPI_LIB}/valkey.sh"
+                if valkey_available; then
+                    if valkey_instance_create "$app_user"; then
+                        valkey_port="$VALKEY_NEW_PORT"; sf_vport="$VALKEY_NEW_PORT"; sf_vpass="$VALKEY_NEW_PASS"
+                    else
+                        warn "Could not start a Valkey instance for '${app_user}' — it gets the shared one"
+                    fi
+                fi
+            fi
+            if [[ -z "$sf_vport" ]]; then
+                sf_vpass=$(vault_read server.json 2>/dev/null | jq -r '.valkey_password // .redis_password // empty' 2>/dev/null || true)
+                [[ -n "$sf_vpass" ]] && sf_vport=6379
+            fi
+            fw_symfony_env "$app_user" "$url_host" "$env_label" "${db_new_engine:-}" "${db_new:-}" "${db_new_pass:-}" \
+                "$php_ver" "$branch" "$sf_vport" "$sf_vpass" "$([[ -n "${db_new:-}" ]] && fw_db_server_version "${db_new_engine:-}")" \
+                | app_write "$app_user" "${home}/shared/.env" 640
+            success "shared/: .env (the release's .env.local)${db_new:+ with DATABASE_URL}${sf_vport:+, Valkey${valkey_port:+ (own instance, 127.0.0.1:${valkey_port})}}, $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
+        fi
+    fi
+
+    # 5c. Laravel Rust: shared/.env — the key, the URL and, with the database
+    # made above, its DATABASE_URL. Written by the app user, in its own home.
+    if [[ "$is_rust" == true ]]; then
+        step ".env..."
+        local rust_db_url=""
+        [[ -n "$db_new" ]] && rust_db_url=$(rust_database_url "$db_new_engine" "$db_new" "$db_new" "$db_new_pass")
+        rust_env "$app_user" "$url_host" "$env_label" "$app_key" "$rust_db_url" "$rust_ssr" \
+            | app_write "$app_user" "${home}/shared/.env" 640
+        success ".env$([[ -n "$rust_db_url" ]] && echo " with DATABASE_URL ($(rust_database_feature "$rust_db_url"))")"
+    fi
+
     # 6. PHP-FPM pool (Laravel and custom) — skipped for Octane apps
     if [[ -n "$octane_server" ]]; then
         step "PHP-FPM pool..."
@@ -636,6 +848,12 @@ ENV
         _node_webhook_pool "$app_user" "$php_ver"
         reload_php_fpm "$php_ver"
         success "PHP-FPM ${php_ver} (webhook only)"
+    elif [[ -n "$php_fw" ]]; then
+        step "PHP-FPM pool..."
+        fw_webhook_install_receiver || { error "Missing ${CIPI_LIB}/cipi-webhook.php"; exit 1; }
+        _create_fpm_pool "$app_user" "$php_ver" "$php_fw"
+        reload_php_fpm "$php_ver"
+        success "PHP-FPM ${php_ver} (+ Git webhook)"
     elif [[ "$app_type" == "laravel" || "$app_type" == "custom" ]]; then
         step "PHP-FPM pool..."
         _create_fpm_pool "$app_user" "$php_ver"
@@ -659,8 +877,26 @@ ENV
             + (if $mode == "ssr" then {node_start: $start, node_health: $health,
                                         node_ports: ($ports | split(" ") | map(tonumber))}
                else {node_output: $output} end)')"
+        if [[ "$is_rust" == true ]]; then
+            # The worker and the scheduler; migrations on deploy only with a
+            # database; and an hour for the first release build of every crate.
+            app_set_json "$app_user" rust_queue "$rust_queue"
+            app_set_json "$app_user" rust_scheduler "$rust_scheduler"
+            [[ "$rust_ssr" == true ]] && app_set_json "$app_user" rust_ssr true
+            # A string, as deploy-config writes it: app_get reads a JSON false as unset.
+            [[ -n "$db_new" ]] || app_set "$app_user" deploy_migrate "false"
+            deploy_timeout_set "$app_user" build 3600 || true
+        fi
         _node_state_write "$app_user"
         _node_webhook_config "$app_user"
+    elif [[ -n "$php_fw" ]]; then
+        app_save "$app_user" "$(jq -n \
+            --arg user "$app_user" --arg domain "$domain" --arg repo "$repository" --arg branch "$branch" \
+            --arg env "$env_label" --arg php "$php_ver" --arg fw "$php_fw" --arg docroot "$docroot" \
+            --arg wt "$webhook_token" --arg created "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '
+            {user: $user, domain: $domain, aliases: [], repository: $repo, branch: $branch, env: $env, php: $php,
+             custom: true, framework: $fw, docroot: $docroot, webhook_token: $wt, created_at: $created}')"
+        fw_webhook_config "$app_user"
     elif [[ "$app_type" == "custom" ]]; then
         app_save "$app_user" "$(cat <<JSON
 {
@@ -771,6 +1007,16 @@ JSON
             reload_supervisor
             success "Worker (default queue)"
         fi
+    elif [[ "$php_fw" == "symfony" && ${#sf_workers[@]} -gt 0 ]]; then
+        local sf_t
+        for sf_t in "${sf_workers[@]}"; do
+            _create_supervisor_messenger_worker "$app_user" "$php_ver" "$sf_t"
+        done
+        reload_supervisor
+        success "Messenger worker$([[ ${#sf_workers[@]} -gt 1 ]] && echo s): ${sf_workers[*]} — started by the first deploy"
+    elif [[ "$is_rust" == true ]]; then
+        reload_supervisor
+        success "Blue/green slots on 127.0.0.1:${node_ports/ /, }$([[ "$rust_queue" == true ]] && echo " + queue worker")$([[ "$rust_ssr" == true ]] && echo " + Inertia SSR") — started by the first deploy"
     elif [[ "$app_type" == "node" && "$NODE_OPT_MODE" == "ssr" ]]; then
         reload_supervisor
         success "Blue/green slots on 127.0.0.1:${node_ports/ /, } — started by the first deploy"
@@ -784,12 +1030,18 @@ JSON
     if [[ "$app_type" == "custom" ]]; then
         crontab -u "$app_user" -r 2>/dev/null || true
         success "None"
+    elif [[ "$is_rust" == true ]]; then
+        rust_crontab_write "$app_user" "$php_ver"
+        if [[ "$rust_scheduler" == true ]]; then success "Scheduler + deploy trigger"; else success "Deploy trigger"; fi
     elif [[ "$app_type" == "node" ]]; then
         cat <<CRON | crontab -u "$app_user" -
 # Cipi deploy trigger (written by the webhook receiver)
 * * * * * test -f ${home}/.deploy-trigger && mv -f ${home}/.deploy-trigger ${home}/.deploy-trigger.run && /usr/local/bin/cipi-app-deploy ${app_user} ${php_ver} webhook >/dev/null 2>&1
 CRON
         success "Deploy trigger"
+    elif [[ -n "$php_fw" ]]; then
+        fw_crontab_write "$app_user" "$php_fw" "$php_ver" "$docroot"
+        if [[ "$php_fw" == "wordpress" ]]; then success "Deploy trigger + WordPress cron"; else success "Deploy trigger"; fi
     elif [[ "$app_type" == "laravel" ]]; then
         cat <<CRON | crontab -u "$app_user" -
 # Laravel Scheduler
@@ -804,6 +1056,9 @@ CRON
     step "Deployer..."
     if [[ -n "$octane_server" ]]; then
         _create_deployer_config_from_template "laravel-octane" "$app_user" "$repository" "$branch" "$php_ver"
+    elif [[ "$is_rust" == true ]]; then
+        _create_deployer_config_from_template "rust" "$app_user" "$repository" "$branch" "$php_ver"
+        _sync_node_build_script "$app_user"
     elif [[ "$app_type" == "node" ]]; then
         _create_deployer_config_from_template "node" "$app_user" "$repository" "$branch" "$php_ver"
         _sync_node_build_script "$app_user"
@@ -830,6 +1085,10 @@ SUDO
     if [[ "$app_type" == "node" ]]; then
         echo "${app_user} ALL=(root) NOPASSWD: /usr/local/bin/cipi-node-switch ${app_user} *" >> "/etc/sudoers.d/cipi-${app_user}"
     fi
+    # Laravel Rust: the toolchain rust-toolchain.toml pins, asked of root by the deploy.
+    if [[ "$is_rust" == true ]]; then
+        echo "${app_user} ALL=(root) NOPASSWD: /usr/local/bin/cipi-rust-toolchain ${app_user} *" >> "/etc/sudoers.d/cipi-${app_user}"
+    fi
     chmod 440 "/etc/sudoers.d/cipi-${app_user}"
     success "Permissions"
 
@@ -845,6 +1104,11 @@ SUDO
     echo -e "  PHP:        ${CYAN}${php_ver}${NC}"
     if [[ -n "$octane_server" ]]; then
         echo -e "  Runtime:    ${CYAN}Octane (${octane_server}) :${octane_port}${NC}"
+    elif [[ "$is_rust" == true ]]; then
+        echo -e "  Runtime:    ${CYAN}Laravel Rust — Rust $(rust_version), blue/green on 127.0.0.1:${node_ports/ /, }${NC}  ${DIM}(beta framework: experimental)${NC}"
+        echo -e "  Frontend:   ${CYAN}${NODE_OPT_BUILD}${NC}  ${DIM}(Node ${NODE_OPT_VERSION}; skipped without a package.json)${NC}"
+        echo -e "  Health:     ${CYAN}${NODE_OPT_HEALTH}${NC}"
+        echo -e "  Queue:      ${CYAN}$([[ "$rust_queue" == true ]] && echo "queue:work (Supervisor)" || echo "off")${NC}   Scheduler: ${CYAN}$([[ "$rust_scheduler" == true ]] && echo "schedule:run every minute" || echo "off")${NC}"
     elif [[ "$app_type" == "node" ]]; then
         echo -e "  Runtime:    ${CYAN}Node ${NODE_OPT_VERSION} — ${NODE_OPT_MODE}${NODE_OPT_FRAMEWORK:+ (${NODE_OPT_FRAMEWORK})}${NC}"
         echo -e "  Build:      ${CYAN}${NODE_OPT_BUILD}${NC}"
@@ -853,6 +1117,9 @@ SUDO
         else
             echo -e "  Output:     ${CYAN}${NODE_OPT_OUTPUT}${NC}"
         fi
+    elif [[ -n "$php_fw" ]]; then
+        echo -e "  Runtime:    ${CYAN}$(fw_label "$php_fw") — PHP-FPM, zero-downtime releases${NC}"
+        echo -e "  Docroot:    ${CYAN}${home}/current${docroot:+/${docroot}}${NC}  ${DIM}($(fw_wp_is_bedrock "$docroot" && [[ "$php_fw" == wordpress ]] && echo "Bedrock" || echo "the release being served"))${NC}"
     else
         echo -e "  Runtime:    ${CYAN}PHP-FPM${NC}"
     fi
@@ -905,14 +1172,53 @@ SUDO
             echo -e "        cipi ssl install ${app_user}"
             echo -e "  ${DIM}Add a repo later: cipi app edit ${app_user} --repository=<SSH-URL>${NC}"
         fi
-    elif [[ "$app_type" == "node" ]]; then
+    elif [[ "$app_type" == "node" || -n "$php_fw" ]]; then
         _app_summary_git "$app_user" "$url_host" "$webhook_token" "$repository" "$deploy_key" "Secret"
         _app_summary_repo_access "$app_user" "$branch"
         echo ""
-        echo -e "  ${BOLD}Next:${NC} cipi app env ${app_user}      ${DIM}(build and runtime variables)${NC}"
-        echo -e "        cipi deploy ${app_user}"
-        echo -e "        cipi ssl install ${app_user}"
-        [[ "$NODE_OPT_MODE" == "ssr" ]] && echo -e "  ${DIM}Each deploy starts the new release beside the old one and switches only once it answers on ${NODE_OPT_HEALTH}.${NC}"
+        if [[ "$php_fw" == "wordpress" ]]; then
+            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — DB, salts, WP_HOME (cipi app env ${app_user}); uploads in ~/shared/$(fw_shared_dirs wordpress "$docroot")${NC}"
+            fw_wp_is_bedrock "$docroot" || echo -e "              ${DIM}~/shared/wp-config.php reads that .env and replaces any wp-config.php of the repository${NC}"
+            echo -e "              ${DIM}Plugins, themes and core come from Git (or Composer): wp-admin does not install or update them${NC}"
+            if [[ -x /usr/local/bin/wp ]]; then
+                echo -e "  ${BOLD}WP-CLI${NC}      ${DIM}wp, as ${app_user}, works on the live release from any folder${NC}"
+            else
+                echo -e "  ${BOLD}WP-CLI${NC}      ${DIM}cipi package install wp-cli — then wp, as ${app_user}, works on the live release${NC}"
+            fi
+            echo ""
+        elif [[ "$php_fw" == "symfony" ]]; then
+            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — each release's .env.local (cipi app env ${app_user}); ~/shared/var/log, ~/shared/var/sessions${NC}"
+            echo -e "              ${DIM}APP_SECRET, DEFAULT_URI$([[ -n "$db_new" ]] && echo ", DATABASE_URL, MESSENGER_TRANSPORT_DSN (the database)")$([[ -n "${sf_vport:-}" ]] && echo ", REDIS_URL"), MAILER_DSN (nothing is sent until you set it)${NC}"
+            if [[ ${#sf_workers[@]} -gt 0 ]]; then
+                echo -e "  ${BOLD}Workers${NC}     ${DIM}messenger:consume ${sf_workers[*]} — cipi worker list ${app_user}${NC}"
+            else
+                echo -e "  ${BOLD}Workers${NC}     ${DIM}none yet. With Messenger: cipi worker add ${app_user} --queue=async; with the Scheduler: --queue=scheduler_default${NC}"
+            fi
+            echo ""
+        fi
+        if [[ "$is_rust" == true ]]; then
+            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — APP_KEY, APP_URL$([[ -n "$db_new" ]] && echo ", DATABASE_URL") (cipi app env ${app_user}); ~/shared/storage${NC}"
+            if [[ -n "$db_new" ]]; then
+                local rust_feat; rust_feat=$(rust_database_feature "$(rust_database_url "$db_new_engine" x x x)")
+                echo -e "  ${BOLD}Cargo.toml${NC}  ${DIM}the features of laravel-rust must name ${NC}${CYAN}${rust_feat}${NC}${DIM} — a new Laravel Rust app comes with database-postgres${NC}"
+            fi
+            echo -e "  ${BOLD}Proxy${NC}       ${DIM}nginx is in front, on this server: middleware.trust_proxies([\"127.0.0.1\"]) in src/app.rs, for https:// URLs and the client's IP${NC}"
+            echo ""
+            echo -e "  ${BOLD}Next:${NC} cipi deploy ${app_user}      ${DIM}(the first build compiles every crate: several minutes)${NC}"
+            echo -e "        cipi ssl install ${app_user}"
+            echo -e "  ${DIM}Each deploy starts the new binary beside the old one and switches only once it answers on ${NODE_OPT_HEALTH}.${NC}"
+            echo -e "  ${DIM}Commands of the app: cipi app artisan ${app_user} migrate:status — or laravel <command>, as ${app_user}.${NC}"
+        elif [[ -n "$php_fw" ]]; then
+            echo -e "  ${BOLD}Next:${NC} cipi deploy ${app_user}"
+            echo -e "        cipi ssl install ${app_user}"
+            [[ "$php_fw" == "wordpress" ]] && echo -e "  ${DIM}After the first deploy: https://${url_host}/wp-admin/install.php${NC}"
+            echo -e "  ${DIM}Each deploy builds a new release beside the live one and switches only once it is complete.${NC}"
+        else
+            echo -e "  ${BOLD}Next:${NC} cipi app env ${app_user}      ${DIM}(build and runtime variables)${NC}"
+            echo -e "        cipi deploy ${app_user}"
+            echo -e "        cipi ssl install ${app_user}"
+            [[ "$NODE_OPT_MODE" == "ssr" ]] && echo -e "  ${DIM}Each deploy starts the new release beside the old one and switches only once it answers on ${NODE_OPT_HEALTH}.${NC}"
+        fi
     elif [[ "$app_type" == "laravel" ]]; then
         _app_summary_git "$app_user" "$url_host" "$webhook_token" "$repository" "$deploy_key" "Token"
         _app_summary_repo_access "$app_user" "$branch"
@@ -935,6 +1241,9 @@ SUDO
         echo -e "              ${DIM}cipi ssl dns set --provider=cloudflare --token=<TOKEN>${NC}"
         echo -e "              ${DIM}cipi ssl install ${app_user} --dns=cloudflare${NC}"
     fi
+    # A name under another app's wildcard: held on HTTPS until this app has a certificate.
+    local guard_note; guard_note=$(nginx_wildcard_guard_note "$app_user" 2>&1 || true)
+    [[ -n "$guard_note" ]] && { echo ""; printf '%s\n' "$guard_note"; }
     echo ""
     echo -e "  ${YELLOW}${BOLD}⚠ SAVE THESE CREDENTIALS — shown only once${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -1031,7 +1340,7 @@ app_list() {
     while IFS=$'\t' read -r a d p c s o nd; do
         [[ "$o" == "-" ]] && o=""
         local st="${GREEN}●${NC}"
-        if [[ "$nd" == "node-ssr" ]]; then
+        if [[ "$nd" == "node-ssr" || "$nd" == "rust" ]]; then
             supervisorctl status "${a}-node-blue" "${a}-node-green" 2>/dev/null | grep -q RUNNING || st="${RED}●${NC}"
         elif [[ "$nd" == node-* ]]; then
             :
@@ -1043,8 +1352,9 @@ app_list() {
         [[ "$s" == "true" ]] && st="${YELLOW}●${NC}"
         local suffix=""; [[ "$s" == "true" ]] && suffix=" ${YELLOW}(suspended)${NC}"
         local runtime="fpm"; [[ -n "$o" ]] && runtime="octane"; [[ "$nd" == node-* ]] && runtime="$nd"
+        [[ "$nd" == fpm-* || "$nd" == "rust" ]] && runtime="$nd"
         tbl_row "$st" "$a" "$d" "$p" "$runtime" "${c:0:10}${suffix}"
-    done < <(echo "$_aj" | jq -r 'to_entries[]|"\(.key)\t\(.value.domain // "-")\t\(.value.php // "-")\t\(.value.created_at // "-")\t\(.value.suspended // "false")\t\(if ((.value.octane // "") | tostring) == "" then "-" else .value.octane end)\t\(if .value.runtime == "node" then "node-" + .value.node_mode else "-" end)"')
+    done < <(echo "$_aj" | jq -r 'to_entries[]|"\(.key)\t\(.value.domain // "-")\t\(.value.php // "-")\t\(.value.created_at // "-")\t\(.value.suspended // "false")\t\(if ((.value.octane // "") | tostring) == "" then "-" else .value.octane end)\t\(if .value.node_framework == "laravel-rust" then "rust" elif .value.runtime == "node" then "node-" + .value.node_mode elif ((.value.framework // "") | test("^(wordpress|symfony)$")) then "fpm-" + .value.framework else "-" end)"')
     tbl_print
     echo ""
 }
@@ -1067,9 +1377,18 @@ app_show() {
     docroot_show=$(app_get "$app" docroot)
     echo -e "\n${BOLD}${app}${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    local runtime_show; runtime_show=$(app_get "$app" runtime)
-    if [[ "$runtime_show" == "node" ]]; then
+    local runtime_show fw_show; runtime_show=$(app_get "$app" runtime); fw_show=$(app_framework "$app")
+    if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]]; then
+        printf "  %-14s ${CYAN}%s${NC} ${DIM}(compiled on deploy, blue/green; experimental)${NC}\n" "Type" "Laravel Rust"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Queue worker" "$([[ "$(app_get "$app" rust_queue)" == "true" ]] && echo "on (queue:work)" || echo off)"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Scheduler" "$([[ "$(app_get "$app" rust_scheduler)" == "true" ]] && echo "on (schedule:run every minute)" || echo off)"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Inertia SSR" "$([[ "$(app_get "$app" rust_ssr)" == "true" ]] && echo "on (node bootstrap/ssr/app.js)" || echo off)"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Reverb" "$([[ -n "$(app_get "$app" reverb)" ]] && echo "on (127.0.0.1:$(app_get "$app" reverb_port))" || echo off)"
+    elif [[ "$runtime_show" == "node" ]]; then
         printf "  %-14s ${CYAN}%s${NC}\n" "Type" "Node — $(app_get "$app" node_mode)$(f=$(app_get "$app" node_framework); [[ -n "$f" ]] && echo " (${f})")"
+    elif [[ -n "$fw_show" ]]; then
+        declare -f fw_label >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        printf "  %-14s ${CYAN}%s${NC} ${DIM}(zero-downtime releases)${NC}\n" "Type" "$(fw_label "$fw_show")$([[ "$fw_show" == wordpress ]] && fw_wp_is_bedrock "$docroot_show" && echo " — Bedrock")"
     elif [[ "$is_custom" == "true" ]]; then
         printf "  %-14s ${CYAN}%s${NC}\n" "Type" "Custom"
     fi
@@ -1142,6 +1461,11 @@ app_show() {
         local cloned; cloned=$(app_get "$app" cloned_from)
         [[ -n "$cloned" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "Cloned from" "$cloned"
     fi
+    if [[ -n "$fw_show" ]]; then
+        local fnb; fnb=$(app_get "$app" node_build)
+        [[ -n "$fnb" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "Node build" "$fnb"
+        [[ "$(app_get "$app" predeploy_snapshot)" == "true" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "DB snapshot" "pre-deploy on"
+    fi
     # Databases linked to the app (cipi db create --app=, cipi db link). The
     # one created with a Laravel app has the app's name and is not repeated.
     local linked_dbs
@@ -1163,14 +1487,14 @@ app_show() {
     fi
 
     local show_webhook; show_webhook=$(app_get "$app" webhook_token)
-    if [[ -n "$show_webhook" ]] && [[ "$is_custom" != "true" || "$runtime_show" == "node" ]]; then
+    if [[ -n "$show_webhook" ]] && [[ "$is_custom" != "true" || "$runtime_show" == "node" || -n "$fw_show" ]]; then
         echo -e "\n  ${BOLD}Webhook${NC}  ${CYAN}https://$(domain_url_host "$d")/cipi/webhook${NC}"
     fi
 
     if [[ -f "/home/${app}/.ssh/id_ed25519.pub" ]]; then
         echo -e "\n  ${BOLD}Deploy Key${NC}\n  ${CYAN}$(app_read "$app" "/home/${app}/.ssh/id_ed25519.pub" || true)${NC}"
     fi
-    if [[ "$is_custom" != "true" || "$runtime_show" == "node" ]] && [[ -L "/home/${app}/current" ]]; then
+    if [[ "$is_custom" != "true" || "$runtime_show" == "node" || -n "$fw_show" ]] && [[ -L "/home/${app}/current" ]]; then
         echo -e "\n  ${BOLD}Release${NC}  ${CYAN}$(readlink -f "/home/${app}/current" | xargs basename)${NC}"
     fi
     echo -e "\n  ${BOLD}Workers${NC}"
@@ -1242,7 +1566,18 @@ _app_change_domain() {
     reload_nginx || return 1
 
     if [[ -f "/home/${app}/shared/.env" ]]; then
-        app_sed "$app" "/home/${app}/shared/.env" "s|^APP_URL=.*|APP_URL=https://$(domain_url_host "$new_domain")|" 2>/dev/null || true
+        local new_host; new_host=$(domain_url_host "$new_domain")
+        app_sed "$app" "/home/${app}/shared/.env" "s|^APP_URL=.*|APP_URL=https://${new_host}|" 2>/dev/null || true
+        # WordPress and Symfony name the site in variables of their own: left
+        # on the old domain, WordPress kept redirecting every request to it.
+        case "$(app_framework "$app")" in
+            wordpress)
+                app_sed "$app" "/home/${app}/shared/.env" \
+                    -e "s|^WP_HOME=.*|WP_HOME=https://${new_host}|" \
+                    -e "s|^WP_SITEURL=https\{0,1\}://[^/]*|WP_SITEURL=https://${new_host}|" 2>/dev/null || true ;;
+            symfony)
+                app_sed "$app" "/home/${app}/shared/.env" "s|^DEFAULT_URI=.*|DEFAULT_URI=https://${new_host}|" 2>/dev/null || true ;;
+        esac
     fi
 
     repo=$(app_get "$app" repository)
@@ -1272,6 +1607,7 @@ _app_change_domain() {
     fi
 
     success "Domain → ${new_domain} (${old_domain} is now an alias)"
+    nginx_wildcard_guard_note "$app"
     return 0
 }
 
@@ -1291,6 +1627,10 @@ app_branch_set() {
         # shellcheck source=/dev/null
         declare -f _node_webhook_config >/dev/null 2>&1 || source "${CIPI_LIB}/node.sh"
         _node_webhook_config "$app"
+    elif [[ -n "$(app_framework "$app")" ]]; then
+        # WordPress, Symfony: Cipi's receiver reads it from ~/.cipi/webhook.json.
+        declare -f fw_webhook_config >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        fw_webhook_config "$app"
     else
         # The webhook of cipi/agent reads the branch from .env.
         app_env_set_deploy_branch "$app" "$branch"
@@ -1351,6 +1691,13 @@ app_edit() {
                 # shellcheck source=/dev/null
                 source "${CIPI_LIB}/node.sh"
                 _node_state_write "$app"
+                # Laravel Rust answers for the host of APP_URL only, and reads
+                # it when it starts: restarted on the idle slot, with no downtime.
+                if [[ "$(app_get "$app" node_framework)" == "laravel-rust" && -e "/home/${app}/current" ]]; then
+                    step "Restarting '${app}' on the new APP_URL..."
+                    if _node_switch "$app" current >/dev/null 2>&1; then success "Restarted"
+                    else warn "Could not restart '${app}' — run: cipi node restart ${app}"; fi
+                fi
             fi
             changed=true
         elif [[ "$domain_rc" -eq 2 ]]; then
@@ -1480,7 +1827,7 @@ app_edit() {
             declare -f git_verify_repo_access >/dev/null 2>&1 || source "${CIPI_LIB}/git.sh"
             local pk="" skip=""
             [[ -f "/home/${app}/.ssh/id_ed25519.pub" ]] && pk=$(app_read "$app" "/home/${app}/.ssh/id_ed25519.pub" || true)
-            [[ "$(app_get "$app" custom)" == "true" && "$(app_get "$app" runtime)" != "node" ]] && skip="skip_webhook"
+            [[ "$(app_get "$app" custom)" == "true" && "$(app_get "$app" runtime)" != "node" && -z "$(app_framework "$app")" ]] && skip="skip_webhook"
             git_verify_repo_access "$app" "$cur_repo" "${cur_branch:-main}" "$(app_get "$app" domain)" \
                 "$(app_get "$app" webhook_token)" "$pk" "$skip" || true
             [[ -n "${GIT_PROVIDER:-}" ]] && git_save_app_data "$app" "$GIT_PROVIDER" "${GIT_DEPLOY_KEY_ID:-}" "${GIT_WEBHOOK_ID:-}"
@@ -1524,9 +1871,72 @@ app_edit() {
         changed=true
     fi
 
+    # Laravel Rust: the queue worker, the scheduler and — when Cargo.toml has
+    # more than one — the binary to serve with (lib/rust.sh).
+    if [[ -n "${ARG_queue+x}${ARG_scheduler+x}${ARG_rust_bin+x}${ARG_ssr+x}" ]]; then
+        [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] \
+            || { error "--queue, --scheduler, --ssr and --rust-bin are for Laravel Rust apps"; exit 1; }
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/rust.sh"
+        local rv
+        if [[ -n "${ARG_queue+x}" ]]; then
+            rv=$(rust_bool "${ARG_queue}") || { error "--queue=on or --queue=off"; exit 1; }
+            app_set_json "$app" rust_queue "$rv"
+            success "Queue worker → $([[ "$rv" == true ]] && echo "on (queue:work)" || echo off)"
+        fi
+        if [[ -n "${ARG_scheduler+x}" ]]; then
+            rv=$(rust_bool "${ARG_scheduler}") || { error "--scheduler=on or --scheduler=off"; exit 1; }
+            app_set_json "$app" rust_scheduler "$rv"
+            rust_crontab_write "$app" "$(app_get "$app" php)"
+            success "Scheduler → $([[ "$rv" == true ]] && echo "on (schedule:run every minute)" || echo off)"
+        fi
+        if [[ -n "${ARG_ssr+x}" ]]; then
+            rv=$(rust_bool "${ARG_ssr}") || { error "--ssr=on or --ssr=off"; exit 1; }
+            if [[ "$rv" == true ]]; then
+                local ssr_holder; ssr_holder=$(rust_ssr_holder "$app")
+                [[ -z "$ssr_holder" ]] || { error "$(rust_ssr_taken_msg "$ssr_holder")"; exit 1; }
+            fi
+            app_set_json "$app" rust_ssr "$rv"
+            [[ -f "/home/${app}/shared/.env" ]] && _env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR "$rv"
+            # The default frontend build follows: the one that writes
+            # bootstrap/ssr/ with it on, the plain one with it off. A build
+            # command of the operator's own is left as it is.
+            local nb; nb=$(app_get "$app" node_build)
+            if [[ "$rv" == true && "$nb" == "npm run build" ]]; then
+                app_set "$app" node_build "$RUST_SSR_BUILD"; _sync_node_build_script "$app"
+            elif [[ "$rv" == false && "$nb" == "$RUST_SSR_BUILD" ]]; then
+                app_set "$app" node_build "npm run build"; _sync_node_build_script "$app"
+            elif [[ "$rv" == true && "$nb" != "$RUST_SSR_BUILD" ]]; then
+                warn "The frontend build is '${nb}': it has to write bootstrap/ssr/app.js (${RUST_SSR_BUILD})"
+            fi
+            success "Inertia SSR → $([[ "$rv" == true ]] && echo "on (node bootstrap/ssr/app.js, INERTIA_SSR=true)" || echo off)"
+        fi
+        if [[ -n "${ARG_rust_bin+x}" ]]; then
+            if [[ -z "${ARG_rust_bin}" || "${ARG_rust_bin}" == "true" || "${ARG_rust_bin}" == "auto" ]]; then
+                app_unset "$app" rust_bin
+                success "Binary → found from Cargo.toml"
+            else
+                [[ "${ARG_rust_bin}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] \
+                    || { error "Invalid --rust-bin: the name of a [[bin]] target of Cargo.toml"; exit 1; }
+                app_set "$app" rust_bin "${ARG_rust_bin}"
+                success "Binary → ${ARG_rust_bin}"
+            fi
+        fi
+        _node_state_write "$app"
+        _create_deployer_config_for_app "$app"
+        [[ -n "${ARG_queue+x}" ]] && info "The worker follows on the next deploy, or now: cipi node restart ${app}"
+        [[ -n "${ARG_rust_bin+x}${ARG_ssr+x}" ]] && info "Takes effect on the next deploy: cipi deploy ${app}"
+        changed=true
+    fi
+
     if [[ -n "${ARG_build:-}${ARG_start:-}${ARG_output:-}${ARG_health_path:-}${ARG_node_version:-}" \
           || ( -n "${ARG_node:-}" && "${ARG_node}" != "true" ) ]]; then
         [[ "$(app_get "$app" runtime)" == "node" ]] || { error "--build/--start/--output/--health-path/--node-version/--node are for Node apps"; exit 1; }
+        if [[ "$(app_get "$app" node_framework)" == "laravel-rust" && ( -n "${ARG_start:-}${ARG_output:-}" || -n "${ARG_node:-}" ) ]]; then
+            error "'${app}' is a Laravel Rust app: --node, --start and --output do not apply (it starts the binary Cipi builds)."
+            echo "  It takes --build, --health-path, --node-version, --queue, --scheduler and --rust-bin."
+            exit 1
+        fi
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/node.sh"
         local nmode; nmode=$(app_get "$app" node_mode)
@@ -1985,7 +2395,8 @@ app_env() {
     [[ -z "$app" ]] && { error "Usage: cipi app env <app> [--show|--get=KEY|--set=K=V|--unset=KEY|--order=K1,K2,…|--raw|--stdin] [--json]"; exit 1; }
     app_exists "$app" || { error "Not found"; exit 1; }
     local is_custom; is_custom=$(app_get "$app" custom)
-    [[ "$is_custom" == "true" && "$(app_get "$app" runtime)" != "node" ]] && { error "Custom apps have no .env"; exit 1; }
+    # A Node, WordPress or Symfony app has one (shared/.env); a custom app has none.
+    [[ "$is_custom" == "true" && "$(app_get "$app" runtime)" != "node" && -z "$(app_framework "$app")" ]] && { error "Custom apps have no .env"; exit 1; }
 
     local env_file="/home/${app}/shared/.env"
     [[ -f "$env_file" ]] || { error ".env not found at ${env_file}"; exit 1; }
@@ -2130,6 +2541,8 @@ app_logs() {
     parse_args "$@"
     local laravel_dir="/home/${app}/shared/storage/logs" logs="/home/${app}/logs"
     local is_custom; is_custom=$(app_get "$app" custom)
+    # A Symfony app's own log (var/log, shared): what --type=laravel is for a Laravel app.
+    if [[ "$(app_framework "$app")" == "symfony" ]]; then laravel_dir="/home/${app}/shared/var/log"; is_custom=false; fi
     case "${ARG_type:-all}" in
         nginx)   _app_logs_follow "$app" "${logs}/nginx-*.log" ;;
         php)     _app_logs_follow "$app" "${logs}/php-fpm-*.log" ;;
@@ -2179,6 +2592,7 @@ app_logs_read() {
     local logs_dir="${home}/logs"
     local laravel_dir="${home}/shared/storage/logs"
     local is_custom; is_custom=$(app_get "$app" custom)
+    if [[ "$(app_framework "$app")" == "symfony" ]]; then laravel_dir="${home}/shared/var/log"; is_custom=false; fi
     local -a patterns=()
 
     case "$type" in
@@ -2237,6 +2651,14 @@ app_artisan() {
     local app="${1:-}"; shift||true
     [[ -z "$app" ]] && { error "Usage: cipi app artisan <app> <cmd>"; exit 1; }
     app_exists "$app" || { error "Not found"; exit 1; }
+    # Laravel Rust: the commands are compiled into the app's binary, and run
+    # from the release being served — that is where it reads .env.
+    if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]]; then
+        [[ $# -eq 0 ]] && { error "No command  (e.g. cipi app artisan ${app} migrate:status)"; exit 1; }
+        [[ -x "/home/${app}/current/bin/app" ]] || { error "'${app}' has no release yet: cipi deploy ${app}"; exit 1; }
+        (cd "/home/${app}/current" && sudo -u "$app" "/home/${app}/current/bin/app" "$@")
+        return
+    fi
     local is_custom; is_custom=$(app_get "$app" custom)
     [[ "$is_custom" == "true" ]] && { error "Custom apps have no Artisan"; exit 1; }
     [[ $# -eq 0 ]] && { error "No artisan command"; exit 1; }
@@ -2514,6 +2936,7 @@ alias_add() {
         alias_add
     success "'${dom}' added to '${app}'"
     _alias_cert_hint "$app" "$dom"
+    nginx_wildcard_guard_note "$app"
 }
 
 # What the certificate needs once a name is added: nothing, a reissue, or
@@ -2802,7 +3225,8 @@ domains_list() {
     done < <(echo "$_aj" | jq -r '
         to_entries[]
         | .key as $app | .value as $v
-        | (if $v.custom == true then "Custom" else "Laravel" end) as $type
+        | (if $v.framework == "wordpress" then "WP" elif $v.framework == "symfony" then "Symfony"
+           elif $v.runtime == "node" then "Node" elif $v.custom == true then "Custom" else "Laravel" end) as $type
         | (if $v.custom == true then ("/" + ($v.docroot // "")) else "public" end) as $docroot
         | (if (($v.branch // "") | length) > 0 then $v.branch else "-" end) as $branch
         | ($v.repository // "") as $repo
@@ -2846,8 +3270,14 @@ EOF
 }
 
 _create_fpm_pool() {
-    local app="$1" v="$2"
-    local max_children memory_limit start_servers
+    local app="$1" v="$2" fw="${3-}"
+    local max_children memory_limit start_servers basedir
+    # A WordPress or Symfony app takes its Git webhook in its own pool: the
+    # receiver (lib/cipi-webhook.php, root's) is read from outside its home.
+    # The framework comes as $3 from cipi app create, before apps.json has it.
+    [[ $# -ge 3 ]] || fw=$(app_framework "$app")
+    basedir="/home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/"
+    [[ -n "$fw" ]] && basedir+=":/usr/local/share/cipi/"
     max_children=$(_app_limit "$app" fpm_max_children 5 50)
     # Only an *explicit* per-app limit is written into the pool. A pool-level
     # php_admin_value outranks conf.d/99-cipi.ini, so hardcoding the defaults
@@ -2896,7 +3326,7 @@ pm.min_spare_servers = 1
 pm.max_spare_servers = ${start_servers}
 pm.max_requests = 500
 request_terminate_timeout = 300
-php_admin_value[open_basedir] = /home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/
+php_admin_value[open_basedir] = ${basedir}
 php_admin_value[error_log] = /home/${app}/logs/php-fpm-error.log
 php_admin_flag[log_errors] = on
 $(fpm_pool_hardening "$v")
@@ -3188,6 +3618,10 @@ _create_nginx_vhost() {
     _create_nginx_vhost_http "$@" || rc=$?
     [[ $rc -eq 0 ]] || return $rc
     _nginx_vhost_tls "$1"
+    # This vhost's names may have just gained or lost HTTPS under another
+    # app's wildcard, or its wildcard come or go (lib/common.sh).
+    declare -f nginx_wildcard_guard_sync >/dev/null 2>&1 && nginx_wildcard_guard_sync
+    return 0
 }
 
 # HTTPS for the vhost just written, from the app's certificate. No certificate:
@@ -3227,7 +3661,11 @@ _create_nginx_vhost_http() {
         vhost_type="${5}"
         docroot="${6:-}"
     else
-        if [[ "$(app_get "$app" custom)" == "true" ]]; then
+        if [[ -n "$(app_framework "$app")" ]]; then
+            # WordPress, Symfony (lib/frameworks.sh): served from the release.
+            vhost_type=$(app_framework "$app")
+            docroot=$(app_get "$app" docroot)
+        elif [[ "$(app_get "$app" custom)" == "true" ]]; then
             vhost_type="custom"
             docroot=$(app_get "$app" docroot)
         else
@@ -3410,6 +3848,12 @@ EOF
     else
         [[ -n "$docroot" ]] && root_path="${root_path}/${docroot}"
     fi
+    # The Git webhook of a WordPress or Symfony app (lib/cipi-webhook.php).
+    local fw_webhook=""
+    if [[ "$vhost_type" == "wordpress" || "$vhost_type" == "symfony" ]]; then
+        declare -f fw_nginx_webhook_location >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        fw_webhook=$(fw_nginx_webhook_location "$app")$'\n'
+    fi
 
     local octane_server octane_port
     octane_server=$(app_get "$app" octane)
@@ -3429,7 +3873,76 @@ EOF
         agent_block+=$'\n'
     fi
 
-    if [[ "$vhost_type" == "custom" ]]; then
+    if [[ "$vhost_type" == "wordpress" ]]; then
+        # WordPress from the release: every path WordPress does not find as a
+        # file goes to index.php; robots.txt too, which WordPress writes
+        # itself. Nothing in the uploads runs as PHP — classic or Bedrock.
+        cat > "/etc/nginx/sites-available/${app}" <<EOF
+${www_redirect_block}server {
+    listen 80;
+    listen [::]:80;
+    server_name ${names};
+    root ${root_path};
+    index index.php index.html;
+    access_log /var/log/cipi-apps/${app}/nginx-access.log;
+    error_log /var/log/cipi-apps/${app}/nginx-error.log;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+${cache_header}    client_max_body_size 256M;
+${fw_webhook}${route_blocks}    location / {
+${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
+    }
+    location ~* ^/(?:wp-content|app)/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }
+    location ~ \.php$ {
+${auth_block}        try_files \$uri =404;
+        fastcgi_pass unix:/run/php/${app}.sock;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
+        include fastcgi_params;
+        fastcgi_hide_header X-Powered-By;
+        fastcgi_read_timeout 300;
+${cache_fpm}    }
+${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
+    location = /favicon.ico { access_log off; log_not_found off; }
+    location = /robots.txt  { access_log off; log_not_found off; try_files \$uri /index.php?\$args; }
+}
+EOF
+    elif [[ "$vhost_type" == "symfony" ]]; then
+        # Symfony's front controller, as its documentation writes it: every
+        # path that is not a file goes to index.php, and no other .php is run.
+        # The real path of the release: `current` is a symlink.
+        cat > "/etc/nginx/sites-available/${app}" <<EOF
+${www_redirect_block}server {
+    listen 80;
+    listen [::]:80;
+    server_name ${names};
+    root ${root_path};
+    access_log /var/log/cipi-apps/${app}/nginx-access.log;
+    error_log /var/log/cipi-apps/${app}/nginx-error.log;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+${cache_header}    client_max_body_size 256M;
+${fw_webhook}${route_blocks}    location / {
+${auth_block}        try_files \$uri /index.php\$is_args\$args;
+    }
+    location ~ ^/index\.php(/|$) {
+${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
+        fastcgi_split_path_info ^(.+\.php)(/.*)$;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
+        fastcgi_param DOCUMENT_ROOT \$realpath_root;
+        fastcgi_hide_header X-Powered-By;
+        fastcgi_read_timeout 300;
+        internal;
+${cache_fpm}    }
+    location ~ \.php$ { return 404; }
+${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
+    location = /favicon.ico { access_log off; log_not_found off; }
+    location = /robots.txt  { access_log off; log_not_found off; }
+}
+EOF
+    elif [[ "$vhost_type" == "custom" ]]; then
         cat > "/etc/nginx/sites-available/${app}" <<EOF
 ${www_redirect_block}server {
     listen 80;
@@ -3613,6 +4126,79 @@ _create_deployer_config_from_template() {
         return 0
     fi
 
+    # Laravel Rust: releases, cargo build, blue/green switch (lib/deployer/rust.php)
+    if [[ "$type" == "rust" ]]; then
+        local rust_migrate rust_sched rust_bin
+        if [[ "$(_deploy_cfg_bool "$an" deploy_migrate true)" == "true" ]]; then
+            rust_migrate="'rust:migrate',"
+        else
+            rust_migrate="// migrations disabled (cipi app deploy-config $an --migrate)"
+        fi
+        if [[ "$(app_get "$an" rust_scheduler)" == "true" ]]; then
+            rust_sched="after('deploy:symlink', 'rust:scheduler');"
+        else
+            rust_sched="// scheduler off (cipi app edit $an --scheduler=on)"
+        fi
+        rust_bin=$(app_get "$an" rust_bin)
+        [[ "$rust_bin" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] || rust_bin=""
+        local rust_ssr=false
+        [[ "$(app_get "$an" rust_ssr)" == "true" ]] && rust_ssr=true
+        sed -e "s|__CIPI_APP_USER__|$an|g" \
+            -e "s|__CIPI_DEPLOY_PATH__|$dh|g" \
+            -e "s|__CIPI_PHP_VERSION__|$v|g" \
+            -e "s|__CIPI_REPOSITORY__|$repo_safe|g" \
+            -e "s|__CIPI_BRANCH__|$branch_safe|g" \
+            -e "s|__CIPI_KEEP_RELEASES__|$(_deploy_cfg_keep_releases "$an")|g" \
+            -e "s|__CIPI_BUILD_TIMEOUT__|$(deploy_timeout_get "$an" build)|g" \
+            -e "s|__CIPI_STEP_TIMEOUT__|$(deploy_timeout_get "$an" step)|g" \
+            -e "s|__CIPI_NODE_VERSION__|$(app_get "$an" node_version)|g" \
+            -e "s|__CIPI_RUST_BIN__|$rust_bin|g" \
+            -e "s|__CIPI_RUST_SSR__|$rust_ssr|g" \
+            -e "s|__CIPI_RUST_MIGRATE__|$rust_migrate|g" \
+            -e "s|__CIPI_RUST_SCHEDULER__|$rust_sched|g" \
+            "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"
+        deployer_audit_ensure_hook "$an" false || warn "Deploy audit hook not added to ${dh}/.deployer/deploy.php"
+        deployer_release_name_ensure_hook "$an" || warn "Release numbering guard not added to ${dh}/.deployer/deploy.php"
+        declare -f _node_recipe_config_write >/dev/null 2>&1 || source "${CIPI_LIB}/node.sh"
+        _node_recipe_config_write "$an"
+        return 0
+    fi
+
+    # WordPress and Symfony: releases, shared/, the same clocks as Laravel's
+    # (lib/deployer/{wordpress,symfony}.php, lib/frameworks.sh).
+    if [[ "$type" == "wordpress" || "$type" == "symfony" ]]; then
+        declare -f fw_shared_dirs >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        local fw_doc fw_dirs fw_files="[]" fw_migrate
+        fw_doc=$(app_get "$an" docroot)
+        [[ -n "$fw_doc" || "$type" != symfony ]] || fw_doc="public"
+        fw_dirs=$(fw_shared_dirs "$type" "$fw_doc" | jq -R . | jq -s -c .)
+        if [[ "$type" == "wordpress" ]]; then
+            if fw_wp_is_bedrock "$fw_doc"; then fw_files="['.env']"; else fw_files="['wp-config.php']"; fi
+        fi
+        fw_dirs="${fw_dirs//\"/\'}"
+        if [[ "$(_deploy_cfg_bool "$an" deploy_migrate true)" == "true" ]]; then
+            fw_migrate="'symfony:migrate',"
+        else
+            fw_migrate="// doctrine migrations disabled (deploy-config)"
+        fi
+        sed -e "s|__CIPI_APP_USER__|$an|g" \
+            -e "s|__CIPI_DEPLOY_PATH__|$dh|g" \
+            -e "s|__CIPI_PHP_VERSION__|$v|g" \
+            -e "s|__CIPI_REPOSITORY__|$repo_safe|g" \
+            -e "s|__CIPI_BRANCH__|$branch_safe|g" \
+            -e "s|__CIPI_KEEP_RELEASES__|$(_deploy_cfg_keep_releases "$an")|g" \
+            -e "s|__CIPI_BUILD_TIMEOUT__|$(deploy_timeout_get "$an" build)|g" \
+            -e "s|__CIPI_STEP_TIMEOUT__|$(deploy_timeout_get "$an" step)|g" \
+            -e "s|__CIPI_DOCROOT__|$fw_doc|g" \
+            -e "s|__CIPI_SHARED_FILES__|$fw_files|g" \
+            -e "s|__CIPI_SHARED_DIRS__|$fw_dirs|g" \
+            -e "s|__CIPI_SYMFONY_MIGRATE__|$fw_migrate|g" \
+            "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"
+        deployer_audit_ensure_hook "$an" false || warn "Deploy audit hook not added to ${dh}/.deployer/deploy.php"
+        deployer_release_name_ensure_hook "$an" || warn "Release numbering guard not added to ${dh}/.deployer/deploy.php"
+        return 0
+    fi
+
     # Custom apps: classic template has no recipe hooks / keep_releases placeholders
     if [[ "$type" == "custom" ]]; then
         sed -e "s|__CIPI_APP_USER__|$an|g" \
@@ -3704,7 +4290,9 @@ _create_deployer_config_for_app() {
     repo=$(app_get "$app" repository)
     branch=$(app_get "$app" branch)
     php_ver=$(app_get "$app" php)
-    if [[ "$(app_get "$app" runtime)" == "node" ]]; then type="node"
+    if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]]; then type="rust"
+    elif [[ "$(app_get "$app" runtime)" == "node" ]]; then type="node"
+    elif [[ -n "$(app_framework "$app")" ]]; then type="$(app_framework "$app")"
     elif [[ "$(app_get "$app" custom)" == "true" ]]; then type="custom"
     elif [[ -n "$(app_get "$app" octane)" ]]; then type="laravel-octane"
     else type="laravel"
@@ -3728,9 +4316,12 @@ app_deploy_config() {
         exit 1
     }
     app_exists "$app" || { error "Not found"; exit 1; }
-    local is_custom is_node=false; is_custom=$(app_get "$app" custom)
+    local is_custom is_node=false is_rust=false fw; is_custom=$(app_get "$app" custom)
     [[ "$(app_get "$app" runtime)" == "node" ]] && is_node=true
-    [[ "$is_custom" == "true" && "$is_node" != true ]] && { error "Custom apps have no zero-downtime deploy.php recipe"; exit 1; }
+    # Laravel Rust: a Node-family app whose recipe also runs migrations.
+    [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && is_rust=true
+    fw=$(app_framework "$app")
+    [[ "$is_custom" == "true" && "$is_node" != true && -z "$fw" ]] && { error "Custom apps have no zero-downtime deploy.php recipe"; exit 1; }
 
     unset ARG_json ARG_keep_releases ARG_build_timeout ARG_step_timeout ARG_migrate ARG_no_migrate ARG_optimize ARG_no_optimize \
         ARG_storage_link ARG_no_storage_link ARG_queue_restart ARG_no_queue_restart \
@@ -3754,7 +4345,22 @@ app_deploy_config() {
 
     if [[ "$editing" == "true" ]]; then
         # Checked before anything is written: a number that is refused leaves the app as it was.
-        if [[ "$is_node" == true && -n "${ARG_migrate+x}${ARG_no_migrate+x}${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}${ARG_node_build+x}${ARG_no_node_build+x}" ]]; then
+        # WordPress and Symfony: no artisan. Symfony's migrate is Doctrine's.
+        if [[ -n "$fw" && -n "${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}" ]]; then
+            error "'${app}' is a $(declare -f fw_label >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"; fw_label "$fw") app: its recipe has no artisan hooks."
+            echo "  It takes --keep-releases, --build-timeout, --step-timeout, --predeploy-snapshot and --node-build$([[ "$fw" == symfony ]] && echo ", --migrate|--no-migrate (Doctrine)")."
+            exit 1
+        fi
+        if [[ "$fw" == wordpress && -n "${ARG_migrate+x}${ARG_no_migrate+x}" ]]; then
+            error "'${app}' is a WordPress app: there are no migrations to turn on or off."
+            exit 1
+        fi
+        if [[ "$is_rust" == true && -n "${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}${ARG_node_build+x}${ARG_no_node_build+x}" ]]; then
+            error "'${app}' is a Laravel Rust app: its recipe has no artisan hooks. It takes --keep-releases, --build-timeout, --step-timeout, --predeploy-snapshot and --migrate|--no-migrate."
+            echo "  Its frontend build: cipi app edit ${app} --build=\"…\"   Worker and scheduler: cipi app edit ${app} --queue=on|off --scheduler=on|off"
+            exit 1
+        fi
+        if [[ "$is_node" == true && "$is_rust" != true && -n "${ARG_migrate+x}${ARG_no_migrate+x}${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}${ARG_node_build+x}${ARG_no_node_build+x}" ]]; then
             error "'${app}' is a Node app: its recipe has no artisan hooks. It takes --keep-releases, --build-timeout, --step-timeout and --predeploy-snapshot."
             echo "  Its build command: cipi app edit ${app} --build=\"…\""
             exit 1
@@ -3832,6 +4438,28 @@ app_deploy_config() {
     kr=$(_deploy_cfg_keep_releases "$app")
     t_build=$(deploy_timeout_get "$app" build)
     t_step=$(deploy_timeout_get "$app" step)
+    if [[ "$is_rust" == true ]]; then
+        snap=$(_deploy_cfg_bool "$app" predeploy_snapshot false)
+        b_mig=$(_deploy_cfg_bool "$app" deploy_migrate true)
+        if [[ "$want_json" == "true" ]]; then
+            jq -n --arg app "$app" --argjson keep_releases "$kr" --argjson predeploy_snapshot "$snap" \
+                --argjson migrate "$b_mig" --argjson build_timeout "$t_build" --argjson step_timeout "$t_step" \
+                '{app: $app, runtime: "node", framework: "laravel-rust", keep_releases: $keep_releases,
+                  migrate: $migrate, predeploy_snapshot: $predeploy_snapshot,
+                  build_timeout: $build_timeout, step_timeout: $step_timeout}'
+            return 0
+        fi
+        echo -e "\n${BOLD}Deploy config — ${app}${NC} ${DIM}(Laravel Rust app)${NC}"
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        printf "  %-20s %s\n" "keep_releases" "$kr"
+        printf "  %-20s %s\n" "migrate" "${b_mig}  (bin/app migrate --force, before the switch)"
+        printf "  %-20s %s\n" "predeploy_snapshot" "$snap"
+        printf "  %-20s %s\n" "build_timeout" "${t_build}s  (packages, frontend build and cargo build, each)"
+        printf "  %-20s %s\n" "step_timeout" "${t_step}s  (every other command)"
+        echo -e "  ${DIM}Frontend build, worker, scheduler: cipi app edit ${app} --build=… --queue=on|off --scheduler=on|off${NC}"
+        echo ""
+        return 0
+    fi
     if [[ "$is_node" == true ]]; then
         snap=$(_deploy_cfg_bool "$app" predeploy_snapshot false)
         if [[ "$want_json" == "true" ]]; then
@@ -3848,6 +4476,32 @@ app_deploy_config() {
         printf "  %-20s %s\n" "build_timeout" "${t_build}s  (install and build, each)"
         printf "  %-20s %s\n" "step_timeout" "${t_step}s  (every other command)"
         echo -e "  ${DIM}Build command, start command, output: cipi app edit ${app} --build=… --start=… --output=…${NC}"
+        echo ""
+        return 0
+    fi
+    if [[ -n "$fw" ]]; then
+        nb=$(app_get "$app" node_build)
+        snap=$(_deploy_cfg_bool "$app" predeploy_snapshot false)
+        b_mig=$(_deploy_cfg_bool "$app" deploy_migrate true)
+        if [[ "$want_json" == "true" ]]; then
+            jq -n --arg app "$app" --arg fw "$fw" --argjson keep_releases "$kr" --argjson predeploy_snapshot "$snap" \
+                --argjson migrate "$b_mig" --arg node_build "${nb:-}" \
+                --argjson build_timeout "$t_build" --argjson step_timeout "$t_step" \
+                '{app: $app, framework: $fw, keep_releases: $keep_releases, predeploy_snapshot: $predeploy_snapshot,
+                  node_build: (if $node_build == "" then null else $node_build end),
+                  build_timeout: $build_timeout, step_timeout: $step_timeout}
+                 + (if $fw == "symfony" then {migrate: $migrate} else {} end)'
+            return 0
+        fi
+        declare -f fw_label >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        echo -e "\n${BOLD}Deploy config — ${app}${NC} ${DIM}($(fw_label "$fw") app)${NC}"
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        printf "  %-20s %s\n" "keep_releases" "$kr"
+        [[ "$fw" == symfony ]] && printf "  %-20s %s\n" "migrate" "${b_mig}  (Doctrine, when the bundle is installed)"
+        printf "  %-20s %s\n" "predeploy_snapshot" "$snap"
+        printf "  %-20s %s\n" "node_build" "${nb:-(none)}"
+        printf "  %-20s %s\n" "build_timeout" "${t_build}s  (the frontend build)"
+        printf "  %-20s %s\n" "step_timeout" "${t_step}s  (every other command)"
         echo ""
         return 0
     fi
@@ -4802,7 +5456,11 @@ _app_reverb_enable() {
     local app="${1:-}"; shift || true
     [[ -z "$app" ]] && { error "Usage: cipi app reverb enable <app> [--restart-supervisor]"; exit 1; }
     app_exists "$app" || { error "App '$app' not found"; exit 1; }
-    [[ "$(app_get "$app" custom)" == "true" ]] && { error "Reverb is only for Laravel apps"; exit 1; }
+    # A Laravel Rust app has a Reverb server of its own, in its binary; it is
+    # run beside the app's slots (cipi-node-switch) instead of by php artisan.
+    local is_rust=false
+    [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && is_rust=true
+    [[ "$is_rust" == false && "$(app_get "$app" custom)" == "true" ]] && { error "Reverb is only for Laravel and Laravel Rust apps"; exit 1; }
     parse_args "$@"
     local restart="${ARG_restart_supervisor:-false}"
 
@@ -4833,11 +5491,17 @@ _app_reverb_enable() {
 
     app_set "$app" reverb "true"
     app_set "$app" reverb_port "$port"
-    local conf="/etc/supervisor/conf.d/${app}.conf"
-    [[ -f "$conf" ]] || echo "" > "$conf"
-    _supervisor_remove_program "$app" "${app}-reverb"
-    _create_supervisor_reverb "$app" "$php_ver" "$port"
-    reload_supervisor
+    if [[ "$is_rust" == true ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/node.sh"
+        _node_state_write "$app"
+    else
+        local conf="/etc/supervisor/conf.d/${app}.conf"
+        [[ -f "$conf" ]] || echo "" > "$conf"
+        _supervisor_remove_program "$app" "${app}-reverb"
+        _create_supervisor_reverb "$app" "$php_ver" "$port"
+        reload_supervisor
+    fi
     _create_nginx_vhost "$app" "$domain" "$php_ver"
     reload_nginx || exit 1
     _reapply_ssl_if_present "$app"
@@ -4857,7 +5521,17 @@ _app_reverb_enable() {
     fi
     _reverb_ensure_capacity "$restart"
     echo ""
-    info "Require laravel/reverb in the app, then: cipi deploy ${app}"
+    if [[ "$is_rust" == true ]]; then
+        warn "Laravel calls this server one for local development: a single process, connections and channels in memory."
+        echo -e "  ${DIM}It suits one server with a moderate number of clients; every deploy and restart"
+        echo -e "  drops the open connections (Echo reconnects). REVERB_* in the .env can point at"
+        echo -e "  any other Reverb server instead.${NC}"
+        info "Add the \"reverb\" feature of laravel-rust in Cargo.toml, then: cipi deploy ${app}"
+        echo -e "  ${DIM}The server starts beside the app with that deploy (or, for a release that already"
+        echo -e "  has the feature: ${NC}cipi node restart ${app}${DIM}).${NC}"
+    else
+        info "Require laravel/reverb in the app, then: cipi deploy ${app}"
+    fi
 }
 
 _app_reverb_disable() {
@@ -4869,11 +5543,20 @@ _app_reverb_disable() {
     php_ver=$(app_get "$app" php)
     domain=$(app_get "$app" domain)
     step "Disabling Reverb for '${app}'..."
+    local is_rust=false
+    [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && is_rust=true
     supervisorctl stop "${app}-reverb" 2>/dev/null || true
-    _supervisor_remove_program "$app" "${app}-reverb"
-    reload_supervisor
+    if [[ "$is_rust" == false ]]; then
+        _supervisor_remove_program "$app" "${app}-reverb"
+        reload_supervisor
+    fi
     app_unset "$app" reverb
     app_unset "$app" reverb_port
+    if [[ "$is_rust" == true ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/node.sh"
+        _node_state_write "$app"
+    fi
     _create_nginx_vhost "$app" "$domain" "$php_ver"
     reload_nginx || exit 1
     _reapply_ssl_if_present "$app"
@@ -4889,6 +5572,12 @@ _app_reverb_disable() {
     # Only the two keys Cipi owns are dropped. The credentials stay: they are
     # what a re-enable — or a frontend bundle already built — depends on.
     _env_remove_keys "$envf" REVERB_SERVER_HOST REVERB_SERVER_PORT
+    # Laravel Rust: a restart on the other slot takes the program out of
+    # Supervisor and gives the app the .env it no longer broadcasts from.
+    if [[ "$is_rust" == true && -L "/home/${app}/current" ]]; then
+        _node_switch "$app" current >/dev/null 2>&1 \
+            || warn "The app was not restarted: cipi node restart ${app}"
+    fi
     log_action "REVERB DISABLE: $app"
     success "Reverb disabled for '${app}' (broadcasting back to '${prev}')"
 }

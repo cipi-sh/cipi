@@ -17,6 +17,16 @@
 # rest (ports, start command, Node version, health path) comes from
 # /var/lib/cipi/node/<app>.json, which only root writes.
 #
+# A Laravel Rust app (framework "laravel-rust" in the state file) is switched
+# the same way, and may have programs beside its two slots, each one turned on
+# in the state file:
+#   <app>-queue    the same binary with queue:work
+#   <app>-ssr      Inertia's server-side rendering (node bootstrap/ssr/app.js)
+#   <app>-reverb   the binary's Reverb server, on its own localhost port
+# They run in the release that is serving and are restarted on the new one
+# once nginx has moved: a worker runs the code it was compiled with, and the
+# SSR bundle is the one of the pages being served.
+#
 # Usage: cipi-node-switch <app> <release-dir|current>
 #        cipi-node-switch <app> --stop | --status        (root only)
 #############################################
@@ -61,6 +71,35 @@ PORTS=( "$(st '.ports[0]')" "$(st '.ports[1]')" )
 [[ "${PORTS[0]}" =~ ^[0-9]+$ && "${PORTS[1]}" =~ ^[0-9]+$ ]] || { echo "cipi-node-switch: bad ports in state" >&2; exit 1; }
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || TIMEOUT=60
 NODE_BIN="/opt/cipi/node/${VERSION}/bin"
+FRAMEWORK=$(st '.framework // ""')
+EXTRA_ENV=""
+# The programs beside the slots (Laravel Rust): every one there can be, and
+# the ones this app has on.
+ALL_SIDES=(queue ssr reverb); SIDES=()
+REVERB_PORT=$(st '.reverb_port // ""')
+if [[ "$FRAMEWORK" == "laravel-rust" ]]; then
+    EXTRA_ENV=',CIPI_NODE_FRAMEWORK="laravel-rust"'
+    [[ "$(st '.queue // false')" == "true" ]] && SIDES+=(queue)
+    [[ "$(st '.ssr // false')" == "true" ]] && SIDES+=(ssr)
+    [[ "$(st '.reverb // false')" == "true" && "$REVERB_PORT" =~ ^[0-9]{4,5}$ ]] && SIDES+=(reverb)
+fi
+side_on() { local s; for s in ${SIDES[@]+"${SIDES[@]}"}; do [[ "$s" == "$1" ]] && return 0; done; return 1; }
+# What each one runs, and how long it gets to finish what it is doing: a job
+# in flight a minute, a render or a socket ten seconds.
+side_start() {
+    case "$1" in
+        queue)  printf '%s queue:work' "$START" ;;
+        ssr)    printf 'node bootstrap/ssr/app.js' ;;
+        reverb) printf '%s reverb:start --host=127.0.0.1 --port=%s' "$START" "$REVERB_PORT" ;;
+    esac
+}
+side_wait() { [[ "$1" == queue ]] && echo 60 || echo 10; }
+side_label() {
+    case "$1" in
+        queue) echo "queue:work" ;; ssr) echo "ssr :13714" ;; reverb) echo "port ${REVERB_PORT}" ;;
+    esac
+}
+side_state() { supervisorctl status "${APP}-${1}" 2>/dev/null | awk '{print $2}' | grep . || echo -; }
 
 exec 9>"/run/lock/cipi-node-${APP}.lock"
 flock -w 900 9 || { echo "cipi-node-switch: another switch is still running" >&2; exit 1; }
@@ -69,9 +108,10 @@ prog() { printf '%s-node-%s' "$APP" "${SLOTS[$1]}"; }
 prog_state() { supervisorctl status "$(prog "$1")" 2>/dev/null | awk '{print $2}'; }
 
 # Both [program] sections from the state file plus the overrides given:
-# $1/$2 = release dir for blue/green, $3/$4 = autostart for blue/green.
+# $1/$2 = release dir for blue/green, $3/$4 = autostart for blue/green,
+# $5 = the release the programs beside the slots run in (Laravel Rust).
 write_conf() {
-    local tmp i dir auto
+    local tmp i dir auto s
     tmp=$(mktemp)
     for i in 0 1; do
         if [[ $i -eq 0 ]]; then dir="$1"; auto="$3"; else dir="$2"; auto="$4"; fi
@@ -81,7 +121,7 @@ write_conf() {
 command=/usr/local/bin/cipi-node-run ${APP}
 directory=${dir}
 user=${APP}
-environment=HOME="${HOME_DIR}",PORT="${PORTS[$i]}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="${START}"
+environment=HOME="${HOME_DIR}",PORT="${PORTS[$i]}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="${START}"${EXTRA_ENV}
 autostart=${auto}
 autorestart=true
 startsecs=2
@@ -97,6 +137,30 @@ stdout_logfile_backups=3
 
 EOF
     done
+    if [[ -n "${5:-}" ]]; then
+        for s in ${SIDES[@]+"${SIDES[@]}"}; do
+            cat >> "$tmp" <<EOF
+[program:${APP}-${s}]
+command=/usr/local/bin/cipi-node-run ${APP}
+directory=${5}
+user=${APP}
+environment=HOME="${HOME_DIR}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="$(side_start "$s")",CIPI_NODE_FRAMEWORK="laravel-rust",CIPI_NODE_ROLE="worker"
+autostart=true
+autorestart=true
+startsecs=2
+startretries=3
+stopsignal=TERM
+stopwaitsecs=$(side_wait "$s")
+stopasgroup=true
+killasgroup=true
+redirect_stderr=true
+stdout_logfile=${LOG_DIR}/${s}.log
+stdout_logfile_maxbytes=10MB
+stdout_logfile_backups=3
+
+EOF
+        done
+    fi
     mv -f "$tmp" "$SUP_CONF"
     chmod 644 "$SUP_CONF"
 }
@@ -112,6 +176,9 @@ ACTIVE=$(st '.active // -1')
 REL=( "$(st '.releases[0] // ""')" "$(st '.releases[1] // ""')" )
 AUTO=( false false )
 [[ "$ACTIVE" == 0 || "$ACTIVE" == 1 ]] && AUTO[$ACTIVE]=true
+# Where the programs beside the slots are now: the release that is serving.
+WORKER_DIR=""
+[[ "$ACTIVE" == 0 || "$ACTIVE" == 1 ]] && WORKER_DIR="${REL[$ACTIVE]}"
 
 case "$TARGET" in
     --status)
@@ -119,9 +186,15 @@ case "$TARGET" in
             printf '%-6s port %-5s %-9s %s%s\n' "${SLOTS[$i]}" "${PORTS[$i]}" "$(prog_state "$i" || echo -)" \
                 "${REL[$i]:--}" "$([[ "$ACTIVE" == "$i" ]] && echo '  ← serving')"
         done
+        for s in ${SIDES[@]+"${SIDES[@]}"}; do
+            printf '%-6s %-10s %-9s %s\n' "$s" "$(side_label "$s")" "$(side_state "$s")" "${WORKER_DIR:--}"
+        done
         exit 0 ;;
     --stop)
         for i in 0 1; do supervisorctl stop "$(prog "$i")" >/dev/null 2>&1 || true; done
+        if [[ "$FRAMEWORK" == "laravel-rust" ]]; then
+            for s in "${ALL_SIDES[@]}"; do supervisorctl stop "${APP}-${s}" >/dev/null 2>&1 || true; done
+        fi
         exit 0 ;;
     current)
         TARGET=$(readlink -f "${HOME_DIR}/current" 2>/dev/null || true) ;;
@@ -144,16 +217,16 @@ fi
 # and renames nothing in that directory. A file from before the move is kept
 # as <name>.old.
 (cd / && sudo -u "$APP" /bin/bash -c '
-    dir="$1"; logs="$2"
+    dir="$1"; logs="$2"; shift 2
     [[ -d "$logs" ]] || mkdir -p "$logs" || exit 0
-    for n in node-blue.log node-green.log; do
+    for n in node-blue.log node-green.log "$@"; do
         l="${logs}/${n}"
         [[ -L "$l" && "$(readlink "$l")" == "${dir}/${n}" ]] && continue
         if [[ -L "$l" ]]; then rm -f "$l"
         elif [[ -e "$l" ]]; then mv -f "$l" "${l}.old" || continue
         fi
         ln -s "${dir}/${n}" "$l"
-    done' _ "$LOG_DIR" "${HOME_DIR}/logs") >/dev/null 2>&1 || true
+    done' _ "$LOG_DIR" "${HOME_DIR}/logs" ${SIDES[@]+"${SIDES[@]/%/.log}"}) >/dev/null 2>&1 || true
 
 NEXT=0
 [[ "$ACTIVE" == 0 ]] && NEXT=1
@@ -169,7 +242,7 @@ fi
 
 new_rel=( "${REL[0]}" "${REL[1]}" ); new_rel[$NEXT]="$TARGET"
 new_auto=( "${AUTO[0]}" "${AUTO[1]}" ); new_auto[$NEXT]=true
-write_conf "${new_rel[0]}" "${new_rel[1]}" "${new_auto[0]}" "${new_auto[1]}"
+write_conf "${new_rel[0]}" "${new_rel[1]}" "${new_auto[0]}" "${new_auto[1]}" "$WORKER_DIR"
 supervisorctl reread >/dev/null 2>&1 || true
 supervisorctl update "$(prog "$NEXT")" >/dev/null 2>&1 || true
 case "$(prog_state "$NEXT")" in
@@ -182,7 +255,7 @@ fail_new() {
     echo "---- last lines of ${LOG_DIR}/node-${SLOTS[$NEXT]}.log ----" >&2
     tail -n 30 "${LOG_DIR}/node-${SLOTS[$NEXT]}.log" >&2 2>/dev/null || true
     supervisorctl stop "$(prog "$NEXT")" >/dev/null 2>&1 || true
-    write_conf "${REL[0]}" "${REL[1]}" "${AUTO[0]}" "${AUTO[1]}"
+    write_conf "${REL[0]}" "${REL[1]}" "${AUTO[0]}" "${AUTO[1]}" "$WORKER_DIR"
     supervisorctl reread >/dev/null 2>&1 || true
     supervisorctl update "$(prog "$NEXT")" >/dev/null 2>&1 || true
     exit 1
@@ -221,9 +294,29 @@ if [[ "$ACTIVE" == 0 || "$ACTIVE" == 1 ]]; then
     sleep "$(st '.drain // 5')"
     supervisorctl stop "$(prog "$ACTIVE")" >/dev/null 2>&1 || true
     final_auto=( false false ); final_auto[$NEXT]=true
-    write_conf "${new_rel[0]}" "${new_rel[1]}" "${final_auto[0]}" "${final_auto[1]}"
+    write_conf "${new_rel[0]}" "${new_rel[1]}" "${final_auto[0]}" "${final_auto[1]}" "$TARGET"
     supervisorctl reread >/dev/null 2>&1 || true
     supervisorctl update "$(prog "$ACTIVE")" >/dev/null 2>&1 || true
     say "stopped ${SLOTS[$ACTIVE]}"
+fi
+
+# Laravel Rust: the programs beside the slots follow the release that went
+# live. A change of directory is a change of a program, which `update`
+# restarts; the same release again (cipi node restart) is restarted by name.
+# One that was turned off — no longer in the file — is removed by `update`.
+if [[ "$FRAMEWORK" == "laravel-rust" ]]; then
+    if (( ${#SIDES[@]} )) && [[ "$ACTIVE" != 0 && "$ACTIVE" != 1 ]]; then
+        write_conf "${new_rel[0]}" "${new_rel[1]}" "${new_auto[0]}" "${new_auto[1]}" "$TARGET"
+    fi
+    supervisorctl reread >/dev/null 2>&1 || true
+    for s in "${ALL_SIDES[@]}"; do
+        supervisorctl update "${APP}-${s}" >/dev/null 2>&1 || true
+        if side_on "$s" && [[ "$WORKER_DIR" == "$TARGET" ]]; then
+            supervisorctl restart "${APP}-${s}" >/dev/null 2>&1 || true
+        fi
+    done
+    if (( ${#SIDES[@]} )); then
+        say "$(IFS=,; echo "${SIDES[*]}" | sed 's/,/, /g; s/^queue/queue worker/') on release $(basename "$TARGET")"
+    fi
 fi
 exit 0

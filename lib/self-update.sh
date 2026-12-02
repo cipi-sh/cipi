@@ -425,6 +425,7 @@ selfupdate_command() {
     [[ -f "${tmp}/lib/cipi-deploy-audit.sh" ]] && cp "${tmp}/lib/cipi-deploy-audit.sh" /usr/local/bin/cipi-deploy-audit && chmod 700 /usr/local/bin/cipi-deploy-audit
     [[ -f "${tmp}/lib/cipi-node-switch.sh" ]] && cp "${tmp}/lib/cipi-node-switch.sh" /usr/local/bin/cipi-node-switch && chmod 700 /usr/local/bin/cipi-node-switch
     [[ -f "${tmp}/lib/cipi-node-run.sh" ]] && cp "${tmp}/lib/cipi-node-run.sh" /usr/local/bin/cipi-node-run && chmod 755 /usr/local/bin/cipi-node-run
+    [[ -f "${tmp}/lib/cipi-rust-toolchain.sh" ]] && cp "${tmp}/lib/cipi-rust-toolchain.sh" /usr/local/bin/cipi-rust-toolchain && chmod 700 /usr/local/bin/cipi-rust-toolchain
     # Run by Deployer as the app user (Octane recipe): 755, root's.
     [[ -f "${tmp}/lib/cipi-frankenphp-link.sh" ]] && cp "${tmp}/lib/cipi-frankenphp-link.sh" /usr/local/bin/cipi-frankenphp-link && chmod 755 /usr/local/bin/cipi-frankenphp-link
     # Run through sudo by an app user (cipi cache): root's, and nobody else's to write.

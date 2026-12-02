@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="786" height="324" viewBox="0 0 786 324" role="img" aria-label="A Symfony app with PostgreSQL">
+<title>A Symfony app with PostgreSQL</title>
+<rect width="786" height="324" rx="10" fill="#111827"/>
+<rect width="786" height="30" rx="10" fill="#1f2937"/><rect y="20" width="786" height="10" fill="#1f2937"/>
+<circle cx="18" cy="15" r="5" fill="#f87171"/><circle cx="36" cy="15" r="5" fill="#fbbf24"/><circle cx="54" cy="15" r="5" fill="#4ade80"/>
+<text x="393.0" y="19" text-anchor="middle" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="12" fill="#9ca3af">A Symfony app with PostgreSQL</text>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,Liberation Mono,monospace" font-size="13" xml:space="preserve">
+<text x="18" y="50"><tspan fill="#4ade80">cipi@vps:~$ </tspan><tspan fill="#fafafa">sudo cipi app create --symfony --user=api --domain=api.example.com --repository=git@</tspan></text>
+<text x="18" y="70"><tspan fill="#d4d4d8">  </tspan><tspan fill="#fafafa">github.com:acme/api.git --engine=pgsql</tspan></text>
+<text x="18" y="90"><tspan fill="#60a5fa">→ </tspan><tspan fill="#d4d4d8">Creating &#x27;api&#x27; (symfony)...</tspan></text>
+<text x="18" y="110"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">User   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Directories   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Deploy key</tspan></text>
+<text x="18" y="130"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Database api (PostgreSQL)</tspan></text>
+<text x="18" y="150"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">shared/: .env (the release&#x27;s .env.local) with DATABASE_URL, Valkey, var/log,var/sessions</tspan></text>
+<text x="18" y="170"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">PHP-FPM 8.5 (+ Git webhook)   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Nginx → api.example.com</tspan></text>
+<text x="18" y="190"><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Deploy trigger   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Deployer   </tspan><tspan fill="#4ade80">✓ </tspan><tspan fill="#d4d4d8">Permissions</tspan></text>
+<text x="18" y="210"></text>
+<text x="18" y="230"><tspan fill="#d4d4d8">  Runtime:    </tspan><tspan fill="#fafafa">Symfony — PHP-FPM, zero-downtime releases</tspan></text>
+<text x="18" y="250"><tspan fill="#d4d4d8">  Docroot:    </tspan><tspan fill="#fafafa">/home/api/current/public</tspan></text>
+<text x="18" y="270"><tspan fill="#d4d4d8">  Shared      </tspan><tspan fill="#8b8b93">~/shared/.env — each release&#x27;s .env.local; ~/shared/var/log, ~/shared/var/sessions</tspan></text>
+<text x="18" y="290"><tspan fill="#d4d4d8">  Next: </tspan><tspan fill="#fafafa">cipi deploy api</tspan><tspan fill="#d4d4d8">   then </tspan><tspan fill="#fafafa">cipi ssl install api</tspan></text>
+</g></svg>

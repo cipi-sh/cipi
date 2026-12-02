@@ -118,7 +118,7 @@ _help_topics_list() {
 # whatever this order is; where a command is in two topics, the first one
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app use domains www redirect proxy auth basicauth deploy worker schedule
-              health monitor metrics db search node api gui git sync ssh ssl php frankenphp package firewall ban
+              health monitor metrics db search node rust api gui git sync ssh ssl php frankenphp package firewall ban
               crowdsec zt scan compliance backup ini yml nginx cache smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
@@ -341,7 +341,7 @@ show_help_topic() {
             _help_topic_header "Apps"
             _help_h "Lifecycle"
             _help_cmd "cipi app create [--custom]"     "Create app  ${DIM}[--env=production|staging|…] [--engine=] [--octane] [--valkey=own|shared] [--node-build=CMD]${NC}"
-            _help_note "Without flags a menu asks the type (Laravel, custom, Node spa/static/ssr), FPM or Octane,"
+            _help_note "Without flags a menu asks the type (Laravel, WordPress, Symfony, custom, Node spa/static/ssr), FPM or Octane,"
             _help_note "the database engine, then the details and an optional asset build (npm ci && npm run build)."
             _help_note "Laravel Octane: --octane or --octane=frankenphp (no FPM; Nginx → Octane)"
             _help_note "--env is the app's environment label (default production): written to .env as"
@@ -353,8 +353,22 @@ show_help_topic() {
             _help_note "--db=NAME (custom and Node apps): a new database made with the app and shown as its own, on"
             _help_note "--engine= or the server's default; --db alone names it like the app. Without the flag a"
             _help_note "terminal asks (--no-db: no question). A Laravel app is created with its own, as before."
+            _help_cmd "cipi app create --wordpress"    "WordPress from Git, zero-downtime releases  ${DIM}[--docroot=web (Bedrock)] [--db=|--no-db] [--node-build=CMD]${NC}"
+            _help_note "A database named after the app (MySQL/MariaDB), salts, WP_HOME: ~/shared/.env, which"
+            _help_note "Cipi's wp-config.php reads (Bedrock reads it itself). Uploads in ~/shared, kept across"
+            _help_note "deploys. Plugins, themes and core come from Git or Composer, not from wp-admin."
+            _help_cmd "cipi app create --symfony"      "Symfony from Git, zero-downtime releases  ${DIM}[--db=NAME|--no-db] [--engine=] [--worker[=T,…]] [--scheduler] [--node-build=CMD]${NC}"
+            _help_note "~/shared/.env is each release's .env.local: APP_ENV=prod, APP_SECRET, DATABASE_URL (a database"
+            _help_note "named after the app), MESSENGER_TRANSPORT_DSN on it, REDIS_URL (a Valkey of its own), MAILER_DSN."
+            _help_note "var/log and var/sessions are shared. Every deploy: composer --no-dev, AssetMapper, cache"
+            _help_note "warmed, Doctrine migrations (deploy-config --no-migrate) — then current moves and the"
+            _help_note "Messenger workers (cipi worker add <app> --queue=async) start again on the new release."
+            _help_note "Both: a Git webhook of Cipi's (no cipi/agent), cipi deploy <app> --rollback, deploy-config;"
+            _help_note "a database named after the app unless --db=NAME or --no-db (WordPress: MySQL/MariaDB)."
             _help_cmd "cipi app create --node=spa|static|ssr" "Node frontend  ${DIM}[--framework=next|nuxt|sveltekit|astro|remix|vite]${NC}"
             _help_note "See: cipi help node"
+            _help_cmd "cipi app create --rust"         "Laravel Rust (beta): compiled on deploy, blue/green  ${DIM}[--db=|--no-db] [--no-queue] [--no-scheduler]${NC}"
+            _help_note "See: cipi help rust"
             _help_cmd "cipi app list"                  "List apps"
             _help_cmd "cipi app show <app>"            "App details"
             _help_cmd "cipi app edit <app>"            "Edit app  ${DIM}[--domain=] [--php=] [--branch=] [--env=] [--node-build=]${NC}"
@@ -529,7 +543,7 @@ show_help_topic() {
         worker|workers)
             _help_topic_header "Workers"
             echo ""
-            _help_cmd "cipi worker add <app> [--queue=Q]" "Add worker"
+            _help_cmd "cipi worker add <app> [--queue=Q]" "Add worker  ${DIM}(Symfony: a Messenger transport — async, scheduler_default)${NC}"
             _help_cmd "cipi worker list <app>"         "List workers"
             _help_cmd "cipi worker remove <app> <queue>" "Remove worker"
             _help_cmd "cipi worker restart <app>"      "Restart workers"
@@ -650,6 +664,40 @@ show_help_topic() {
             echo ""
             ;;
 
+        rust|laravel-rust|cargo)
+            _help_topic_header "Laravel Rust"
+            echo ""
+            _help_cmd "cipi app create --rust"          "Laravel Rust app from Git: cargo build on deploy, blue/green, no downtime"
+            _help_note "  --db=NAME | --no-db   a database named after the app unless told otherwise (--engine=mariadb|pgsql)"
+            _help_note "  --no-queue  --no-scheduler   the queue worker and the scheduler are on by default"
+            _help_note "  --ssr   Inertia server-side rendering: a Node process beside the app (one app per server)"
+            _help_note "  --node-version=22|24  --build=\"npm run build\"  --health-path=/up"
+            echo ""
+            _help_cmd "cipi rust status"                "Toolchains and the apps that build with them  ${DIM}[--json]${NC}"
+            _help_cmd "cipi rust install"               "Stable Rust in /opt/cipi/rust  ${DIM}(rustup; comes with the first --rust app)${NC}"
+            _help_cmd "cipi rust update"                "Latest stable (and beta/nightly, when pinned); apps are rebuilt by their next deploy"
+            _help_cmd "cipi rust remove"                "Only when no app uses it"
+            _help_cmd "cipi rust clean <app>"           "Remove the app's build cache (target dir, registry)"
+            _help_cmd "cipi rust prune"                 "Remove the pinned toolchains no app builds with any more"
+            _help_cmd "cipi app reverb enable <app>"    "The binary's Reverb server beside the app  ${DIM}(disable | status)${NC}"
+            _help_cmd "cipi app artisan <app> <cmd>"    "A command of the app's binary  ${DIM}(migrate:status, route:list, queue:retry…)${NC}"
+            _help_cmd "cipi app edit <app>"             "${DIM}--queue=on|off --scheduler=on|off --ssr=on|off --rust-bin= --build= --health-path= --node-version=${NC}"
+            _help_cmd "cipi app deploy-config <app>"    "${DIM}--migrate|--no-migrate --keep-releases= --build-timeout= --step-timeout=${NC}"
+            _help_cmd "cipi node status <app>"          "Blue/green slots, the queue worker, SSR and Reverb"
+            _help_cmd "cipi node restart <app>"         "Zero-downtime restart (after changing .env)"
+            _help_cmd "cipi node logs <app>"            "Log of the serving slot  ${DIM}[--lines=100]${NC}"
+            echo ""
+            _help_note "Deploy: frontend build (when there is a package.json), cargo build --release with a"
+            _help_note "target directory kept between releases, the binary copied into the release as bin/app,"
+            _help_note "migrate --force, then the release starts on the idle slot and must answer on /up before"
+            _help_note "nginx moves; if it never does, the old release keeps serving. The queue worker is"
+            _help_note "restarted on the new release. ~/shared/.env and ~/shared/storage are in every release."
+            _help_note "A rust-toolchain.toml in the repository is followed: its channel is installed beside the"
+            _help_note "server's stable at the first deploy that asks for it, and that app is built with it."
+            _help_note "The framework is in beta: this app type is experimental."
+            echo ""
+            ;;
+
         node|nodejs|frontend|ssr|spa)
             _help_topic_header "Node frontends"
             echo ""
@@ -718,6 +766,12 @@ show_help_topic() {
             _help_note "Security scanners (Hackly): sec-recon (nmap, dig, whois)  sec-gitleaks, and"
             _help_note "  upstream: sec-nuclei  sec-zap  sec-nikto  sec-wpscan  sec-trivy  sec-semgrep"
             _help_note "  sec-checkov — or by command: 'cipi package install nuclei'"
+            _help_note "Developer tools: wp-cli (WP-CLI: 'wp', as an app's user on that app's PHP)"
+            _help_note "  openclaw (the CLI, on a Node of Cipi's: its Gateway is yours to start, as a"
+            _help_note "  user of its own)  claude-code (Claude Code: 'claude', every user's own login)"
+            _help_note "  claude-code comes from Anthropic's signed apt repository, stable channel: the"
+            _help_note "  key's fingerprint is pinned in Cipi, the updates come with unattended upgrades"
+            _help_note "  (now: install it again). Cipi starts none of them and keeps no credentials."
             _help_note "A single package inside a group also works (e.g. 'webp', 'jpegoptim')."
             _help_note "Closed on purpose: stateless binaries, libraries and fonts from Ubuntu's"
             _help_note "repositories — no daemon, no port, no state. Anything else is a service"
@@ -811,7 +865,7 @@ show_help_topic() {
             _help_topic_header "Sync"
             echo ""
             _help_cmd "cipi sync export [app ...] [opts]" "Export apps to archive"
-            _help_cmd "cipi sync import <file> [app ...]" "Import apps from archive"
+            _help_cmd "cipi sync import <file> [app ...]" "Import apps from archive  ${DIM}(Laravel, custom, WordPress, Symfony, Laravel Rust)${NC}"
             _help_cmd "cipi sync push [app ...] [opts]"   "Export + transfer to remote"
             _help_cmd "cipi sync list <file>"          "Inspect archive contents"
             _help_cmd "cipi sync check --host=IP"      "Can this server push there? Its key accepted, Cipi answering  ${DIM}[--port=] [--json]${NC}"
@@ -1224,6 +1278,13 @@ show_help_topic() {
             _help_note "Alt-Svc; the panel and its API stay on TCP. Tested with nginx -t first;"
             _help_note "refused, every file as it was. From the panel too: the server's Firewall tab."
             echo ""
+            _help_cmd "cipi nginx wildcards"             "Names under another app's wildcard, held on 443  ${DIM}[--json]${NC}"
+            _help_cmd "cipi nginx wildcards sync"        "Write the guard again from what nginx loads, reload"
+            _help_note "An exact name (crm.example.com) wins over a wildcard (*.example.com) only on a"
+            _help_note "socket both are on: without HTTPS of its own, HTTPS for it reached the wildcard's"
+            _help_note "app. Cipi holds such a name on 443 (and 443/udp) and refuses it there, before"
+            _help_note "every reload, until its app has a certificate (cipi ssl install <app>)."
+            echo ""
             _help_cmd "cipi nginx default-server status" "Who answers requests matching no app"
             _help_cmd "cipi nginx default-server on"     "Close unmatched requests (444)"
             _help_cmd "cipi nginx default-server off"    "Let the first vhost answer them again"
@@ -1436,6 +1497,7 @@ main() {
         db)         _maybe_cmd_help db "$@";         require_root; source "${CIPI_LIB}/db.sh";          db_command "$@" ;;
         search)     _maybe_cmd_help search "$@";     require_root; source "${CIPI_LIB}/search.sh";      search_command "$@" ;;
         node)       _maybe_cmd_help node "$@";       require_root; source "${CIPI_LIB}/node.sh";        node_command "$@" ;;
+        rust)       _maybe_cmd_help rust "$@";       require_root; source "${CIPI_LIB}/rust.sh";        rust_command "$@" ;;
         ssl)        _maybe_cmd_help ssl "$@";        require_root; source "${CIPI_LIB}/ssl.sh";         ssl_command "$@" ;;
         php)        _maybe_cmd_help php "$@";        require_root; source "${CIPI_LIB}/php.sh";         php_command "$@" ;;
         frankenphp|franken) _maybe_cmd_help frankenphp "$@"; require_root; source "${CIPI_LIB}/frankenphp.sh"; frankenphp_command "$@" ;;

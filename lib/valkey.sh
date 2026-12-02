@@ -786,7 +786,9 @@ valkey_sync_keep() {   # <app>
         app_set_json "$app" valkey_port "$port"
         # A WordPress object cache (cipi cache <app> object): its port and
         # password are in wp-config.php, and the app has no .env to write.
-        if [[ "$(valkey_instance_profile "$app")" == cache || "$(app_get "$app" custom)" == "true" ]]; then
+        # A Symfony app does have one: REDIS_* in its shared/.env, as a Laravel app.
+        if [[ "$(valkey_instance_profile "$app")" == cache ]] \
+            || [[ "$(app_get "$app" custom)" == "true" && "$(app_get "$app" framework)" != "symfony" ]]; then
             return 0
         fi
         text=$(_valkey_env_text "$app")

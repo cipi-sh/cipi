@@ -507,14 +507,11 @@ _node_webhook_install_receiver() {
 }
 
 # ~/.cipi/webhook.json — the secret and branch, readable by the app user only.
+# The directory and the file are made by the app user (app_as in common.sh):
+# root ran mkdir, a redirect, chown -R and two chmod on names in the app's
+# home. One writer for every type of app: app_webhook_config_write.
 _node_webhook_config() {
-    local app="$1" dir="/home/${1}/.cipi" json
-    # The directory and the file are made by the app user (app_as in
-    # common.sh): root ran mkdir, a redirect, chown -R and two chmod on names
-    # in the app's home.
-    json=$(vault_read apps.json | jq -c --arg a "$app" '.[$a] | {token: (.webhook_token // ""), branch: (.branch // "main")}')
-    app_mkdir "$app" "$dir" 700
-    printf '%s\n' "$json" | app_write "$app" "${dir}/webhook.json" 600
+    app_webhook_config_write "$1"
 }
 
 # ── nginx ─────────────────────────────────────────────────────

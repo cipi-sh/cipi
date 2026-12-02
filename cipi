@@ -122,7 +122,7 @@ _help_topics_list() {
 # what is done most. `cipi help` — the list of commands — is alphabetical
 # whatever this order is; where a command is in two topics, the first one
 # here gives it its description (unless the other is its own).
-_HELP_TOPICS=(server updates service app use domains www redirect proxy auth basicauth deploy worker schedule
+_HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust api gui git sync ssh ssl php frankenphp package firewall ban
               crowdsec zt scan compliance backup ini yml nginx cache smtp notification valkey reset credentials completion)
 
@@ -236,6 +236,34 @@ show_help_topic() {
             _help_cmd "cipi self-update [--check] [--now]" "Update Cipi  ${DIM}(--now: past the update delay; the signature is still checked)${NC}"
             _help_cmd "cipi self-update policy"         "Optional: a signed release only, a delay before installing  ${DIM}[--verify=on|off] [--delay=12h|off] [--fingerprint=SHA256:…] [--json]${NC}"
             _help_cmd "cipi pending [--json]"          "What is waiting for you  ${DIM}(cipi help updates)${NC}"
+            _help_h "The server's own domain"
+            _help_cmd "cipi server domain [--json]"    "What is set, and what it gives"
+            _help_cmd "cipi server domain set <*.example.com>" "A wildcard record that points here  ${DIM}[--no-ssl] [--skip-dns-check]${NC}"
+            _help_cmd "cipi server domain remove"      "Forget it  ${DIM}[--yes] (not while previews live under it)${NC}"
+            _help_cmd "cipi server domain sync"        "Write the webhook endpoints again"
+            _help_note "*.example.com — or a level down, *.cipi.example.com — with no app on it. Cipi makes names under it:"
+            _help_note "webhooks.<domain>/<app>: the Git webhook of every app, answered by Cipi — cipi/agent becomes"
+            _help_note "optional in a Laravel app (where the agent is, its own webhook comes first); api.<domain>: what"
+            _help_note "cipi api suggests; <app>-<branch>-<random>.<domain>: previews of a branch (cipi help preview)."
+            echo ""
+            ;;
+
+        preview|previews|feature-branch)
+            _help_topic_header "Previews of a branch"
+            echo ""
+            _help_cmd "cipi preview create <app> <branch>" "A copy of the app on another branch, with a host and a database of its own  ${DIM}[--db=empty|copy|none] [--no-deploy] [--no-ssl] [--keep]${NC}"
+            _help_cmd "cipi app feature-branch <app> <branch>" "The same command  ${DIM}(--delete removes it)${NC}"
+            _help_cmd "cipi preview list [app]"         "The previews, with their URL  ${DIM}[--json]${NC}"
+            _help_cmd "cipi preview keep <preview> on|off" "on: it stays when its branch is deleted"
+            _help_cmd "cipi preview delete <preview>"   "Remove it: host, certificate, database, files  ${DIM}[--yes] (or: <app> <branch>)${NC}"
+            _help_cmd "cipi preview sweep"              "Remove the previews whose branch is gone  ${DIM}(every 5 minutes by itself)${NC}"
+            _help_note "Needs the server's domain (cipi server domain set *.example.com): the preview answers on"
+            _help_note "<app>-<branch>-<random>.<domain>, with a certificate of its own, and deploys at once."
+            _help_note "It is an app like the one it comes from — type, PHP, build, .env without the app's own keys —"
+            _help_note "named <app><branch><random>, which is also its database: empty, or the app's with --db=copy."
+            _help_note "Its environment is 'preview': a cipi-preview.yml in the repository is read before cipi.yml."
+            _help_note "A push to the branch deploys it; deleting the branch removes it, database included — the"
+            _help_note "repository itself is asked first. Laravel, WordPress, Symfony, Node and Laravel Rust apps."
             echo ""
             ;;
 
@@ -378,10 +406,11 @@ show_help_topic() {
             _help_note "See: cipi help rust"
             _help_cmd "cipi app list"                  "List apps"
             _help_cmd "cipi app show <app>"            "App details"
-            _help_cmd "cipi app edit <app>"            "Edit app  ${DIM}[--domain=] [--php=] [--branch=] [--env=] [--node-build=]${NC}"
+            _help_cmd "cipi app edit <app>"            "Edit app  ${DIM}[--domain=] [--php=] [--branch=] [--env=] [--repository=] [--public] [--node-build=]${NC}"
             _help_note "--php= (also on app create) refuses a PHP still waiting for extensions (cipi pending); --force to go on."
             _help_cmd "cipi app convert <app>"         "FPM ↔ Octane  ${DIM}--to=octane|fpm${NC}"
             _help_cmd "cipi app clone <app>"           "Clone app (staging)  ${DIM}--domain= [--env=staging] [--branch=] [--with-db]${NC}"
+            _help_cmd "cipi app feature-branch <app> <branch>" "The preview of a branch, under the server's domain  ${DIM}(cipi help preview)${NC}"
             _help_cmd "cipi app reverb …"              "Reverb WebSockets  ${DIM}enable|disable|status${NC}"
             _help_note "enable [--restart-supervisor] — lifts Supervisor's open-file limit now (restarts every worker)"
             _help_cmd "cipi app limits <app>"          "Resource limits  ${DIM}[--fpm-max-children=] [--disk=<GB>|none]${NC}"
@@ -394,12 +423,23 @@ show_help_topic() {
             _help_cmd "cipi app env <app>"             "Edit .env (nano)  ${DIM}[--show|--get=K|--set=K=V|--unset=K|--order=K1,K2,…] [--json]${NC}"
             _help_cmd "cipi app env <app> --raw"       "The .env as it is  ${DIM}(comments, blank lines, spaces) [--json]${NC}"
             _help_cmd "cipi app env <app> --stdin"     "Replace the .env with standard input, as it is  ${DIM}[--json]${NC}"
-            _help_cmd "cipi app logs <app> [--type=T]" "Tail logs"
+            _help_cmd "cipi app logs <app> [--type=T]" "Tail logs  ${DIM}all|app|nginx|php|worker|deploy — app is the app's own: laravel, symfony, wordpress, node, rust${NC}"
+            _help_cmd "cipi app logs <app> --types"    "The logs this app has  ${DIM}[--json]${NC}"
             _help_cmd "cipi app tinker <app>"          "Laravel Tinker"
             _help_cmd "cipi app artisan <app> <cmd>"   "Artisan command"
-            _help_cmd "cipi app run <app> <cmd> …"     "Whitelisted non-interactive cmd  ${DIM}(composer, npm, ls, …)${NC}"
-            _help_cmd "cipi app run --commands"        "List allowed app run binaries  ${DIM}[--json]${NC}"
+            _help_cmd "cipi app run <app> <cmd> …"     "Whitelisted non-interactive cmd  ${DIM}(composer, npm, wp, php bin/console, ls, …)${NC}"
+            _help_cmd "cipi app run --commands [app]"  "The allowed binaries; with an app, what is worth running in it  ${DIM}[--json]${NC}"
+            _help_note "wp is WP-CLI (cipi package install wp-cli) and php is the app's own PHP: php bin/console … for Symfony."
             _help_cmd "cipi app deploy-config <app>"   "Show/edit deploy.php options  ${DIM}[--json] [--keep-releases=N] [--build-timeout=S] [--step-timeout=S] …${NC}"
+            _help_h "Git webhook"
+            _help_cmd "cipi app webhook show <app>"    "Where a push goes, its secret, whether it deploys  ${DIM}[--json]${NC}"
+            _help_cmd "cipi app webhook auto <app> on|off" "A push deploys by itself (default), or not"
+            _help_cmd "cipi app webhook rotate <app>"  "A new secret — every type of app, with or without a provider token"
+            _help_cmd "cipi app webhook recreate <app>" "Register it again on the provider  ${DIM}[--rotate-secret]${NC}"
+            _help_note "With a server domain (cipi server domain) the webhook is webhooks.<domain>/<app>, answered by Cipi:"
+            _help_note "a Laravel app needs no cipi/agent for it. Where the agent is in the release, its own comes first."
+            _help_note "--public on app create / app edit: a public repository that is not yours — read over https,"
+            _help_note "no deploy key, no webhook (nobody but its owner can add one): it deploys by hand."
             _help_h "Credentials"
             _help_cmd "cipi app reset-password <app>"    "Reset app SSH password"
             _help_cmd "cipi app reset-db-password <app>" "Reset app DB password"
@@ -528,7 +568,7 @@ show_help_topic() {
             _help_cmd "cipi deploy <app> --log[=N]"    "Timestamped deploy log"
             _help_cmd "cipi deploy <app> --status"     "Is a deploy running now? ${DIM}[--json] [--tail=N]${NC}"
             _help_cmd "cipi deploy <app> --key"        "Show SSH deploy key"
-            _help_cmd "cipi deploy <app> --webhook"    "Show webhook info"
+            _help_cmd "cipi deploy <app> --webhook"    "Show webhook info  ${DIM}(cipi app webhook show <app>)${NC}"
             _help_cmd "cipi deploy <app> --unlock"     "Remove a deploy lock, resume a paused commit"
             _help_cmd "cipi deploy <app> --trust-host=<host[:port]>" "Trust a custom Git server"
             _help_cmd "cipi deploy <app> --rollback-on-unhealthy" "Undo the release if it fails its healthcheck"
@@ -804,6 +844,7 @@ show_help_topic() {
             _help_topic_header "API"
             echo ""
             _help_cmd "cipi api <domain>"              "DNS check, install, certificate, token — one command  ${DIM}[--no-ssl --no-token --skip-dns-check]${NC}"
+            _help_note "Without a domain, on a server that has its own (cipi server domain): api.<that domain> is suggested."
             _help_cmd "cipi api ssl"                   "(Re)issue the certificate  ${DIM}[--skip-dns-check]${NC}"
             _help_cmd "cipi api move <domain>"         "Move API to another domain (SSL included)"
             _help_cmd "cipi api remove"                "Remove API, MCP, tokens and certificate"
@@ -1484,6 +1525,8 @@ main() {
         completion)           source "${CIPI_LIB}/completion.sh"; completion_command "$@" ;;
         use)        _maybe_cmd_help use "$@";        require_root; source "${CIPI_LIB}/use.sh";         use_command "$@" ;;
         status)     require_root; show_status ;;
+        server)     _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/server-domain.sh"; server_command "$@" ;;
+        preview|previews) _maybe_cmd_help preview "$@"; require_root; source "${CIPI_LIB}/preview.sh";  preview_command "$@" ;;
         pending)    _maybe_cmd_help updates "$@";    require_root; source "${CIPI_LIB}/pending.sh";     pending_command "$@" ;;
         reboot)     _maybe_cmd_help updates "$@";    require_root; source "${CIPI_LIB}/pending.sh";     reboot_command "$@" ;;
         autoupdate|autoupdates) _maybe_cmd_help updates "$@"; require_root; source "${CIPI_LIB}/autoupdate.sh"; autoupdate_command "$@" ;;

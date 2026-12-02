@@ -2034,7 +2034,25 @@ api_fix_permissions() {
 api_command() {
     local sub="${1:-}"; shift || true
     case "$sub" in
-        "")      error "Usage: cipi api <domain> [--no-ssl] [--no-token] [--skip-dns-check]"; exit 1 ;;
+        ""|--*)
+            # No domain given: on a server that has its own (cipi server
+            # domain), api.<that domain> — suggested, never taken unasked
+            # where somebody can answer.
+            local sug=""
+            if ! panel_domain api >/dev/null 2>&1; then sug=$(server_domain_host api); fi
+            if [[ -z "$sug" ]]; then
+                error "Usage: cipi api <domain> [--no-ssl] [--no-token] [--skip-dns-check]"
+                [[ -n "$(panel_domain api 2>/dev/null || true)" ]] || echo -e "  ${DIM}With a server domain (cipi server domain set *.example.com) the name is suggested: api.<domain>${NC}"
+                exit 1
+            fi
+            local api_dom="$sug"
+            if [[ -t 0 ]]; then
+                read_input "API domain" "$sug" api_dom
+            else
+                info "No domain given: the server's domain gives ${sug}"
+            fi
+            validate_domain "$api_dom" || { error "Invalid domain '${api_dom}'"; exit 1; }
+            api_setup "$api_dom" ${sub:+"$sub"} "$@" ;;
         ssl)     api_ssl "$@" ;;
         move)    api_move "$@" ;;
         remove|uninstall) api_remove "$@" ;;

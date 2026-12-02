@@ -1,21 +1,29 @@
 <?php
 /*
- * Cipi — Git push webhook receiver for apps without cipi/agent (Node apps).
+ * Cipi — Git push webhook receiver, for every app that is not answered by
+ * cipi/agent: Node, WordPress, Symfony and Laravel Rust apps, and a Laravel
+ * app without the agent.
  *
- * Installed at /usr/local/share/cipi/webhook.php. nginx sends only
- * POST /cipi/webhook here, through a PHP-FPM pool that runs as the app user
- * with open_basedir limited to the app's home, so this script can do exactly
- * one thing: drop ~/.deploy-trigger for the app's own crontab to pick up.
- * It never runs git, dep or a shell.
+ * Installed at /usr/local/share/cipi/webhook.php. nginx sends here only
+ *   POST /cipi/webhook            on the app's own domain, and
+ *   POST /<app>                   on webhooks.<the server's domain>
+ * through a PHP-FPM pool that runs as the app user with open_basedir limited
+ * to the app's home, so this script can do exactly two things: drop
+ * ~/.deploy-trigger for the app's own crontab to pick up and, for the
+ * preview of a branch, note that the branch was deleted
+ * (~/.cipi/branch-deleted, which `cipi preview sweep` checks against the
+ * repository before it removes anything). It never runs git, dep or a shell.
  *
  * Verification is the same as cipi/agent's:
  *   GitHub     X-Hub-Signature-256: sha256=HMAC(body, secret)
  *   Bitbucket  X-Hub-Signature:     sha256=HMAC(body, secret)
  *   GitLab     X-Gitlab-Token:      secret
  *   Azure      X-Gitlab-Token:      secret (Cipi registers the hook that way)
- * Only a push to the app's configured branch triggers a deploy. What the
- * payload says about the pusher is written into the trigger file and ends up
- * under "claimed" in the deploy audit ledger — never trusted as fact.
+ * Only a push to the app's configured branch triggers a deploy, and only
+ * while automatic deploys are on (cipi app webhook auto <app> on|off: "auto"
+ * in ~/.cipi/webhook.json). What the payload says about the pusher is
+ * written into the trigger file and ends up under "claimed" in the deploy
+ * audit ledger — never trusted as fact.
  */
 
 declare(strict_types=1);
@@ -35,6 +43,12 @@ function cipi_header(string $name): string
     return isset($_SERVER[$key]) ? (string) $_SERVER[$key] : '';
 }
 
+// "0000…0": the commit a Git host names after a ref it has just deleted.
+function cipi_zero(string $sha): bool
+{
+    return $sha !== '' && trim($sha, '0') === '';
+}
+
 function cipi_clean(?string $value, int $max = 128): string
 {
     return substr((string) preg_replace('/[^A-Za-z0-9._@:\/+=, -]/', '', (string) $value), 0, $max);
@@ -52,6 +66,9 @@ $home = '/home/' . $app;
 $config = json_decode((string) @file_get_contents($home . '/.cipi/webhook.json'), true);
 $secret = is_array($config) ? (string) ($config['token'] ?? '') : '';
 $branch = is_array($config) ? (string) ($config['branch'] ?? '') : '';
+// A file from before these two keys: pushes deploy, and the app is no preview.
+$auto = !is_array($config) || !array_key_exists('auto', $config) || $config['auto'] !== false;
+$preview = is_array($config) && ($config['preview'] ?? false) === true;
 if ($secret === '' || $branch === '') {
     cipi_reply(503, 'webhook not configured');
 }
@@ -89,6 +106,7 @@ if (!is_array($payload)) {
 }
 
 $refs = [];
+$deleted = [];   // branches this push deleted: a ref with no commit after it
 $actor = '';
 $commit = '';
 $delivery = '';
@@ -98,6 +116,9 @@ switch ($provider) {
             cipi_reply(202, 'ignored event');
         }
         $refs[] = (string) ($payload['ref'] ?? '');
+        if (($payload['deleted'] ?? false) === true || cipi_zero((string) ($payload['after'] ?? ''))) {
+            $deleted[] = (string) ($payload['ref'] ?? '');
+        }
         $actor = (string) ($payload['pusher']['name'] ?? $payload['sender']['login'] ?? '');
         $commit = (string) ($payload['after'] ?? '');
         $delivery = cipi_header('X-GitHub-Delivery');
@@ -107,6 +128,9 @@ switch ($provider) {
             cipi_reply(202, 'ignored event');
         }
         $refs[] = (string) ($payload['ref'] ?? '');
+        if (cipi_zero((string) ($payload['after'] ?? ''))) {
+            $deleted[] = (string) ($payload['ref'] ?? '');
+        }
         $actor = (string) ($payload['user_username'] ?? '');
         $commit = (string) ($payload['checkout_sha'] ?? '');
         $delivery = cipi_header('X-Gitlab-Event-UUID');
@@ -119,6 +143,8 @@ switch ($provider) {
             if (($change['new']['type'] ?? '') === 'branch') {
                 $refs[] = 'refs/heads/' . (string) ($change['new']['name'] ?? '');
                 $commit = (string) ($change['new']['target']['hash'] ?? $commit);
+            } elseif (($change['new'] ?? null) === null && ($change['old']['type'] ?? '') === 'branch') {
+                $deleted[] = 'refs/heads/' . (string) ($change['old']['name'] ?? '');
             }
         }
         $actor = (string) ($payload['actor']['nickname'] ?? $payload['actor']['display_name'] ?? '');
@@ -129,6 +155,10 @@ switch ($provider) {
             cipi_reply(202, 'ignored event');
         }
         foreach (($payload['resource']['refUpdates'] ?? []) as $update) {
+            if (cipi_zero((string) ($update['newObjectId'] ?? ''))) {
+                $deleted[] = (string) ($update['name'] ?? '');
+                continue;
+            }
             $refs[] = (string) ($update['name'] ?? '');
             $commit = (string) ($update['newObjectId'] ?? $commit);
         }
@@ -137,8 +167,21 @@ switch ($provider) {
         break;
 }
 
+// The branch is gone: nothing to deploy. For the preview of that branch it is
+// a note in the app's own home — `cipi preview sweep` (root, every few
+// minutes) asks the repository itself before it removes the preview.
+if (in_array('refs/heads/' . $branch, $deleted, true)) {
+    if ($preview) {
+        @file_put_contents($home . '/.cipi/branch-deleted', gmdate('c') . "\n");
+        cipi_reply(202, 'branch deleted — the preview will be removed');
+    }
+    cipi_reply(202, 'branch deleted — ignored');
+}
 if (!in_array('refs/heads/' . $branch, $refs, true)) {
     cipi_reply(202, 'push to another branch — ignored');
+}
+if (!$auto) {
+    cipi_reply(202, 'automatic deploys are off for this app — ignored');
 }
 
 // ── trigger ──────────────────────────────────────────────────

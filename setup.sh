@@ -1812,8 +1812,47 @@ _setup_git_token() {
     return 0
 }
 
+# The server's own domain (cipi server domain): a wildcard record that points
+# here. Asked once, optional; `cipi server domain set` checks the DNS itself
+# and stops when the wildcard does not reach this server.
+SETUP_SERVER_DOMAIN=""
+_setup_server_domain() {
+    local d
+    echo -e "  ${BOLD}Optional — a domain for the server itself${NC}"
+    echo -e "  ${DIM}A wildcard DNS record that points here: ${NC}*.example.com${DIM} — or a level down, ${NC}*.cipi.example.com${DIM} — → ${SERVER_IP}.${NC}"
+    echo -e "  ${DIM}With it Cipi answers the Git webhook of every app itself (no cipi/agent to add to a Laravel${NC}"
+    echo -e "  ${DIM}project), the panel API has a name (api.<domain>), and a branch can have a preview with a host${NC}"
+    echo -e "  ${DIM}and a database of its own (cipi preview). It can be added later.${NC}"
+    echo ""
+    _has_tty || { echo -e "  ${DIM}Later: cipi server domain set *.example.com${NC}"; echo ""; return 0; }
+    while true; do
+        echo -en "  ${BOLD}Wildcard domain${NC} ${DIM}(*.example.com; Enter = skip)${NC}: "
+        read -r d < /dev/tty
+        d=$(printf '%s' "$d" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+        if [[ -z "$d" ]]; then
+            echo -e "  ${DIM}Skipped. Later: cipi server domain set *.example.com${NC}"
+            echo ""
+            return 0
+        fi
+        d="${d#\*.}"
+        [[ "$d" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]] && break
+        echo -e "  ${RED}Not a valid domain${NC}"
+    done
+    echo ""
+    if /usr/local/bin/cipi server domain set "*.${d}" < /dev/tty; then
+        SETUP_SERVER_DOMAIN="$d"
+    else
+        echo -e "  ${YELLOW}The server domain was not set — see above.${NC} Later: ${CYAN}cipi server domain set '*.${d}'${NC}"
+    fi
+    echo ""
+    return 0
+}
+
 _setup_optional_wizard() {
     _setup_git_token || true
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+    _setup_server_domain || true
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo ""
     echo -e "  ${BOLD}Optional — a browser instead of SSH${NC}"
@@ -1832,6 +1871,7 @@ _setup_optional_wizard() {
         echo ""
     fi
     echo -e "  ${BOLD}Later, whenever you want${NC}"
+    echo -e "  ${CYAN}cipi server domain set '*.yourdomain.com'${NC}  webhooks without cipi/agent, api.<domain>, previews of a branch"
     echo -e "  ${CYAN}cipi api api.yourdomain.com${NC}      panel API — DNS check, install, HTTPS and a token in one go"
     echo -e "  ${CYAN}cipi gui panel.yourdomain.com${NC}    web GUI — DNS check, install and HTTPS in one go"
     echo -e "  ${CYAN}cipi db install pgsql${NC}            PostgreSQL next to MariaDB"
@@ -1845,11 +1885,22 @@ _setup_optional_wizard() {
 # Ask the domain, run `cipi api|gui <domain>` (it checks the DNS first and
 # stops when the name does not point here), offer another go on failure.
 _setup_run_panel() {
-    local what="$1" domain
+    local what="$1" domain suggested=""
+    # The API on a server with a domain of its own: api.<that domain>, already
+    # under the wildcard — Enter takes it.
+    [[ "$what" == "api" && -n "${SETUP_SERVER_DOMAIN:-}" ]] && suggested="api.${SETUP_SERVER_DOMAIN}"
     while true; do
-        echo -en "  ${BOLD}Domain for the ${what}${NC} ${DIM}(A record → ${SERVER_IP}; empty = skip)${NC}: "
+        if [[ -n "$suggested" ]]; then
+            echo -en "  ${BOLD}Domain for the ${what}${NC} ${DIM}(Enter = ${suggested}; - = skip)${NC}: "
+        else
+            echo -en "  ${BOLD}Domain for the ${what}${NC} ${DIM}(A record → ${SERVER_IP}; empty = skip)${NC}: "
+        fi
         read -r domain < /dev/tty
         domain=$(printf '%s' "$domain" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+        if [[ -n "$suggested" ]]; then
+            [[ -z "$domain" ]] && domain="$suggested"
+            [[ "$domain" == "-" ]] && domain=""
+        fi
         if [[ -z "$domain" ]]; then
             echo -e "  ${DIM}Skipped. Later: cipi ${what} <domain>${NC}"
             return 0

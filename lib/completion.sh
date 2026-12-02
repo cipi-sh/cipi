@@ -55,8 +55,8 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status disk version self-update pending autoupdate reboot valkey service app use node rust alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance backup ini yml nginx cache api gui git sync ssh notification smtp reset credentials completion help"
-    local topics="app use node rust domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache api gui notification smtp reset credentials server updates valkey completion all"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance backup ini yml nginx cache api gui git sync ssh notification smtp reset credentials completion help"
+    local topics="app preview use node rust domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
     local start=1 j
@@ -142,17 +142,20 @@ _cipi_complete() {
 
         app)
             case $pos in
-                1) sub="create list show edit convert clone reverb limits jit delete suspend unsuspend env logs tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
+                1) sub="create list show edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
-                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --rust --no-queue --no-scheduler --ssr" ;;
+                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --rust --no-queue --no-scheduler --ssr --public" ;;
                        reverb) sub="enable disable status" ;;
-                       run)    sub="--commands" ;;
+                       webhook) sub="show auto rotate recreate" ;;
+                       run)    sub="--commands $(_cipi_apps)" ;;
                        list)   ;;
                        *)      sub="$(_cipi_apps)" ;;
                    esac ;;
                 3) case "$w1" in
                        convert) sub="--to=octane --to=fpm" ;;
-                       reverb)  sub="$(_cipi_apps)" ;;
+                       reverb|webhook)  sub="$(_cipi_apps)" ;;
+                       logs)    sub="--type=all --type=app --type=nginx --type=php --type=worker --type=deploy --types" ;;
+                       feature-branch) sub="--db=empty --db=copy --db=none --no-deploy --no-ssl --keep --delete" ;;
                        limits)  sub="--fpm-max-children= --memory-limit= --octane-workers= --worker-procs= --disk=" ;;
                        jit)     sub="status on off --json" ;;
                    esac ;;
@@ -264,6 +267,21 @@ _cipi_complete() {
                        list)   sub="--engine= --json" ;;
                    esac ;;
                 3) case "$w1" in upgrade|switch) sub="--yes" ;; link) sub="$(_cipi_apps)" ;; esac ;;
+            esac ;;
+
+        server)
+            case $pos in
+                1) sub="domain" ;;
+                2) sub="status set remove sync --json" ;;
+                3) case "$w2" in set) sub="--no-ssl --skip-dns-check" ;; remove) sub="--yes" ;; status) sub="--json" ;; esac ;;
+            esac ;;
+
+        preview|previews)
+            case $pos in
+                1) sub="create list keep delete sweep" ;;
+                2) case "$w1" in create|list) sub="$(_cipi_apps)" ;; keep|delete) sub="$(_cipi_apps)" ;; esac ;;
+                3) case "$w1" in keep) sub="on off" ;; delete) sub="--yes" ;; esac ;;
+                4) case "$w1" in create) sub="--db=empty --db=copy --db=none --no-deploy --no-ssl --keep" ;; esac ;;
             esac ;;
 
         rust)

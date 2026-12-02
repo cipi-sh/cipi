@@ -559,6 +559,21 @@ app_create() {
     validate_php_version "$php_ver" || { error "Invalid PHP version. Use: 8.3 8.4 8.5 8.6"; exit 1; }
     [[ -n "$repository" ]] && { validate_git_repository "$repository" || { error "Invalid repository URL '${repository}'"; exit 1; }; }
     [[ -n "$branch" ]]     && { validate_git_branch "$branch"         || { error "Invalid branch name '${branch}'"; exit 1; }; }
+    # --public: a public repository that is not yours (lib/git.sh) — read
+    # over https, no deploy key and no webhook on it, deploys by hand.
+    # Checked before anything is created: it has to be readable by anybody.
+    local git_public=false
+    if [[ "${ARG_public:-}" == "true" ]]; then
+        [[ -n "$repository" ]] || { error "--public is for an app with a repository: --repository=https://…"; exit 1; }
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/git.sh"
+        if ! git_public_readable "$repository"; then
+            error "'${repository}' cannot be read without a key: it is not a public repository, or it cannot be reached from here"
+            echo "  A private repository, or one of yours: leave --public out — Cipi adds a deploy key and a webhook to it."
+            exit 1
+        fi
+        repository="$GIT_PUBLIC_URL"; git_public=true
+    fi
     [[ "${ARG_env:-}" == "true" ]] && { error "--env needs a value: --env=staging"; exit 1; }
     validate_env_label "$env_label" || { error "Invalid --env '${env_label}'. ${ENV_LABEL_HELP}"; exit 1; }
     php_is_installed "$php_ver"    || { error "PHP $php_ver not installed. Run: cipi php install $php_ver"; exit 1; }
@@ -732,7 +747,10 @@ BASH
     success "Deploy key"
 
     # 3b. Git provider integration (auto-add deploy key; webhook only for Laravel)
-    if [[ "$app_type" == "laravel" || "$app_type" == "node" || -n "$php_fw" ]]; then
+    if [[ "$git_public" == true ]]; then
+        GIT_PROVIDER="" GIT_DEPLOY_KEY_ID="" GIT_WEBHOOK_ID="" GIT_SETUP_KEY_ERROR="" GIT_SETUP_HOOK_ERROR=""
+        info "Public repository, read over https — no deploy key and no webhook are registered on it"
+    elif [[ "$app_type" == "laravel" || "$app_type" == "node" || -n "$php_fw" ]]; then
         git_setup_repo "$app_user" "$repository" "$url_host" "$webhook_token" "$deploy_key"
     else
         git_setup_repo "$app_user" "$repository" "$url_host" "" "$deploy_key" "skip_webhook"
@@ -758,6 +776,26 @@ BASH
             git_verify_repo_access "$app_user" "$repository" "$branch" "$url_host" "" "$deploy_key" "skip_webhook" || true
         else
             git_verify_repo_access "$app_user" "$repository" "$branch" "$url_host" "$webhook_token" "$deploy_key" || true
+        fi
+        # A repository the saved token could put no key on, and that anybody
+        # can read: somebody else's public repository. Read over https from
+        # here on — the deploy would otherwise fail at the key — and marked:
+        # no webhook can be added to it, so it deploys by hand.
+        if [[ "$git_public" != true && -n "${GIT_PROVIDER:-}" && -z "${GIT_DEPLOY_KEY_ID:-}" && -z "${GIT_WEBHOOK_ID:-}" ]] \
+            && [[ "$GIT_REPO_ACCESS" == "denied" || ( "$GIT_REPO_ACCESS" == "ok" && "$repository" == https://* ) ]] \
+            && git_public_readable "$repository"; then
+            warn "The saved ${GIT_PROVIDER} token cannot administer this repository, and anybody can read it: a public repository that is not yours"
+            git_public=true
+            if [[ "$repository" != "$GIT_PUBLIC_URL" ]]; then
+                repository="$GIT_PUBLIC_URL"
+                info "Read over https from now on: ${repository}"
+                if [[ "$branch_given" == false ]]; then
+                    _app_create_branch_pick "$app_user" "$repository" "$branch"
+                    branch="$APP_BRANCH"; branch_assumed="$APP_BRANCH_ASSUMED"
+                fi
+                git_verify_repo_access "$app_user" "$repository" "$branch" || true
+            fi
+            GIT_PROVIDER="" GIT_SETUP_KEY_ERROR="" GIT_SETUP_HOOK_ERROR=""
         fi
         # The check may have made the repository readable (a token saved at the
         # prompt): what it found out about an assumed branch is used at once.
@@ -913,7 +951,14 @@ ENV
         _create_fpm_pool "$app_user" "$php_ver" "$php_fw"
         reload_php_fpm "$php_ver"
         success "PHP-FPM ${php_ver} (+ Git webhook)"
-    elif [[ "$app_type" == "laravel" || "$app_type" == "custom" ]]; then
+    elif [[ "$app_type" == "laravel" ]]; then
+        # "laravel": the pool may read Cipi's webhook receiver, which answers
+        # this app's pushes on the server's domain when it has no cipi/agent.
+        step "PHP-FPM pool..."
+        _create_fpm_pool "$app_user" "$php_ver" laravel
+        reload_php_fpm "$php_ver"
+        success "PHP-FPM ${php_ver}"
+    elif [[ "$app_type" == "custom" ]]; then
         step "PHP-FPM pool..."
         _create_fpm_pool "$app_user" "$php_ver"
         reload_php_fpm "$php_ver"
@@ -1014,6 +1059,9 @@ JSON
         git_save_app_data "$app_user" "$GIT_PROVIDER" "${GIT_DEPLOY_KEY_ID:-}" "${GIT_WEBHOOK_ID:-}"
     fi
     [[ -n "$node_build" ]] && app_set "$app_user" node_build "$node_build"
+    # Somebody else's public repository (--public, or found out above): no
+    # webhook on it, deploys by hand.
+    [[ "$git_public" == true ]] && app_set_json "$app_user" git_public true
     # main was assumed, the repository could not be asked: the first deploy does.
     [[ "$branch_assumed" == true && -n "$repository" ]] && app_set_json "$app_user" branch_assumed true
     # The database made above is shown as this app's (cipi db list, cipi app
@@ -1153,6 +1201,16 @@ SUDO
     chmod 440 "/etc/sudoers.d/cipi-${app_user}"
     success "Permissions"
 
+    # 13. The webhook on the server's domain (cipi server domain): Cipi's
+    # receiver for this app, in its own pool. Nothing without a server domain.
+    if [[ -n "$webhook_token" && -n "$(server_domain)" ]]; then
+        step "Webhook endpoint..."
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/server-domain.sh"
+        webhook_endpoint_sync_app "$app_user"
+        success "$(app_webhook_url "$app_user")"
+    fi
+
     # Summary
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -1291,16 +1349,33 @@ SUDO
         _app_summary_git "$app_user" "$url_host" "$webhook_token" "$repository" "$deploy_key" "Token"
         _app_summary_repo_access "$app_user" "$branch"
         echo ""
-        if [[ -n "$octane_server" ]]; then
+        # With a server domain the push webhook is Cipi's own: cipi/agent is
+        # an extra (health, MCP, the anonymizer), not what a deploy needs.
+        local agent_next="composer require cipi/agent  (in your Laravel project)"
+        if [[ -n "$(server_domain)" ]]; then
+            if [[ -n "$octane_server" ]]; then
+                echo -e "  ${BOLD}Next:${NC} composer require laravel/octane  (in your Laravel project)"
+                echo -e "        php artisan octane:install --server=frankenphp"
+                echo -e "        cipi deploy ${app_user}"
+                echo -e "        cipi ssl install ${app_user}"
+                echo -e "  ${DIM}Octane starts after the first successful deploy (Supervisor).${NC}"
+            else
+                echo -e "  ${BOLD}Next:${NC} cipi deploy ${app_user}"
+                echo -e "        cipi ssl install ${app_user}"
+            fi
+            echo -e "  ${DIM}cipi/agent is optional here: pushes are answered on the server's domain. With the agent in the${NC}"
+            echo -e "  ${DIM}project (health, MCP, anonymizer) its own webhook takes over at the next cipi deploy.${NC}"
+        elif [[ -n "$octane_server" ]]; then
             echo -e "  ${BOLD}Next:${NC} composer require laravel/octane cipi/agent  (in your Laravel project)"
             echo -e "        php artisan octane:install --server=frankenphp"
             echo -e "        cipi deploy ${app_user}"
             echo -e "        cipi ssl install ${app_user}"
             echo -e "  ${DIM}Octane starts after the first successful deploy (Supervisor).${NC}"
         else
-            echo -e "  ${BOLD}Next:${NC} composer require cipi/agent  (in your Laravel project)"
+            echo -e "  ${BOLD}Next:${NC} ${agent_next}"
             echo -e "        cipi deploy ${app_user}"
             echo -e "        cipi ssl install ${app_user}"
+            echo -e "  ${DIM}Without cipi/agent a push does not deploy — or give the server a domain: cipi server domain set *.example.com${NC}"
         fi
     fi
     if domain_is_wildcard "$domain"; then
@@ -1336,9 +1411,19 @@ _app_redis_env_block() {
 # Usage: _app_summary_git <app> <url_host> <webhook_token> <repository> <deploy_key> <secret_label>
 _app_summary_git() {
     local app="$1" url_host="$2" webhook_token="$3" repository="$4" deploy_key="$5" secret_label="$6"
+    # Where a push goes: the server's domain when it has one (Cipi answers
+    # there, no cipi/agent needed), else the app's own.
+    local hook_url; hook_url=$(app_webhook_url "$app" "$url_host")
+    # Somebody else's public repository: nothing of Cipi's is on it.
+    if [[ "$(app_get "$app" git_public 2>/dev/null || true)" == "true" ]]; then
+        echo -e "  ${BOLD}Git${NC}         ${GREEN}public repository, read over https ✓${NC} ${DIM}(no deploy key needed)${NC}"
+        echo -e "  ${BOLD}Webhook${NC}     ${YELLOW}not available${NC} ${DIM}— the repository is not yours: nobody but its owner can add a webhook to it${NC}"
+        echo -e "              ${DIM}A push there does not deploy. Deploy by hand: cipi deploy ${app}${NC}"
+        return 0
+    fi
     if [[ -n "${GIT_PROVIDER:-}" && -n "${GIT_DEPLOY_KEY_ID:-}" && -n "${GIT_WEBHOOK_ID:-}" ]]; then
         echo -e "  ${BOLD}Git${NC}         ${GREEN}${GIT_PROVIDER} auto-configured ✓${NC}"
-        echo -e "  ${BOLD}Webhook${NC}     ${CYAN}https://${url_host}/cipi/webhook${NC}"
+        echo -e "  ${BOLD}Webhook${NC}     ${CYAN}${hook_url}${NC}"
         return 0
     fi
     if [[ -n "${GIT_PROVIDER:-}" && -n "${GIT_DEPLOY_KEY_ID:-}" ]]; then
@@ -1359,9 +1444,9 @@ _app_summary_git() {
     elif [[ -n "${GIT_PROVIDER:-}" ]]; then
         echo -e "  ${BOLD}Webhook${NC}     ${RED}not created on ${GIT_PROVIDER}${NC}${GIT_SETUP_HOOK_ERROR:+ — ${GIT_SETUP_HOOK_ERROR}}"
         echo -e "              ${YELLOW}a push will not deploy until it exists${NC} ${DIM}— fix the token, then: cipi git refresh ${app}${NC}"
-        echo -e "              ${DIM}or add it by hand: https://${url_host}/cipi/webhook  (${secret_label}: ${webhook_token})${NC}"
+        echo -e "              ${DIM}or add it by hand: ${hook_url}  (${secret_label}: ${webhook_token})${NC}"
     else
-        echo -e "  ${BOLD}Webhook${NC}     ${CYAN}https://${url_host}/cipi/webhook${NC}  ${DIM}(push events)${NC}"
+        echo -e "  ${BOLD}Webhook${NC}     ${CYAN}${hook_url}${NC}  ${DIM}(push events)${NC}"
         printf "  ${BOLD}%-11s${NC} ${CYAN}%s${NC}\n" "$secret_label" "$webhook_token"
         echo ""
         echo -e "  ${DIM}Tip: cipi git status — save a provider token to auto-configure next time${NC}"
@@ -1561,7 +1646,14 @@ app_show() {
 
     local show_webhook; show_webhook=$(app_get "$app" webhook_token)
     if [[ -n "$show_webhook" ]] && [[ "$is_custom" != "true" || "$runtime_show" == "node" || -n "$fw_show" ]]; then
-        echo -e "\n  ${BOLD}Webhook${NC}  ${CYAN}https://$(domain_url_host "$d")/cipi/webhook${NC}"
+        if [[ "$(app_get "$app" git_public)" == "true" ]]; then
+            echo -e "\n  ${BOLD}Webhook${NC}  ${DIM}not available — a public repository that is not yours: cipi deploy ${app}${NC}"
+        else
+            echo -e "\n  ${BOLD}Webhook${NC}  ${CYAN}$(app_webhook_url "$app")${NC}  ${DIM}automatic deploys $(app_webhook_auto_on "$app" && echo on || echo off) — cipi app webhook show ${app}${NC}"
+        fi
+    fi
+    if [[ -n "$(app_get "$app" preview_of)" ]]; then
+        echo -e "\n  ${BOLD}Preview${NC}  of ${CYAN}$(app_get "$app" preview_of)${NC}, branch ${CYAN}${b}${NC}  ${DIM}— removed when the branch is deleted (cipi preview list)${NC}"
     fi
 
     if [[ -f "/home/${app}/.ssh/id_ed25519.pub" ]]; then
@@ -1709,12 +1801,15 @@ app_branch_set() {
     else
         # The webhook of cipi/agent reads the branch from .env.
         app_env_set_deploy_branch "$app" "$branch"
+        # Cipi's own receiver — a Laravel app on the server's domain — reads
+        # it from ~/.cipi/webhook.json.
+        [[ -f "/home/${app}/.cipi/webhook.json" ]] && { app_webhook_config_write "$app" || true; }
     fi
 }
 
 app_edit() {
     local app="${1:-}"; shift || true
-    [[ -z "$app" ]] && { error "Usage: cipi app edit <app> [--domain=D] [--php=X.Y] [--branch=B] [--env=LABEL] [--repository=URL] [--node-build=CMD|--no-node-build] [--predeploy-snapshot|--no-predeploy-snapshot]"; exit 1; }
+    [[ -z "$app" ]] && { error "Usage: cipi app edit <app> [--domain=D] [--php=X.Y] [--branch=B] [--env=LABEL] [--repository=URL] [--public|--no-public] [--node-build=CMD|--no-node-build] [--predeploy-snapshot|--no-predeploy-snapshot]"; exit 1; }
     app_exists "$app" || { error "App '$app' not found"; exit 1; }
     # --force is read below (php_ext_pending_refuse). parse_args only adds:
     # a --force left by the command that called this one must not count.
@@ -1864,11 +1959,45 @@ app_edit() {
             info "Deploys now read cipi-${ARG_env}.yml before cipi.yml (cipi yml auto ${app} status)"
         fi
     fi
+    # --public: a public repository that is not yours (lib/git.sh) — the one
+    # given, or the one the app has: read over https, no deploy key and no
+    # webhook of Cipi's on it, deploys by hand. --no-public takes the mark off
+    # and registers key and webhook again (the repository became yours).
+    local make_public=false
+    if [[ "${ARG_public:-}" == "true" ]]; then
+        source "${CIPI_LIB}/git.sh"
+        local pub_repo="${ARG_repository:-$(app_get "$app" repository)}"
+        [[ -n "$pub_repo" ]] || { error "--public is for an app with a repository: --repository=https://…"; exit 1; }
+        validate_git_repository "$pub_repo" || { error "Invalid repository URL '${pub_repo}'"; exit 1; }
+        if ! git_public_readable "$pub_repo"; then
+            error "'${pub_repo}' cannot be read without a key: it is not a public repository, or it cannot be reached from here"
+            exit 1
+        fi
+        ARG_repository="$GIT_PUBLIC_URL"; make_public=true
+    fi
+    if [[ "${ARG_no_public:-}" == "true" && "$(app_get "$app" git_public)" == "true" ]]; then
+        source "${CIPI_LIB}/git.sh"
+        app_unset "$app" git_public
+        local np_key=""
+        [[ -f "/home/${app}/.ssh/id_ed25519.pub" ]] && np_key=$(app_read "$app" "/home/${app}/.ssh/id_ed25519.pub" || true)
+        if [[ -n "$np_key" && -z "${ARG_repository:-}" ]]; then
+            git_setup_repo "$app" "$(app_get "$app" repository)" "$(app_get "$app" domain)" "$(app_get "$app" webhook_token)" "$np_key"
+            [[ -n "${GIT_PROVIDER:-}" ]] && git_save_app_data "$app" "$GIT_PROVIDER" "${GIT_DEPLOY_KEY_ID:-}" "${GIT_WEBHOOK_ID:-}"
+        fi
+        success "The repository is no longer marked as somebody else's"; changed=true
+    fi
     if [[ -n "${ARG_repository:-}" ]]; then
         validate_git_repository "${ARG_repository}" || { error "Invalid repository URL '${ARG_repository}'"; exit 1; }
         local old_repo; old_repo=$(app_get "$app" repository)
         if [[ "${ARG_repository}" == "$old_repo" ]]; then
-            info "Repository already '${ARG_repository}'"
+            if [[ "$make_public" == true && "$(app_get "$app" git_public)" != "true" ]]; then
+                git_cleanup_repo "$app" "$old_repo"
+                git_clear_app_data "$app"
+                app_set_json "$app" git_public true
+                success "Public repository, not yours: no deploy key and no webhook on it — deploy with: cipi deploy ${app}"; changed=true
+            else
+                info "Repository already '${ARG_repository}'"
+            fi
         else
             app_set "$app" repository "${ARG_repository}"
             local safe_repo; safe_repo=$(printf '%s' "${ARG_repository}" | sed 's/[&|\\\/]/\\&/g')
@@ -1882,10 +2011,17 @@ app_edit() {
             [[ -f "/home/${app}/.ssh/id_ed25519.pub" ]] && pub_key=$(app_read "$app" "/home/${app}/.ssh/id_ed25519.pub" || true)
             local wt; wt=$(app_get "$app" webhook_token)
             local d; d=$(app_get "$app" domain)
-            if [[ -n "$pub_key" ]]; then
-                git_setup_repo "$app" "${ARG_repository}" "$d" "$wt" "$pub_key"
-                if [[ -n "${GIT_PROVIDER:-}" ]]; then
-                    git_save_app_data "$app" "$GIT_PROVIDER" "${GIT_DEPLOY_KEY_ID:-}" "${GIT_WEBHOOK_ID:-}"
+            if [[ "$make_public" == true ]]; then
+                app_set_json "$app" git_public true
+                info "Public repository, not yours: read over https — no deploy key and no webhook on it; deploy with: cipi deploy ${app}"
+            else
+                # A repository of one's own again: the mark of the one before goes.
+                [[ "$(app_get "$app" git_public)" == "true" ]] && app_unset "$app" git_public
+                if [[ -n "$pub_key" ]]; then
+                    git_setup_repo "$app" "${ARG_repository}" "$d" "$wt" "$pub_key"
+                    if [[ -n "${GIT_PROVIDER:-}" ]]; then
+                        git_save_app_data "$app" "$GIT_PROVIDER" "${GIT_DEPLOY_KEY_ID:-}" "${GIT_WEBHOOK_ID:-}"
+                    fi
                 fi
             fi
 
@@ -1903,9 +2039,14 @@ app_edit() {
             local pk="" skip=""
             [[ -f "/home/${app}/.ssh/id_ed25519.pub" ]] && pk=$(app_read "$app" "/home/${app}/.ssh/id_ed25519.pub" || true)
             [[ "$(app_get "$app" custom)" == "true" && "$(app_get "$app" runtime)" != "node" && -z "$(app_framework "$app")" ]] && skip="skip_webhook"
-            git_verify_repo_access "$app" "$cur_repo" "${cur_branch:-main}" "$(app_get "$app" domain)" \
-                "$(app_get "$app" webhook_token)" "$pk" "$skip" || true
-            [[ -n "${GIT_PROVIDER:-}" ]] && git_save_app_data "$app" "$GIT_PROVIDER" "${GIT_DEPLOY_KEY_ID:-}" "${GIT_WEBHOOK_ID:-}"
+            if [[ "$(app_get "$app" git_public)" == "true" ]]; then
+                # Nothing to offer a token for: it is read over https, by anybody.
+                git_verify_repo_access "$app" "$cur_repo" "${cur_branch:-main}" || true
+            else
+                git_verify_repo_access "$app" "$cur_repo" "${cur_branch:-main}" "$(app_get "$app" domain)" \
+                    "$(app_get "$app" webhook_token)" "$pk" "$skip" || true
+                [[ -n "${GIT_PROVIDER:-}" ]] && git_save_app_data "$app" "$GIT_PROVIDER" "${GIT_DEPLOY_KEY_ID:-}" "${GIT_WEBHOOK_ID:-}"
+            fi
         fi
     fi
     if [[ -n "${ARG_node_build+x}" || "${ARG_no_node_build:-}" == "true" ]]; then
@@ -2067,8 +2208,9 @@ app_edit() {
         app_unset "$app" predeploy_snapshot
         success "Pre-deploy DB snapshot disabled"; changed=true
     fi
-    [[ "$changed" == false ]] && info "Nothing changed. Use --domain, --php, --branch, --env, --repository, --node-build, or --predeploy-snapshot"
+    [[ "$changed" == false ]] && info "Nothing changed. Use --domain, --php, --branch, --env, --repository, --public, --node-build, or --predeploy-snapshot"
     if [[ "$changed" == true ]]; then
+        _app_webhook_endpoint_again "$app"
         log_action "APP EDITED: $app $*"
 
         # Email notification
@@ -2085,6 +2227,15 @@ app_edit() {
             "An app was modified.\n\nServer: $(hostname)\nApp: ${app}\nDomain: $(app_get "$app" domain)\n\nChanges:\n${edit_details}\nTime: $(notify_now)" \
             app_edit
     fi
+}
+
+# The app's webhook on the server's domain, as it should be now: after a
+# change of PHP or of runtime (an Octane app has a pool for the receiver
+# alone). Nothing without a server domain.
+_app_webhook_endpoint_again() {   # <app>
+    [[ -n "$(server_domain)" ]] || return 0
+    declare -f webhook_endpoint_sync_app >/dev/null 2>&1 || source "${CIPI_LIB}/server-domain.sh"
+    webhook_endpoint_sync_app "$1" || true
 }
 
 # ── DELETE ────────────────────────────────────────────────────
@@ -2118,7 +2269,7 @@ app_delete() {
     # reload: a zone nothing uses is harmless, a vhost that names a zone that
     # is gone would stop every reload of nginx.
     declare -f cache_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/cache.sh" 2>/dev/null || true
-    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}"; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
+    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}" "/etc/nginx/cipi-webhooks/${app}.conf"; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
     step "PHP-FPM...";     rm -f "/etc/php/${p}/fpm/pool.d/${app}.conf"; jit_fpm_global_sync "$p" "" "$app" >/dev/null 2>&1 || true; reload_php_fpm "$p" 2>/dev/null||true
     if [[ -n "$(app_get "$app" octane)" ]]; then
         rm -rf "${OCTANE_APP_INI_ROOT:?}/${app}"
@@ -2131,6 +2282,24 @@ app_delete() {
     kept_dbs=$(vault_read apps.json | jq -r --arg a "$app" '[(.[$a].databases // [])[] | "\(.name) (\(.engine // "mariadb"))"] | join(", ")' 2>/dev/null || true)
     local skip_db; skip_db=false
     [[ "$(app_get "$app" custom)" == "true" ]] && skip_db=true
+    # The preview of a branch (cipi preview) is temporary, and so is the
+    # database made with it — the one that has its name. An app keeps the
+    # databases linked to it; a preview takes its own with it.
+    if [[ -n "$(app_get "$app" preview_of)" && "$skip_db" == true ]]; then
+        local pv_engine
+        pv_engine=$(vault_read apps.json | jq -r --arg a "$app" '[(.[$a].databases // [])[] | select(.name == $a)][0].engine // empty' 2>/dev/null || true)
+        if [[ -n "$pv_engine" ]]; then
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/db.sh"
+            pv_engine=$(db_normalize_engine "$pv_engine" 2>/dev/null || echo "mariadb")
+            step "Database of the preview ($(db_engine_label "$pv_engine"))..."
+            if db_engine_is_installed "$pv_engine"; then
+                db_drop_database "$pv_engine" "$app" "$app" || true
+                _db_meta_del "$pv_engine" "$app" 2>/dev/null || true
+            fi
+            kept_dbs=$(vault_read apps.json | jq -r --arg a "$app" '[(.[$a].databases // [])[] | select(.name != $a) | "\(.name) (\(.engine // "mariadb"))"] | join(", ")' 2>/dev/null || true)
+        fi
+    fi
     if [[ "$skip_db" != "true" ]]; then
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/db.sh"
@@ -2609,27 +2778,127 @@ app_env() {
     success ".env updated"
 }
 
+# ── The application's own log, by type of app ────────────────
+#
+# What the app itself writes, beside what the server writes about it (nginx,
+# PHP-FPM, the deploys, the workers):
+#   laravel        ~/shared/storage/logs/*.log
+#   symfony        ~/shared/var/log/*.log                    (prod.log, …)
+#   wordpress      wp-content/debug.log of the release being served (Bedrock:
+#                  web/app/debug.log) — written with WP_DEBUG_LOG=true — and
+#                  ~/logs/wordpress*.log, for a WP_DEBUG_LOG that names a file
+#                  there; PHP's own errors are the php type
+#   node           ~/logs/node-*.log — the output of the process, both slots
+#   laravel-rust   the same (LOG_CHANNEL=stderr), and ~/shared/storage/logs
+#   custom         nothing of its own
+# --type=app reads it whatever the app is; each kind is also a type by its
+# name (laravel, symfony, wordpress, node, rust), which is what the panel
+# shows — and what an app of another kind is refused with.
+_app_log_own_type() {   # <app> → laravel|symfony|wordpress|node|rust, or nothing (custom)
+    case "$(app_kind "$1")" in
+        laravel)      echo laravel ;;
+        symfony)      echo symfony ;;
+        wordpress)    echo wordpress ;;
+        node)         echo node ;;
+        laravel-rust) echo rust ;;
+    esac
+    return 0
+}
+
+_app_log_own_patterns() {   # <app> → one glob per line
+    local app="$1" home="/home/${1}" docroot
+    case "$(app_kind "$app")" in
+        laravel)   printf '%s\n' "${home}/shared/storage/logs/*.log" ;;
+        symfony)   printf '%s\n' "${home}/shared/var/log/*.log" ;;
+        wordpress)
+            docroot=$(app_get "$app" docroot)
+            if [[ "$docroot" == "web" ]]; then printf '%s\n' "${home}/current/web/app/debug.log"
+            else printf '%s\n' "${home}/current/${docroot:+${docroot}/}wp-content/debug.log"; fi
+            printf '%s\n' "${home}/logs/wordpress*.log" ;;
+        node)         printf '%s\n' "${home}/logs/node-*.log" ;;
+        laravel-rust) printf '%s\n' "${home}/logs/node-*.log" "${home}/shared/storage/logs/*.log" ;;
+    esac
+    return 0
+}
+
+# The types an app has, in the order the panel shows them: its own log
+# first, then what the server writes. A Node app has no PHP of its own (its
+# pool is the webhook receiver's); a custom app has no worker.
+app_log_types() {   # <app> → one per line
+    local app="$1" own kind
+    own=$(_app_log_own_type "$app"); kind=$(app_kind "$app")
+    [[ -n "$own" ]] && echo "$own"
+    echo nginx
+    case "$kind" in node|laravel-rust) ;; *) echo php ;; esac
+    case "$kind" in laravel|symfony|laravel-rust) echo worker ;; esac
+    [[ "$kind" == "custom" && -z "$(app_get "$app" repository)" ]] || echo deploy
+}
+
+# The globs of one type for one app, in APP_LOG_PATTERNS. 1 for a type the
+# app has not, with the reason in APP_LOG_ERROR. (Not through $(…): both are
+# for the caller.)
+_app_log_patterns() {   # <app> <type>
+    local app="$1" type="$2" logs="/home/${1}/logs" own p
+    APP_LOG_ERROR=""; APP_LOG_PATTERNS=()
+    own=$(_app_log_own_type "$app")
+    case "$type" in
+        nginx)   APP_LOG_PATTERNS=("${logs}/nginx-*.log") ;;
+        php)     APP_LOG_PATTERNS=("${logs}/php-fpm-*.log") ;;
+        worker)  APP_LOG_PATTERNS=("${logs}/worker-*.log") ;;
+        deploy)  APP_LOG_PATTERNS=("${logs}/deploy.log") ;;
+        app)
+            if [[ -n "$own" ]]; then mapfile -t APP_LOG_PATTERNS < <(_app_log_own_patterns "$app")
+            else APP_LOG_PATTERNS=("${logs}/*.log"); fi ;;
+        laravel|symfony|wordpress|node|rust)
+            if [[ "$type" == "$own" ]]; then
+                mapfile -t APP_LOG_PATTERNS < <(_app_log_own_patterns "$app")
+            elif [[ "$type" == "laravel" && -z "$own" ]]; then
+                # A custom app asked for "laravel", as before 5.24.0: what it has.
+                APP_LOG_PATTERNS=("${logs}/*.log")
+            elif [[ "$type" == "laravel" ]]; then
+                # "laravel" was the name of the app's own log before each kind
+                # had one: a panel or a script that still asks for it on a
+                # Symfony app gets var/log, as it did — never a refusal.
+                mapfile -t APP_LOG_PATTERNS < <(_app_log_own_patterns "$app")
+            else
+                APP_LOG_ERROR="'${app}' is a $(app_kind "$app") app: it has no ${type} log. Its types: all app $(app_log_types "$app" | paste -sd' ' -)"
+                return 1
+            fi ;;
+        all)
+            # The app's own log first, then what the server writes about it.
+            # What is in ~/logs already (a Node app's process) is not named twice.
+            if [[ -n "$own" ]]; then
+                while IFS= read -r p; do
+                    [[ -n "$p" && "$p" != "${logs}/"* ]] && APP_LOG_PATTERNS+=("$p")
+                done < <(_app_log_own_patterns "$app")
+            fi
+            APP_LOG_PATTERNS+=("${logs}/*.log") ;;
+        *)
+            APP_LOG_ERROR="Unknown log type: ${type}. Use: all app $(app_log_types "$app" | paste -sd' ' -)"
+            return 1 ;;
+    esac
+    return 0
+}
+
 app_logs() {
     local app="${1:-}"; shift||true
-    [[ -z "$app" ]] && { error "Usage: cipi app logs <app> [--type=nginx|php|worker|deploy|laravel|all]"; exit 1; }
+    [[ -z "$app" ]] && { error "Usage: cipi app logs <app> [--type=all|app|nginx|php|worker|deploy|laravel|symfony|wordpress|node|rust] [--types [--json]]"; exit 1; }
     app_exists "$app" || { error "Not found"; exit 1; }
+    unset ARG_type ARG_types ARG_json
     parse_args "$@"
-    local laravel_dir="/home/${app}/shared/storage/logs" logs="/home/${app}/logs"
-    local is_custom; is_custom=$(app_get "$app" custom)
-    # A Symfony app's own log (var/log, shared): what --type=laravel is for a Laravel app.
-    if [[ "$(app_framework "$app")" == "symfony" ]]; then laravel_dir="/home/${app}/shared/var/log"; is_custom=false; fi
-    case "${ARG_type:-all}" in
-        nginx)   _app_logs_follow "$app" "${logs}/nginx-*.log" ;;
-        php)     _app_logs_follow "$app" "${logs}/php-fpm-*.log" ;;
-        worker)  _app_logs_follow "$app" "${logs}/worker-*.log" ;;
-        deploy)  _app_logs_follow "$app" "${logs}/deploy.log" ;;
-        laravel) if [[ "$is_custom" != "true" && -d "$laravel_dir" ]]; then
-                     _app_logs_follow "$app" "${laravel_dir}/*.log" || _app_logs_follow "$app" "${logs}/*.log"
-                 else
-                     _app_logs_follow "$app" "${logs}/*.log"
-                 fi ;;
-        all)     if [[ "$is_custom" == "true" ]] || [[ ! -d "$laravel_dir" ]]; then _app_logs_follow "$app" "${logs}/*.log"; else _app_logs_follow "$app" "${logs}/*.log" "${laravel_dir}/*.log"; fi ;;
-    esac
+    # cipi app logs <app> --types: which logs this app has.
+    if [[ "${ARG_types:-}" == "true" ]]; then
+        if [[ "${ARG_json:-}" == "true" ]]; then
+            jq -n --arg app "$app" --arg kind "$(app_kind "$app")" --arg own "$(_app_log_own_type "$app")" \
+                --argjson types "$(app_log_types "$app" | jq -R . | jq -sc .)" \
+                '{app: $app, kind: $kind, app_log: (if $own == "" then null else $own end), types: $types}'
+        else
+            app_log_types "$app"
+        fi
+        return 0
+    fi
+    _app_log_patterns "$app" "${ARG_type:-all}" || { error "${APP_LOG_ERROR:-Unknown log type}"; exit 1; }
+    _app_logs_follow "$app" "${APP_LOG_PATTERNS[@]}"
 }
 
 # tail -f on the app's logs, as the app user. ~/logs and storage/logs belong
@@ -2653,7 +2922,15 @@ app_logs_read() {
     local app="${1:-}"; shift||true
     [[ -z "$app" ]] && { error "Usage: cipi app logs read <app> [--type=T] [--page=N] [--per-page=N]"; exit 1; }
     app_exists "$app" || { error "Not found"; exit 1; }
+    unset ARG_types
     parse_args "$@"
+    # cipi app logs read <app> --types: the logs this app has, for the panel.
+    if [[ "${ARG_types:-}" == "true" ]]; then
+        jq -n --arg app "$app" --arg kind "$(app_kind "$app")" --arg own "$(_app_log_own_type "$app")" \
+            --argjson types "$(app_log_types "$app" | jq -R . | jq -sc .)" \
+            '{app: $app, kind: $kind, app_log: (if $own == "" then null else $own end), types: $types}'
+        return 0
+    fi
     local type="${ARG_type:-all}"
     local page="${ARG_page:-1}"
     local per_page="${ARG_per_page:-50}"
@@ -2663,37 +2940,11 @@ app_logs_read() {
         exit 1
     fi
 
-    local home="/home/${app}"
-    local logs_dir="${home}/logs"
-    local laravel_dir="${home}/shared/storage/logs"
-    local is_custom; is_custom=$(app_get "$app" custom)
-    if [[ "$(app_framework "$app")" == "symfony" ]]; then laravel_dir="${home}/shared/var/log"; is_custom=false; fi
-    local -a patterns=()
-
-    case "$type" in
-        nginx)   patterns=("${logs_dir}/nginx-*.log") ;;
-        php)     patterns=("${logs_dir}/php-fpm-*.log") ;;
-        worker)  patterns=("${logs_dir}/worker-*.log") ;;
-        deploy)  patterns=("${logs_dir}/deploy.log") ;;
-        laravel)
-            if [[ "$is_custom" == "true" ]]; then
-                patterns=("${laravel_dir}/*.log" "${logs_dir}/*.log")
-            else
-                patterns=("${laravel_dir}/*.log")
-            fi
-            ;;
-        all)
-            if [[ "$is_custom" == "true" ]]; then
-                patterns=("${laravel_dir}/*.log" "${logs_dir}/*.log")
-            else
-                patterns=("${laravel_dir}/*.log" "${logs_dir}/*.log")
-            fi
-            ;;
-        *) error "Unknown log type: ${type}"; exit 1 ;;
-    esac
+    # The same types, and the same files, as `cipi app logs` (_app_log_patterns).
+    _app_log_patterns "$app" "$type" || { error "${APP_LOG_ERROR:-Unknown log type: ${type}}"; exit 1; }
 
     local pattern
-    for pattern in "${patterns[@]}"; do
+    for pattern in "${APP_LOG_PATTERNS[@]}"; do
         _cipi_emit_log_page "$app" "$pattern" "$page" "$per_page"
     done
 }
@@ -2743,14 +2994,62 @@ app_artisan() {
 
 # Whitelisted binaries for `cipi app run` (panel API / scripts). No shell, no network tools.
 # ll → ls -al. Runs as the app user under the app home (current/ or htdocs/ or ~).
+# wp is WP-CLI (cipi package install wp-cli), on the app's own PHP; Symfony's
+# console is `php bin/console …`, and php is the app's PHP too.
 _APP_RUN_COMMANDS=(
     composer npm npx yarn pnpm
     ls ll cat head tail pwd du wc file stat tree
     mkdir touch cp mv ln unlink rm rmdir
     tar unzip zip gzip gunzip
-    git php node
+    git php node wp
     which realpath basename dirname find
 )
+
+# The commands worth a click for each type of app (app_kind): what the panel
+# puts above the input, and `cipi app run --commands <app>` prints. A
+# suggestion only fills the input — what runs is checked like any other.
+_app_run_suggested() {   # <laravel|wordpress|symfony|laravel-rust|node|custom>
+    # Written for where the command runs (app_run): the release being served
+    # for everything deployed in releases — no .git there, Deployer archives
+    # the code — and htdocs, a git checkout, for a custom app.
+    case "${1:-}" in
+        wordpress)
+            printf '%s\n' \
+                'wp core version' 'wp plugin list' 'wp theme list' 'wp cache flush' 'wp rewrite flush' \
+                'wp cron event list' 'wp core verify-checksums' 'wp db check' \
+                'composer install --no-dev --no-interaction' 'du -sh .' ;;
+        symfony)
+            printf '%s\n' \
+                'php bin/console about' 'php bin/console cache:clear' 'php bin/console cache:warmup' \
+                'php bin/console doctrine:migrations:status' 'php bin/console doctrine:migrations:migrate --no-interaction' \
+                'php bin/console messenger:stats' 'php bin/console debug:router' \
+                'composer install --no-dev --no-interaction' 'npm ci' 'npm run build' 'du -sh .' ;;
+        laravel-rust)
+            printf '%s\n' \
+                'npm ci' 'npm run build' 'ls -al bin' 'du -sh .' ;;
+        node)
+            printf '%s\n' \
+                'npm ci' 'npm run build' 'npm ls --depth=0' 'node --version' 'du -sh .' ;;
+        custom)
+            printf '%s\n' \
+                'ls -al' 'du -sh .' 'git status' 'composer install --no-dev --no-interaction' 'php -v' ;;
+        *)
+            printf '%s\n' \
+                'composer install --no-dev --no-interaction' 'composer dump-autoload --optimize' \
+                'npm ci' 'npm run build' 'ls -al' 'du -sh .' ;;
+    esac
+}
+
+# {app, type, commands, suggested} — for the panel and scripts.
+_app_run_commands_for_json() {   # <app>
+    local app="$1" kind
+    kind=$(app_kind "$app")
+    jq -n --arg app "$app" --arg type "$kind" \
+        --argjson commands "$(printf '%s\n' "${_APP_RUN_COMMANDS[@]}" | jq -R . | jq -sc .)" \
+        --argjson suggested "$(_app_run_suggested "$kind" | jq -R . | jq -sc .)" \
+        --argjson wp "$(command -v wp >/dev/null 2>&1 && echo true || echo false)" \
+        '{app: $app, type: $type, commands: $commands, suggested: $suggested, wp_cli: $wp}'
+}
 
 _app_run_is_allowed() {
     local c="$1" x
@@ -2778,7 +3077,9 @@ _app_run_print_commands() {
             echo "  ${c}"
         done
         echo ""
+        echo "Per app, with what is worth running there: cipi app run --commands <app>"
         echo "Notes: non-interactive only (no nano/vim/less/tinker/ssh/bash)."
+        echo "       wp is WP-CLI (cipi package install wp-cli); Symfony's console is: php bin/console …"
         echo "       no shell metacharacters; no path '..'; absolute paths only under /home/<app>."
         echo "       find: -exec/-delete blocked. rm: --no-preserve-root and / blocked. ll = ls -al."
         echo "       git/composer/npm interactive subcommands and tail -f are blocked."
@@ -2817,12 +3118,30 @@ _app_run_build_argv() {
 }
 
 app_run() {
-    # cipi app run --commands [--json]
+    # cipi app run --commands [--json]              the whitelist
+    # cipi app run --commands <app> [--json]        the whitelist, and what is worth running in this app
     # cipi app run <app> <cmd> [args...]
-    if [[ "${1:-}" == "--commands" || "${1:-}" == "commands" ]]; then
-        shift || true
+    if [[ "${1:-}" == "--commands" || "${1:-}" == "commands" || "${2:-}" == "--commands" ]]; then
+        local for_app="" a
+        for a in "$@"; do
+            case "$a" in --app=*) for_app="${a#--app=}" ;; --*|commands) ;; *) [[ -n "$for_app" ]] || for_app="$a" ;; esac
+        done
+        unset ARG_json
         parse_args "$@"
-        if [[ "${ARG_json:-}" == "true" || "${1:-}" == "--json" ]]; then
+        if [[ -n "$for_app" ]]; then
+            app_exists "$for_app" || { error "App '${for_app}' not found"; exit 1; }
+            if [[ "${ARG_json:-}" == "true" ]]; then
+                _app_run_commands_for_json "$for_app"
+            else
+                local kind; kind=$(app_kind "$for_app")
+                echo "Suggested for '${for_app}' (${kind}):"
+                _app_run_suggested "$kind" | sed "s/^/  cipi app run ${for_app} /"
+                echo ""
+                _app_run_print_commands
+            fi
+            return 0
+        fi
+        if [[ "${ARG_json:-}" == "true" ]]; then
             _app_run_print_commands --json
         else
             _app_run_print_commands
@@ -2924,12 +3243,33 @@ app_run() {
                 esac
             done
             ;;
+        wp)
+            # WP-CLI: nothing that opens an editor, a prompt or a REPL.
+            command -v wp >/dev/null 2>&1 || {
+                error "WP-CLI is not installed on this server"
+                info "Install it: cipi package install wp-cli"
+                exit 1
+            }
+            local wprev=""
+            for arg in "$@"; do
+                case "$arg" in
+                    shell|edit|--prompt|--prompt=*)
+                        error "wp ${arg} is interactive; not allowed"; exit 1 ;;
+                    cli)
+                        [[ "$wprev" == "db" ]] && { error "wp db cli is interactive; not allowed"; exit 1; } ;;
+                esac
+                wprev="$arg"
+            done
+            ;;
     esac
 
     local home="/home/${app}"
     local workdir="$home"
     local is_custom; is_custom=$(app_get "$app" custom)
-    if [[ "$(app_get "$app" runtime)" == "node" ]]; then
+    if [[ "$(app_get "$app" runtime)" == "node" || -n "$(app_framework "$app")" ]]; then
+        # Deployed in releases: Node and Laravel Rust apps, and WordPress and
+        # Symfony ones — which ran in ~ until 5.24.0, where `composer install`
+        # or `php bin/console` found nothing.
         [[ -d "${home}/current" ]] && workdir="${home}/current"
     elif [[ "$is_custom" == "true" ]]; then
         [[ -d "${home}/htdocs" ]] && workdir="${home}/htdocs"
@@ -2938,6 +3278,13 @@ app_run() {
     fi
 
     _app_run_build_argv "$cmd" "$@"
+    # php is the app's PHP, as it is in the app's own shell (~/.bashrc) —
+    # not whatever `php` is on the server: `php bin/console` of a Symfony app
+    # on 8.4 must not run on the server's 8.6.
+    if [[ "$cmd" == "php" ]]; then
+        local app_php; app_php=$(app_get "$app" php)
+        [[ -n "$app_php" && -x "/usr/bin/php${app_php}" ]] && _APP_RUN_ARGV[0]="/usr/bin/php${app_php}"
+    fi
 
     # Force non-interactive environment (no pagers, no prompts).
     # GNU env: options (-C) first, then NAME=VALUE, then COMMAND.
@@ -3349,8 +3696,13 @@ _create_fpm_pool() {
     local max_children memory_limit start_servers basedir
     # A WordPress or Symfony app takes its Git webhook in its own pool: the
     # receiver (lib/cipi-webhook.php, root's) is read from outside its home.
-    # The framework comes as $3 from cipi app create, before apps.json has it.
-    [[ $# -ge 3 ]] || fw=$(app_framework "$app")
+    # So does a Laravel app, on the server's domain (cipi server domain),
+    # when it has no cipi/agent. The type comes as $3 from cipi app create,
+    # before apps.json has it; a custom app (no webhook) has none.
+    if [[ $# -lt 3 ]]; then
+        fw=$(app_framework "$app")
+        if [[ -z "$fw" ]] && app_exists "$app" && [[ "$(app_get "$app" custom)" != "true" ]]; then fw="laravel"; fi
+    fi
     basedir="/home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/"
     [[ -n "$fw" ]] && basedir+=":/usr/local/share/cipi/"
     max_children=$(_app_limit "$app" fpm_max_children 5 50)
@@ -5378,6 +5730,7 @@ app_convert() {
             _env_set_or_add "$envf" "OCTANE_SERVER" "frankenphp"
             _env_set_or_add "$envf" "OCTANE_HTTPS" "true"
             _create_deployer_config_for_app "$app"
+            _app_webhook_endpoint_again "$app"
             log_action "APP CONVERT: $app → octane port=$port"
             success "Converted to Octane (FrankenPHP) on 127.0.0.1:${port}"
             info "Ensure the app has laravel/octane + octane:install --server=frankenphp, then: cipi deploy ${app}"
@@ -5404,6 +5757,7 @@ app_convert() {
             _reapply_ssl_if_present "$app"
             _env_remove_keys "$envf" OCTANE_SERVER OCTANE_HTTPS
             _create_deployer_config_for_app "$app"
+            _app_webhook_endpoint_again "$app"
             log_action "APP CONVERT: $app → fpm"
             success "Converted to PHP-FPM"
             ;;
@@ -6359,13 +6713,30 @@ app_command() {
         jit)     app_jit "$@" ;;
         env)     app_env "$@" ;;
         webhook)
-            if [[ "${1:-}" == "recreate" ]]; then
-                shift
-                app_webhook_recreate "$@"
-            else
-                error "Usage: cipi app webhook recreate <app> [--rotate-secret]"
-                exit 1
-            fi
+            # show, auto and rotate work for every type of app, with or
+            # without a provider token (lib/server-domain.sh).
+            case "${1:-}" in
+                recreate) shift; app_webhook_recreate "$@" ;;
+                show|status|auto|rotate)
+                    local wsub="$1"; shift
+                    # shellcheck source=/dev/null
+                    source "${CIPI_LIB}/server-domain.sh"
+                    case "$wsub" in
+                        show|status) app_webhook_show "$@" ;;
+                        auto)        app_webhook_auto_set "$@" ;;
+                        rotate)      app_webhook_rotate "$@" ;;
+                    esac ;;
+                *)
+                    error "Usage: cipi app webhook show <app> [--json] | auto <app> on|off | rotate <app> | recreate <app> [--rotate-secret]"
+                    exit 1 ;;
+            esac
+            ;;
+        # The preview of a branch, under the server's domain (lib/preview.sh):
+        # cipi app feature-branch <app> <branch> is cipi preview create.
+        feature-branch|preview)
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/preview.sh"
+            preview_from_app "$@"
             ;;
         logs)
             if [[ "${1:-}" == "read" ]]; then
@@ -6384,7 +6755,7 @@ app_command() {
         reset-password)    app_reset_password "$@" ;;
         reset-db-password) app_reset_db_password "$@" ;;
         fix-permissions|fixperms) app_fix_permissions "$@" ;;
-        *) error "Unknown: $sub"; echo "Use: create list show edit delete convert clone reverb limits jit env webhook logs tinker artisan run deploy-config suspend unsuspend reset-password reset-db-password fix-permissions"; echo "      webhook recreate <app> [--rotate-secret]"; echo "      logs read <app> [--type=T] [--page=N] [--per-page=N]  (API snapshot)"; echo "      run --commands [--json]  (list whitelisted binaries)"; exit 1 ;;
+        *) error "Unknown: $sub"; echo "Use: create list show edit delete convert clone feature-branch reverb limits jit env webhook logs tinker artisan run deploy-config suspend unsuspend reset-password reset-db-password fix-permissions"; echo "      webhook show <app> [--json] | auto <app> on|off | rotate <app> | recreate <app> [--rotate-secret]"; echo "      feature-branch <app> <branch> [--db=empty|copy|none] [--delete]  (the preview of a branch: cipi preview)"; echo "      logs read <app> [--type=T] [--page=N] [--per-page=N]  (API snapshot)"; echo "      run --commands [--json]  (list whitelisted binaries)"; exit 1 ;;
     esac
 }
 

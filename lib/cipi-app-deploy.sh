@@ -123,6 +123,22 @@ export CIPI_DEPLOY_TRIGGER="$TRIGGER"
 mkdir -p "${HOME_DIR}/logs" 2>/dev/null || true
 touch "$LOG" 2>/dev/null || true
 
+# ── Automatic deploys turned off (cipi app webhook auto <app> off) ──
+# Cipi's own receiver answers such a push without queueing anything. A push
+# that reached cipi/agent — which queues whatever it is sent — is held here,
+# by the same switch ("auto" in ~/.cipi/webhook.json). Only what a Git host
+# sent: a trigger the app wrote itself, or the agent's MCP deploy tool, is
+# somebody asking for this deploy, and goes on.
+case "${m_source:-}" in
+    github|gitlab|gitea|bitbucket|azure|webhook)
+        if [[ -f "${HOME_DIR}/.cipi/webhook.json" && ! -L "${HOME_DIR}/.cipi/webhook.json" ]] && command -v jq >/dev/null 2>&1 \
+            && [[ "$(jq -r 'if .auto == false then "off" else "on" end' "${HOME_DIR}/.cipi/webhook.json" 2>/dev/null || true)" == "off" ]]; then
+            printf '[%(%Y-%m-%d %H:%M:%S)T] ===== deploy skipped  app=%s trigger=%s — automatic deploys are off for this app (cipi app webhook auto %s on); by hand: cipi deploy %s =====\n\n' \
+                -1 "$APP" "$TRIGGER" "$APP" "$APP" >> "$LOG" 2>/dev/null || true
+            exit 0
+        fi ;;
+esac
+
 # ── A commit that failed does not deploy again by itself ─────
 # When an automatic deploy fails with the code in hand (its release has a
 # REVISION), that commit is written to ~/.dep/cipi-paused-commit, and the

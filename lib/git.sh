@@ -1114,6 +1114,8 @@ _git_remove_deploy_keys_by_title() {
 # Setup deploy key + webhook on the git provider.
 # Sets: GIT_DEPLOY_KEY_ID, GIT_WEBHOOK_ID, GIT_PROVIDER
 # Arg 6: "skip_webhook" — only add deploy key (e.g. for WordPress apps; no Laravel webhook).
+# The webhook goes where app_webhook_url says: the server's domain when it
+# has one (cipi server domain), else the app's own.
 git_setup_repo() {
     local app="$1" repository="$2" domain="$3" webhook_token="$4" pub_key="$5" skip_webhook="${6:-}"
     local provider; provider=$(_git_detect_provider "$repository")
@@ -1128,7 +1130,7 @@ git_setup_repo() {
     fi
 
     GIT_PROVIDER="$provider"
-    local webhook_url="https://$(domain_url_host "$domain")/cipi/webhook"
+    local webhook_url; webhook_url=$(app_webhook_url "$app" "$domain")
     local repo_id; repo_id=$(_git_parse_repo "$provider" "$repository")
     local label; label=$(_git_provider_label "$provider")
 
@@ -1280,6 +1282,49 @@ _git_nobranch_say() {   # <app> <repository> <branch>
     info "Pick an existing one: cipi app edit ${1} --branch=<name>"
 }
 
+# ── A public repository that is somebody else's ──────────────
+#
+# Laravel's own skeleton, a theme, an open-source project: a repository
+# anybody can read and only its owner can change. The saved token cannot put
+# a deploy key or a webhook on it, and none is needed to read it — over
+# https. Such an app deploys by hand (cipi deploy, the panel): a push to a
+# repository that is not yours cannot call this server.
+#   cipi app create … --repository=<url> --public
+#   cipi app edit <app> [--repository=<url>] --public
+
+# The https address of a repository given by its SSH one:
+#   git@github.com:owner/repo.git → https://github.com/owner/repo.git
+# One given over https is itself. 1 where no https address can be told from
+# the SSH one (Azure DevOps, CodeCommit).
+git_https_url() {   # <repository>
+    local url="${1:-}" host path
+    case "$url" in
+        https://*) printf '%s\n' "$url"; return 0 ;;
+        git@*:*)   host="${url#git@}"; host="${host%%:*}"; path="${url#*:}" ;;
+        ssh://*)   host="${url#ssh://}"; host="${host#*@}"; path="${host#*/}"; host="${host%%/*}"; host="${host%%:*}" ;;
+        *) return 1 ;;
+    esac
+    case "$host" in *azure.com|*visualstudio.com|git-codecommit.*) return 1 ;; esac
+    [[ -n "$host" && -n "$path" && "$path" != "$host" ]] || return 1
+    printf 'https://%s/%s\n' "$host" "${path#/}"
+}
+
+# Can anybody read it — no key, no saved credentials, no prompt? Asked as
+# `nobody`: before the app's user exists (cipi app create checks first), and
+# with nothing of root's in reach. Sets GIT_PUBLIC_URL to the https address.
+# shellcheck disable=SC2034  # read by app.sh
+git_public_readable() {   # <repository>
+    local url
+    GIT_PUBLIC_URL=""
+    url=$(git_https_url "${1:-}") || return 1
+    # Credentials in the address are somebody's: not "anybody can read it".
+    [[ "$url" != *@* ]] || return 1
+    (cd / && timeout 60 sudo -u nobody -H env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/true HOME=/nonexistent \
+        git -c credential.helper= ls-remote --heads "$url" >/dev/null 2>&1) || return 1
+    GIT_PUBLIC_URL="$url"
+    return 0
+}
+
 # Check, report, and on a terminal offer the fix. Sets GIT_REPO_ACCESS to
 # ok | nobranch | denied for the caller's summary. Returns 0 only for ok.
 #
@@ -1379,7 +1424,8 @@ _git_check() {
         branch=$(app_get "$target" branch)
         custom=$(app_get "$target" custom)
         [[ -f "/home/${target}/.ssh/id_ed25519.pub" ]] && pub_key=$(app_read "$target" "/home/${target}/.ssh/id_ed25519.pub" || true)
-        [[ "$custom" == "true" && "$(app_get "$target" runtime)" != "node" ]] && skip="skip_webhook"
+        # No secret, no webhook (a custom app). Every other type has one.
+        [[ -z "$(app_get "$target" webhook_token)" ]] && skip="skip_webhook"
         echo -e "\n${BOLD}${target}${NC} ${DIM}${repository} (${branch:-main})${NC}"
         if git_verify_repo_access "$target" "$repository" "${branch:-main}" \
                 "$(app_get "$target" domain)" "$(app_get "$target" webhook_token)" "$pub_key" "$skip"; then
@@ -1454,12 +1500,16 @@ git_save_app_data() {
     fi
     _git_app_set_id "$app" git_deploy_key_id "$key_id"
     _git_app_set_id "$app" git_webhook_id "$hook_id"
+    # Where that webhook points: what webhook_reconcile compares with later.
+    if [[ -n "$hook_id" && "$hook_id" != "null" ]]; then
+        app_set "$app" webhook_url "$(app_webhook_url "$app")"
+    fi
 }
 
 # Remove git integration data from apps.json
 git_clear_app_data() {
     local app="$1"
-    vault_read apps.json | jq --arg a "$app" 'del(.[$a].git_provider, .[$a].git_deploy_key_id, .[$a].git_webhook_id)' | vault_write apps.json
+    vault_read apps.json | jq --arg a "$app" 'del(.[$a].git_provider, .[$a].git_deploy_key_id, .[$a].git_webhook_id, .[$a].webhook_url)' | vault_write apps.json
     ensure_apps_json_api_access
 }
 
@@ -1511,10 +1561,13 @@ git_recreate_webhook() {
         elif [[ -f "/home/${app}/shared/.env" ]]; then
             _git_env_webhook_token "$app" "$wt"
             success "CIPI_WEBHOOK_TOKEN updated in shared/.env"
+            # A Laravel app answered by Cipi's receiver (the server's domain,
+            # no cipi/agent) is checked against ~/.cipi/webhook.json.
+            [[ -f "/home/${app}/.cipi/webhook.json" ]] && { app_webhook_config_write "$app" || true; }
         fi
     fi
 
-    webhook_url="https://$(domain_url_host "$domain")/cipi/webhook"
+    webhook_url=$(app_webhook_url "$app")
     step "Recreating ${provider} webhook..."
 
     local repo_id; repo_id=$(_git_parse_repo "$provider" "$repository")
@@ -1532,6 +1585,7 @@ git_recreate_webhook() {
 
     app_set "$app" git_provider "$provider"
     _git_app_set_id "$app" git_webhook_id "$new_hook_id"
+    app_set "$app" webhook_url "$webhook_url"
 
     log_action "WEBHOOK RECREATED: $app provider=$provider rotate=${rotate:-false}"
     success "Webhook recreated for ${app}"
@@ -1553,15 +1607,19 @@ git_update_webhook_domain() {
 
     [[ -z "$provider" || -z "$hook_id" || -z "$wt" || -z "$repository" ]] && return 0
 
+    # On the server's domain (cipi server domain) the webhook does not name
+    # the app's domain: nothing to move.
+    local webhook_url; webhook_url=$(app_webhook_url "$app" "$domain")
+    [[ "$webhook_url" == "$(app_get "$app" webhook_url 2>/dev/null || true)" ]] && return 0
+
     if ! _git_provider_ready "$provider"; then
-        warn "No ${provider} credentials — update webhook URL manually: https://$(domain_url_host "$domain")/cipi/webhook"
+        warn "No ${provider} credentials — update webhook URL manually: ${webhook_url}"
         return 0
     fi
     if ! _git_provider_webhooks "$provider"; then
         return 0
     fi
 
-    local webhook_url="https://$(domain_url_host "$domain")/cipi/webhook"
     step "Updating ${provider} webhook..."
 
     local repo_id; repo_id=$(_git_parse_repo "$provider" "$repository")
@@ -1574,7 +1632,8 @@ git_update_webhook_domain() {
 
     if [[ -n "$new_hook_id" ]]; then
         _git_app_set_id "$app" git_webhook_id "$new_hook_id"
-        success "${provider} webhook → ${domain}"
+        app_set "$app" webhook_url "$webhook_url"
+        success "${provider} webhook → ${webhook_url}"
     fi
 }
 
@@ -1625,6 +1684,18 @@ _git_rotate_local_key() {
     printf '%s\n' "$new_pub"
 }
 
+# A new secret where each receiver reads it: cipi/agent in the app's .env
+# (a Laravel app), Cipi's own in ~/.cipi/webhook.json (a Node, WordPress,
+# Symfony or Laravel Rust app — and a Laravel app on the server's domain).
+_git_secret_written() {   # <app> <token>
+    local app="$1" wt="$2" home="/home/${1}"
+    if [[ "$(app_get "$app" custom 2>/dev/null || true)" != "true" && -f "${home}/shared/.env" ]]; then
+        _git_env_webhook_token "$app" "$wt"
+        [[ -f "${home}/.cipi/webhook.json" ]] || return 0
+    fi
+    app_webhook_config_write "$app" || warn "${app}: could not write ~/.cipi/webhook.json"
+}
+
 # Re-register this app's local deploy key and webhook on the git provider.
 # Recovers from vanished remote objects and stale IDs in apps.json.
 # rotate_keys / rotate_secret: "true" to mint new local material first.
@@ -1643,6 +1714,12 @@ git_refresh_app() {
 
     if [[ -z "$repository" ]]; then
         info "${app}: no git repository — skipped"
+        return 0
+    fi
+    # A public repository that belongs to somebody else: read over https,
+    # no key and no webhook of Cipi's on it (cipi app create --public).
+    if [[ "$(app_get "$app" git_public 2>/dev/null || true)" == "true" ]]; then
+        info "${app}: a public repository that is not yours — nothing to register; deploy with: cipi deploy ${app}"
         return 0
     fi
     provider=$(_git_detect_provider "$repository")
@@ -1687,19 +1764,18 @@ git_refresh_app() {
         pub_key=$(app_read "$app" "$pub_path")
     fi
 
-    local webhook_url="https://$(domain_url_host "$domain")/cipi/webhook"
+    local webhook_url; webhook_url=$(app_webhook_url "$app" "$domain")
+    # Every app that has a webhook secret has a webhook: Laravel, Node,
+    # WordPress, Symfony and Laravel Rust apps. (Before 5.24.0 a WordPress
+    # or Symfony app was left out here, and its webhook was never refreshed.)
     local skip_webhook="true"
-    if [[ ( "$custom" != "true" || "$(app_get "$app" runtime 2>/dev/null)" == "node" ) && -n "$wt" ]]; then
-        skip_webhook="false"
-    fi
+    [[ -n "$wt" ]] && skip_webhook="false"
 
     if [[ "$skip_webhook" == "false" && "$rotate_secret" == "true" ]]; then
         step "Rotating webhook secret..."
         wt=$(generate_token)
         app_set "$app" webhook_token "$wt"
-        if [[ -f "${home}/shared/.env" ]]; then
-            _git_env_webhook_token "$app" "$wt"
-        fi
+        _git_secret_written "$app" "$wt"
         success "Webhook secret rotated"
     fi
 

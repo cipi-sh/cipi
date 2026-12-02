@@ -352,6 +352,16 @@ rust_database_url() {   # <mariadb|pgsql> <database> <user> <password>
     esac
 }
 
+# The engine of a new Laravel Rust app's database when none is asked for
+# (--engine): PostgreSQL where the server has it, the server's default where
+# it has not. The driver is not chosen at run time: it is a Cargo feature of
+# laravel-rust, and the skeleton Laravel publishes (laravel/rust) enables
+# database-postgres alone — on MariaDB its first deploy cannot connect until
+# Cargo.toml names database-mysql.
+rust_default_engine() {
+    if db_engine_is_installed pgsql 2>/dev/null; then echo pgsql; else db_get_default_engine; fi
+}
+
 # The Cargo feature of laravel-rust a DATABASE_URL needs.
 rust_database_feature() {   # <url>
     case "$1" in

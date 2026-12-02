@@ -6,10 +6,12 @@
 #  the driver is a Cargo feature of laravel-rust, the skeleton enables
 #  database-postgres alone, and DATABASE_URL was mariadb://.
 #  - rust:driver (lib/deployer/rust.php): the features cargo resolves for the
-#    build (cargo metadata), not what Cargo.toml seems to say; the deploy
-#    stops before the frontend and the build, with what to change; a lock
-#    that is committed is not touched, one that is not is not left behind;
-#    where cargo cannot say, a warning. Run for real through a Deployer of
+#    build (cargo metadata), not what Cargo.toml seems to say; a lock that is
+#    committed is not touched, one that is not is not left behind; where cargo
+#    cannot say, a warning. What it does with a driver that is missing changed
+#    in 5.23.3 — it stopped the deploy before the build; it now adds the
+#    driver to the build, and stops where cargo cannot (verify-5.23.3.sh) —
+#    and the checks here say what happens today. Run for real through a Deployer of
 #    twenty lines, with this machine's cargo, on a crate that depends on a
 #    local "laravel-rust" with the framework's feature names (skipped without
 #    cargo or php);
@@ -47,15 +49,17 @@ export CIPI_LIB="$LIB" CIPI_CONFIG="${TMP}/cfg" CIPI_LOG="${TMP}/log"
 RUNC=$(printf 'set -euo pipefail\nRED=""; GREEN=""; YELLOW=""; CYAN=""; DIM=""; NC=""; BOLD=""\nsource "$CIPI_LIB/common.sh"\n')
 AH="${TMP}/ah"; mkdir -p "$AH"
 hlp=$(for f in app_as app_sh app_call app_of_path _app_reown _app_dir_do _app_own_check _app_file_op app_read app_write app_append app_sed app_rm app_mkdir; do fn common.sh "$f"; done | sed "s#/home/#${AH}/#g")
-recipe_t() {   # <app> <app json> — prints the deploy.php Cipi writes for a Laravel Rust app
+recipe_t() {   # <app> <app json> [lib] — prints the deploy.php Cipi writes for a Laravel Rust app
     local app="$1" json="$2"
     rm -rf "${AH:?}/${app}"; mkdir -p "${AH}/${app}"
-    PATH="${B}:${PATH}" bash -c "${RUNC}"$'\n'"vault_read() { printf '%s' '{\"${app}\": ${json}}'; }"$'\n'"source \"\$CIPI_LIB/app.sh\""$'\n'"${hlp}"$'\n'"
+    CIPI_LIB="${3:-$LIB}" PATH="${B}:${PATH}" bash -c "${RUNC}"$'\n'"vault_read() { printf '%s' '{\"${app}\": ${json}}'; }"$'\n'"source \"\$CIPI_LIB/app.sh\""$'\n'"${hlp}"$'\n'"
         for f in _create_deployer_config_from_template deployer_audit_ensure_hook deployer_release_name_ensure_hook _node_recipe_config_write; do declare -f \$f >/dev/null || source \"\$CIPI_LIB/node.sh\"; eval \"\$(declare -f \$f | sed 's|/home/|${AH}/|g')\"; done
         _create_deployer_config_from_template rust ${app} git@github.com:a/b.git main 8.4" >/dev/null 2>"${TMP}/recipe.err"
     cat "${AH}/${app}/.deployer/deploy.php" 2>/dev/null
 }
 RJ='"php":"8.4","branch":"main","custom":true,"runtime":"node","node_mode":"ssr","node_version":"24","node_framework":"laravel-rust","node_start":"bin/app","node_health":"/up","node_ports":[3100,3101]'
+# The recipe of 5.23.0, as it was released: this lib with that rust.php.
+L0="${TMP}/lib-5.23.0"; mkdir -p "$L0"; cp -r "${LIB}/." "$L0/"; cp "${ROOT}/tests/fixtures/rust-recipe-5.23.0.php" "$L0/deployer/rust.php"
 
 echo "--- the recipe"
 rr=$(recipe_t blog "{${RJ}}")
@@ -128,10 +132,17 @@ PHPEOF
     # The report, as it was: the skeleton's Cargo.toml and the database of a MariaDB server.
     app_crate 1 "$SKEL"; env_url 'mariadb://blog:P4ss@127.0.0.1:3306/blog'
     o=$(dep "$RX/deploy.php" "$H/releases/1" rust:config); rc=$?
-    [[ $rc -ne 0 && "$o" == *"TASK-OK rust:config"*"TASK-FAIL rust:driver: The database of this app is MariaDB (DATABASE_URL in ~/shared/.env)"* ]] \
-        && pass "Laravel's skeleton on a MariaDB database: the deploy stops at rust:driver, right after rust:config" || fail "the report: rc=${rc} ${o} $(tail -n 3 "$RX/err" 2>/dev/null)"
-    [[ "$o" == *"laravel-rust is built with database-postgres, and MariaDB needs database-mysql."*"Stopped before the build"* ]] \
-        && pass "…it says what the binary would have and what the database needs" || fail "what is built: ${o}"
+    [[ $rc -eq 0 && "$o" == *"TASK-OK rust:config"*"Database driver database-mysql — added to this build by Cipi (cargo build --features laravel-rust/database-mysql)"*"TASK-OK rust:driver"* ]] \
+        && pass "Laravel's skeleton on a MariaDB database: found at rust:driver, right after rust:config — and (5.23.3) added to the build" || fail "the report: rc=${rc} ${o} $(tail -n 3 "$RX/err" 2>/dev/null)"
+    [[ "$o" == *"the database of this app is MariaDB, and Cargo.toml builds laravel-rust with database-postgres"* ]] \
+        && pass "…it says what the database is and what Cargo.toml builds" || fail "what is built: ${o}"
+    # Where it cannot be added, the deploy stops as 5.23.1 stopped it: a workspace without a root package.
+    mkdir -p "$H/releases/20/app/src"; printf 'fn main() {}\n' > "$H/releases/20/app/src/main.rs"
+    printf '[workspace]\nmembers = ["app"]\nresolver = "2"\n\n[workspace.dependencies]\nlaravel-rust = { path = "%s", features = ["database-postgres"] }\n' "$RX/fw" > "$H/releases/20/Cargo.toml"
+    printf '[package]\nname = "site"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nlaravel-rust = { workspace = true }\n' > "$H/releases/20/app/Cargo.toml"
+    o=$(dep "$RX/deploy.php" "$H/releases/20" rust:config); rc=$?
+    [[ $rc -ne 0 && "$o" == *"TASK-OK rust:config"*"TASK-FAIL rust:driver: The database of this app is MariaDB (DATABASE_URL in ~/shared/.env)"*"laravel-rust is built with database-postgres, and MariaDB needs database-mysql."*"Stopped before the build"* ]] \
+        && pass "where cargo cannot add it, the deploy stops at rust:driver, with what the binary would have and what the database needs" || fail "the stop: rc=${rc} ${o}"
     [[ "$o" == *'add "database-mysql" to the features of laravel-rust in Cargo.toml'*"use PostgreSQL"*"cipi db install pgsql"*"--engine=pgsql --app=blog"*"DATABASE_URL=postgres://<name>:<password>@127.0.0.1:5432/<name>"*"take the line out of its .env"* ]] \
         && pass "…and the three ways out: the feature, PostgreSQL, or no DATABASE_URL" || fail "ways out: ${o}"
     ! grep -q 'P4ss' <<< "$o" && pass "…without the URL: its password is not in a deploy log" || fail "the password is printed"
@@ -152,19 +163,19 @@ PHPEOF
     pass "database-mysql in Cargo.toml: MariaDB and MySQL go on"
     env_url 'postgres://blog:x@127.0.0.1:5432/blog'
     o=$(dep "$RX/deploy.php" "$H/releases/2" rust:driver)
-    [[ "$o" == *"TASK-FAIL rust:driver: The database of this app is PostgreSQL"*"built with database-mysql, and PostgreSQL needs database-postgres."* && "$o" != *"use PostgreSQL, which"* ]] \
-        && pass "the other way round (a MySQL-only build, a PostgreSQL database) stops too — and does not suggest PostgreSQL" || fail "mysql build on postgres: ${o}"
+    [[ "$o" == *"Database driver database-postgres — added to this build by Cipi"*"Cargo.toml builds laravel-rust with database-mysql"*"TASK-OK rust:driver"* ]] \
+        && pass "the other way round (a MySQL-only build, a PostgreSQL database) is found too" || fail "mysql build on postgres: ${o}"
 
     # What Cargo.toml seems to say is not what is asked: a comment that names
     # the feature does not enable it, a feature of the app's own does.
     app_crate 3 "$SKEL"$'\n''# features = ["database-mysql"]'; env_url 'mariadb://blog:x@127.0.0.1:3306/blog'
-    [[ "$(dep "$RX/deploy.php" "$H/releases/3" rust:driver)" == *"TASK-FAIL rust:driver"* ]] && pass "a comment that names database-mysql enables nothing: still stopped (cargo is asked, not grep)" || fail "comment"
+    [[ "$(dep "$RX/deploy.php" "$H/releases/3" rust:driver)" == *"database-mysql — added to this build by Cipi"* ]] && pass "a comment that names database-mysql enables nothing: still found missing (cargo is asked, not grep)" || fail "comment"
     app_crate 4 "laravel-rust = { path = \"${RX}/fw\" }" $'[features]\ndefault = ["maria"]\nmaria = ["laravel-rust/database-mysql"]'
     o=$(dep "$RX/deploy.php" "$H/releases/4" rust:driver)
     [[ "$o" == *"Database driver database-mysql"*"TASK-OK rust:driver"* ]] && pass "a default feature of the app's own that turns the driver on: goes on" || fail "own feature: ${o}"
     app_crate 5 "laravel-rust = { path = \"${RX}/fw\" }" $'[features]\nmaria = ["laravel-rust/database-mysql"]'
     o=$(dep "$RX/deploy.php" "$H/releases/5" rust:driver)
-    [[ "$o" == *"TASK-FAIL rust:driver"*"laravel-rust is built with no database driver, and MariaDB needs database-mysql."* ]] && pass "…one that is not a default is not in the build cargo build --release makes: stopped" || fail "non-default feature: ${o}"
+    [[ "$o" == *"database-mysql — added to this build by Cipi"*"Cargo.toml builds laravel-rust with no database driver"* ]] && pass "…one that is not a default is not in the build cargo build --release makes: found missing" || fail "non-default feature: ${o}"
     mkdir -p "$H/releases/6/app/src"; printf 'fn main() {}\n' > "$H/releases/6/app/src/main.rs"
     printf '[workspace]\nmembers = ["app"]\nresolver = "2"\n\n[workspace.dependencies]\nlaravel-rust = { path = "%s", features = ["database-mysql"] }\n' "$RX/fw" > "$H/releases/6/Cargo.toml"
     printf '[package]\nname = "site"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nlaravel-rust = { workspace = true }\n' > "$H/releases/6/app/Cargo.toml"
@@ -178,7 +189,7 @@ PHPEOF
         o=$(dep "$RX/deploy.php" "$H/releases/7" rust:driver)
         [[ "$o" == *"TASK-OK rust:driver"* && "$(md5sum < "$H/releases/7/Cargo.lock")" == "$sum" ]] && pass "a committed Cargo.lock is read (--locked) and left as it is" || fail "committed lock: ${o}"
         env_url 'mariadb://blog:x@127.0.0.1:3306/blog'
-        [[ "$(dep "$RX/deploy.php" "$H/releases/7" rust:driver)" == *"TASK-FAIL rust:driver"* && -f "$H/releases/7/Cargo.lock" ]] && pass "…and is still there when the deploy stops" || fail "committed lock, stopped"
+        [[ "$(dep "$RX/deploy.php" "$H/releases/7" rust:driver)" == *"database-mysql — added to this build by Cipi"* && "$(md5sum < "$H/releases/7/Cargo.lock")" == "$sum" ]] && pass "…and is still the repository's when a driver is missing" || fail "committed lock, driver missing"
     else
         fail "cargo generate-lockfile left no Cargo.lock"
     fi
@@ -196,7 +207,7 @@ PHPEOF
     o=$(dep "$RX/deploy.php" "$H/releases/1" rust:driver)
     [[ "$o" == "TASK-OK rust:driver" ]] && pass "an app without DATABASE_URL (--no-db): nothing asked, nothing said" || fail "no database: ${o}"
     env_url 'sqlite://storage/app/database.sqlite?mode=rwc'
-    [[ "$(dep "$RX/deploy.php" "$H/releases/1" rust:driver)" == *"TASK-FAIL rust:driver: The database of this app is SQLite"*"needs database-sqlite"* ]] && pass "sqlite:// asks for database-sqlite" || fail "sqlite"
+    [[ "$(dep "$RX/deploy.php" "$H/releases/1" rust:driver)" == *"Database driver database-sqlite — added"*"the database of this app is SQLite"* ]] && pass "sqlite:// asks for database-sqlite" || fail "sqlite"
     env_url 'redis://127.0.0.1:6379'
     [[ "$(dep "$RX/deploy.php" "$H/releases/1" rust:driver)" == "TASK-OK rust:driver" ]] && pass "a scheme that is not a database driver's: left to the app" || fail "unknown scheme"
 else
@@ -208,8 +219,8 @@ BT="${TMP}/bt"; mkdir -p "$BT/cfg" "$BT/log"
 for a in blog hand twice closed fresh web shop; do mkdir -p "$BT/home/$a/.deployer"; done
 printf '%s\n' "{\"blog\":{${RJ}},\"hand\":{${RJ}},\"twice\":{${RJ}},\"closed\":{${RJ}},\"fresh\":{${RJ}},
   \"web\":{\"php\":\"8.5\",\"custom\":true,\"runtime\":\"node\",\"node_framework\":\"next\",\"node_build\":\"npm run build\"},\"shop\":{\"php\":\"8.5\"}}" > "$BT/cfg/apps.json"
-before_of() {   # <app> — today's recipe for it, without the block: what 5.23.0 wrote, as far as this goes
-    recipe_t "$1" "{${RJ}}" | sed '/^\/\/ cipi:rust-driver /,/^\/\/ cipi:rust-driver end$/d'
+before_of() {   # <app> — the recipe 5.23.0 wrote for it
+    recipe_t "$1" "{${RJ}}" "$L0"
 }
 before_of blog > "$BT/home/blog/.deployer/deploy.php"
 before_of hand | sed "s/^task('rust:config',/task('rust:setup',/" > "$BT/home/hand/.deployer/deploy.php"
@@ -250,7 +261,7 @@ if [[ -n "${RX:-}" && -f "$RX/run.php" ]]; then
     printf '[package]\nname = "laravel-rust-skeleton"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n%s\n' "$SKEL" > "$H/releases/1/Cargo.toml"; printf 'fn main() {}\n' > "$H/releases/1/src/main.rs"
     printf 'DATABASE_URL=mariadb://blog:x@127.0.0.1:3306/blog\n' > "$H/shared/.env"
     o=$(dep "$RX/deploy-before.php" "$H/releases/1" rust:config)
-    [[ "$o" == *"TASK-OK rust:config"*"TASK-FAIL rust:driver: The database of this app is MariaDB"* ]] && pass "…and a deploy with it stops as one with today's recipe does" || fail "appended recipe, run: ${o}"
+    [[ "$o" == *"TASK-OK rust:config"*"database-mysql — added to this build by Cipi"*"TASK-OK rust:driver"* ]] && pass "…and a deploy with it finds the driver missing as one with today's recipe does" || fail "appended recipe, run: ${o}"
 fi
 grep -q 'deployer_rust_driver_ensure_hook "$u"' "${LIB}/migrations/5.23.1.sh" && pass "the migration calls it" || fail "migration call"
 
@@ -318,8 +329,8 @@ ENG() {   # <pgsql installed: yes|no> <server default> <is_rust> [--engine value
 [[ "$(PG=yes DEF=mariadb RUST=true ENGINE=mariadb ENG)" == "mariadb" ]] && pass "--engine=mariadb is what it says" || fail "rust, --engine=mariadb"
 [[ "$(PG=yes DEF=mariadb RUST=false ENGINE= ENG)" == "mariadb" ]] && pass "an app of another type keeps the server's default" || fail "other type default"
 [[ "$(PG=no DEF=mariadb RUST=true ENGINE=pgsql ENG)" == *"PostgreSQL is not installed. Run: cipi db install pgsql"* ]] && pass "--engine=pgsql without PostgreSQL: refused, with the command that installs it" || fail "rust, pgsql missing: $(PG=no DEF=mariadb RUST=true ENGINE=pgsql ENG)"
-grep -q "Laravel's skeleton builds the PostgreSQL driver only — add it before the first deploy, which stops without it" "${LIB}/app.sh" && grep -q 'cipi db install pgsql, then create the app with --engine=pgsql' "${LIB}/app.sh" \
-    && pass "the create summary on MariaDB: the feature to add, said as a warning, and the PostgreSQL way" || fail "create summary"
+grep -q 'the database is $(db_engine_label "$db_new_engine"): the binary needs the ${NC}${CYAN}${rust_feat}${NC}${DIM} feature of laravel-rust' "${LIB}/app.sh" && grep -q "Laravel's skeleton names the PostgreSQL driver only" "${LIB}/app.sh" \
+    && pass "the create summary on MariaDB: the feature the binary needs, and that the skeleton does not name it (what happens then: verify-5.23.3.sh)" || fail "create summary"
 
 echo "--- a deploy the Git host refused"
 DAN() {   # <app> <log>

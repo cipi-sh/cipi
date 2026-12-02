@@ -1262,16 +1262,12 @@ SUDO
             if [[ -n "$db_new" ]]; then
                 local rust_feat; rust_feat=$(rust_database_feature "$(rust_database_url "$db_new_engine" x x x)")
                 if [[ "$rust_feat" == "database-postgres" ]]; then
-                    echo -e "  ${BOLD}Cargo.toml${NC}  ${DIM}the features of laravel-rust must name ${NC}${CYAN}${rust_feat}${NC}${DIM} — Laravel's skeleton has it${NC}"
+                    echo -e "  ${BOLD}Cargo.toml${NC}  ${DIM}the binary needs the ${NC}${CYAN}${rust_feat}${NC}${DIM} feature of laravel-rust — Laravel's skeleton has it${NC}"
                 else
-                    # The skeleton builds PostgreSQL's driver alone: said where it is read, not at the first deploy.
-                    echo -e "  ${BOLD}Cargo.toml${NC}  ${YELLOW}the database is $(db_engine_label "$db_new_engine"): the features of laravel-rust must name ${NC}${CYAN}${rust_feat}${NC}"
-                    echo -e "              ${YELLOW}Laravel's skeleton builds the PostgreSQL driver only — add it before the first deploy, which stops without it.${NC}"
-                    if db_engine_is_installed pgsql 2>/dev/null; then
-                        echo -e "              ${DIM}Or PostgreSQL, which needs no change: create the app with --engine=pgsql${NC}"
-                    else
-                        echo -e "              ${DIM}Or PostgreSQL, which needs no change: cipi db install pgsql, then create the app with --engine=pgsql${NC}"
-                    fi
+                    # The skeleton builds PostgreSQL's driver alone; the deploy gives the build the other (rust:driver).
+                    echo -e "  ${BOLD}Cargo.toml${NC}  ${DIM}the database is $(db_engine_label "$db_new_engine"): the binary needs the ${NC}${CYAN}${rust_feat}${NC}${DIM} feature of laravel-rust.${NC}"
+                    echo -e "              ${DIM}Laravel's skeleton names the PostgreSQL driver only: the deploy adds this one to the build${NC}"
+                    echo -e "              ${DIM}(cargo build --features laravel-rust/${rust_feat}). Named in Cargo.toml, it is in your own builds too.${NC}"
                 fi
             fi
             echo -e "  ${BOLD}Proxy${NC}       ${DIM}nginx is in front, on this server: middleware.trust_proxies([\"127.0.0.1\"]) in src/app.rs, for https:// URLs and the client's IP${NC}"

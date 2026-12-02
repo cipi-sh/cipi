@@ -1111,30 +1111,50 @@ deployer_build_timeout_ensure_hook() {
 # ten minutes of it, the first time — and failed at migrate with "uses an
 # unsupported or disabled driver": Laravel's skeleton builds the PostgreSQL
 # driver alone, and the database a server gives an app is MariaDB unless told
-# otherwise. The recipe has a task for it since 5.23.1 (rust:driver, after
-# rust:config): it asks cargo which features the build has and stops the deploy
-# before anything is built, saying what to change. This appends the same lines
-# — the block between the two "cipi:rust-driver" comments of the recipe the app
-# would be given today — to a deploy.php written before.
+# otherwise. The recipe has a task for it (rust:driver, after rust:config): it
+# asks cargo which features the build has, before anything is built. Since
+# 5.23.1 it stopped the deploy there, saying what to change; since 5.23.3 it
+# adds the missing driver to the build (cargo build --features
+# laravel-rust/database-mysql), and stops only where cargo cannot add it. That
+# takes rust:driver and rust:build together — the block between the two
+# "cipi:rust-driver" comments of the recipe the app would be given today — and
+# this appends it to a deploy.php written before: the two tasks are defined
+# again, and Deployer runs the last definition.
 #
 # Returns 0 when the block is there, was added, or the app is not a Laravel
-# Rust app; 2 when the file was left as it is on purpose (it does not define
-# rust:config once, or has no cipi_build_run: a deploy.php edited by hand);
-# 1 when it could not be read or written.
+# Rust app; 2 when the file was left as it is on purpose — a deploy.php edited
+# by hand: it does not define rust:config once, has no cipi_build_run, defines
+# rust:build or rust:driver more than once, or its rust:build is not the one
+# Cipi wrote (defining it again would undo the edit); 1 when it could not be
+# read or written.
 deployer_rust_driver_ensure_hook() {
-    local app="$1" df cur tpl block
+    local app="$1" df cur tpl block hook="after('rust:config', 'rust:driver');" want have
     [[ "$(app_get "$app" node_framework 2>/dev/null || true)" == "laravel-rust" ]] || return 0
     df="/home/${app}/.deployer/deploy.php"
     [[ -f "$df" ]] || return 1
     tpl="${CIPI_LIB}/deployer/rust.php"
     cur=$(app_read "$app" "$df") || return 1
-    grep -q 'cipi:rust-driver' <<< "$cur" && return 0
+    grep -q 'cipi_rust_build_args' <<< "$cur" && return 0
     [[ -f "$tpl" ]] || return 1
     grep -qE '^[[:space:]]*\?>[[:space:]]*$' <<< "$cur" && return 1
     [[ "$(grep -cE "task\([[:space:]]*['\"]rust:config['\"]" <<< "$cur")" == 1 ]] || return 2
     grep -q 'function cipi_build_run' <<< "$cur" || return 2
     block=$(sed -n '/^\/\/ cipi:rust-driver /,/^\/\/ cipi:rust-driver end$/p' "$tpl" | sed "s|__CIPI_APP_USER__|${app}|g")
     [[ "$(tail -n 1 <<< "$block")" == "// cipi:rust-driver end" ]] || return 1
+    # rust:build is in the file once, and is the task Cipi wrote: today's, but
+    # for the one line that gives cargo the driver.
+    [[ "$(grep -cE "task\([[:space:]]*['\"]rust:build['\"]" <<< "$cur")" == 1 ]] || return 2
+    want=$(sed -n "/^task('rust:build',/,/^});\$/p" <<< "$block" | sed "s/ \. get('cipi_rust_build_args', ''));\$/);/")
+    have=$(sed -n "/^task('rust:build',/,/^});\$/p" <<< "$cur")
+    [[ -n "$want" && "$have" == "$want" ]] || return 2
+    # rust:driver, where the recipe has it already (5.23.1): once, hooked
+    # after rust:config — and that hook is the one that stays.
+    case "$(grep -cE "task\([[:space:]]*['\"]rust:driver['\"]" <<< "$cur")" in
+        0) ;;
+        1) grep -qxF -- "$hook" <<< "$cur" || return 2
+           block=$(grep -vxF -- "$hook" <<< "$block") ;;
+        *) return 2 ;;
+    esac
     printf '\n%s\n' "$block" | app_append "$app" "$df" || return 1
     return 0
 }

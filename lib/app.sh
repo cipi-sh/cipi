@@ -176,10 +176,17 @@ _app_create_db_check() {   # <laravel|custom|node|wordpress|symfony> <app> <data
     fi
     if [[ -z "$engine" || "$engine" == "true" ]]; then
         engine=""
-        if [[ -t 0 ]] && db_engine_is_installed mariadb && db_engine_is_installed pgsql; then
-            read_choice "Database engine" "$(db_get_default_engine)" engine "mariadb|$(db_mysql_label)" "pgsql|PostgreSQL"
+        # No --engine: the server's default — and PostgreSQL for a Laravel Rust
+        # app where it is installed: the driver is compiled into the binary,
+        # and Laravel's skeleton builds PostgreSQL's alone (rust_default_engine).
+        local preferred; preferred=$(db_get_default_engine)
+        if [[ "${is_rust:-false}" == true ]] && declare -f rust_default_engine >/dev/null 2>&1; then
+            preferred=$(rust_default_engine)
         fi
-        [[ -n "$engine" ]] || engine=$(db_get_default_engine)
+        if [[ -t 0 ]] && db_engine_is_installed mariadb && db_engine_is_installed pgsql; then
+            read_choice "Database engine" "$preferred" engine "mariadb|$(db_mysql_label)" "pgsql|PostgreSQL"
+        fi
+        [[ -n "$engine" ]] || engine="$preferred"
     fi
     engine=$(db_normalize_engine "$engine") || { error "Invalid engine. Use: mariadb pgsql"; return 1; }
     db_require_engine "$engine" >/dev/null || return 1
@@ -1200,7 +1207,18 @@ SUDO
             echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — APP_KEY, APP_URL$([[ -n "$db_new" ]] && echo ", DATABASE_URL") (cipi app env ${app_user}); ~/shared/storage${NC}"
             if [[ -n "$db_new" ]]; then
                 local rust_feat; rust_feat=$(rust_database_feature "$(rust_database_url "$db_new_engine" x x x)")
-                echo -e "  ${BOLD}Cargo.toml${NC}  ${DIM}the features of laravel-rust must name ${NC}${CYAN}${rust_feat}${NC}${DIM} — a new Laravel Rust app comes with database-postgres${NC}"
+                if [[ "$rust_feat" == "database-postgres" ]]; then
+                    echo -e "  ${BOLD}Cargo.toml${NC}  ${DIM}the features of laravel-rust must name ${NC}${CYAN}${rust_feat}${NC}${DIM} — Laravel's skeleton has it${NC}"
+                else
+                    # The skeleton builds PostgreSQL's driver alone: said where it is read, not at the first deploy.
+                    echo -e "  ${BOLD}Cargo.toml${NC}  ${YELLOW}the database is $(db_engine_label "$db_new_engine"): the features of laravel-rust must name ${NC}${CYAN}${rust_feat}${NC}"
+                    echo -e "              ${YELLOW}Laravel's skeleton builds the PostgreSQL driver only — add it before the first deploy, which stops without it.${NC}"
+                    if db_engine_is_installed pgsql 2>/dev/null; then
+                        echo -e "              ${DIM}Or PostgreSQL, which needs no change: create the app with --engine=pgsql${NC}"
+                    else
+                        echo -e "              ${DIM}Or PostgreSQL, which needs no change: cipi db install pgsql, then create the app with --engine=pgsql${NC}"
+                    fi
+                fi
             fi
             echo -e "  ${BOLD}Proxy${NC}       ${DIM}nginx is in front, on this server: middleware.trust_proxies([\"127.0.0.1\"]) in src/app.rs, for https:// URLs and the client's IP${NC}"
             echo ""

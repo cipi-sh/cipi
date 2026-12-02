@@ -1021,11 +1021,14 @@ RSEOF
     printf 'APP_NAME=blog\nDATABASE_URL=mariadb://blog:P@127.0.0.1:3306/blog\n' > "$H/shared/.env"
     rel() { crate "$H/releases/$1" "$2" "${3:-}"; ln -sfn "$H/shared/.env" "$H/releases/$1/.env"; ln -sfn "$H/shared/storage" "$H/releases/$1/storage"; }
     rel 1 "release one"
-    o=$(dep "$RX/deploy.php" "$H/releases/1" rust:config rust:assets)
-    [[ "$o" == *'WARNING: DATABASE_URL in ~/shared/.env needs the "database-mysql" feature'*"TASK-OK rust:config"*"No package.json"*"TASK-OK rust:assets"* ]] \
-        && pass "rust:config: a mariadb:// URL with no database-mysql in Cargo.toml is said before the build; no package.json, no frontend build" || fail "rust:config: ${o} $(cat "$RX/err" 2>/dev/null)"
+    # rust:driver (5.23.1) asks cargo which features the build has; this crate
+    # has no laravel-rust for cargo to answer about, so it is what Cargo.toml
+    # names, as a warning. The stop is in verify-5.23.1.sh.
+    o=$(dep "$RX/deploy.php" "$H/releases/1" rust:config rust:driver rust:assets)
+    [[ "$o" == *"TASK-OK rust:config"*'WARNING: DATABASE_URL in ~/shared/.env is a MariaDB database, which needs the "database-mysql" feature'*"TASK-OK rust:driver"*"No package.json"*"TASK-OK rust:assets"* ]] \
+        && pass "rust:driver: a mariadb:// URL with no database-mysql in Cargo.toml is said before the build; no package.json, no frontend build" || fail "rust:driver: ${o} $(cat "$RX/err" 2>/dev/null)"
     printf '# features = ["database-mysql"]\n' >> "$H/releases/1/Cargo.toml"
-    [[ "$(dep "$RX/deploy.php" "$H/releases/1" rust:config)" != *WARNING* ]] && pass "…and not when the feature is there" || fail "feature present"
+    [[ "$(dep "$RX/deploy.php" "$H/releases/1" rust:driver)" != *WARNING* ]] && pass "…and not when the feature is there" || fail "feature present"
     o=$(dep "$RX/deploy.php" "$H/releases/1" rust:build rust:migrate)
     [[ "$o" == *"bin/app ← blog-app"*"TASK-OK rust:build"*"TASK-OK rust:migrate"* && -x "$H/releases/1/bin/app" && ! -e "$H/releases/1/target" && -d "$H/.cache/cipi-rust/target/release" ]] \
         && pass "rust:build: cargo build --release, the one binary of Cargo.toml copied into the release as bin/app, nothing built inside the release" || fail "rust:build: ${o} $(tail -n 5 "$RX/err" 2>/dev/null)"

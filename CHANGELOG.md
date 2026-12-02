@@ -4,6 +4,31 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.23.1] — 2026-12-02
+
+**A Laravel Rust app whose database has no driver in its binary is stopped before the build, not after it.** The first deploy of Laravel's own skeleton on a server whose databases are MariaDB compiled every crate — ten minutes — and then ended at ``database connection `postgres` uses an unsupported or disabled driver``.
+
+### Fixed
+
+- **The report**: an app made with `cipi app create --rust` (or the panel) on a server with MariaDB, the repository Laravel publishes (`laravel/rust`), a deploy. The driver of a Laravel Rust app's database is not chosen when the app runs: it is a Cargo feature of `laravel-rust` (`database-postgres`, `database-mysql`, `database-sqlite`), compiled in, and the skeleton enables `database-postgres` alone. The app's `DATABASE_URL` was `mariadb://…` — the server's default engine. (`postgres` in the error is the name of the framework's default connection, whatever its URL.) Cipi knew: `rust:config` warned, from a `grep` of `Cargo.toml` — one line of a log, and then the build went on.
+  - **`rust:driver`**, a task of its own after `rust:config`: before the frontend and before `cargo build`, it asks cargo which features of `laravel-rust` the build has (`cargo metadata`, reduced by `jq` to that one package) and, when the driver `DATABASE_URL` asks for is not among them, **stops the deploy** — seconds in, not minutes — saying what the binary would have, what the database needs, and the ways out: add the feature to `Cargo.toml`; or a PostgreSQL database, which the skeleton is built for (`cipi db install pgsql`, `cipi db create --name=… --engine=pgsql --app=<app>`, its URL in `DATABASE_URL`); or, for an app that does not read `DATABASE_URL`, take the line out of its `.env`. The URL itself is never printed.
+  - **What cargo resolves, not what `Cargo.toml` seems to say**: a workspace dependency, a default feature of the app's own that turns the driver on, a comment that names the feature and enables nothing — each read as the build reads it. What cargo reports is the build's features or more (it counts dev-dependencies too), so a stop is never a false one; an app whose driver only a test enables is found after the build, as before.
+  - **`Cargo.lock`**: one that is committed is read with `--locked` and not touched; a repository without one is left without one (`rust:build` tells the two apart by the file).
+  - **Where cargo cannot say** — it fails (the build will say why), or `laravel-rust` is not among the packages — it is the old warning, from what `Cargo.toml` names, and the deploy goes on.
+  - **Recipes written before**: migration 5.23.1 appends the task to `deploy.php` of every Laravel Rust app (`deployer_rust_driver_ensure_hook` — the lines of the recipe the app would be given today, nothing rewritten). A `deploy.php` edited by hand is left as it is and named, with the command that writes it again.
+- **A new Laravel Rust app's database is PostgreSQL where the server has it.** Without `--engine`, `cipi app create --rust` took the server's default — MariaDB — and with it a database the skeleton cannot open. It now takes PostgreSQL when PostgreSQL is installed (at a terminal with both engines, the menu starts there); `--engine=mariadb` is still what it says, a server without PostgreSQL still gives MariaDB, and every other type of app is unchanged. `cipi sync` names the engine of the source, as before.
+- **The create summary says it where it is read**: on MariaDB or MySQL the `Cargo.toml` line is a warning — the feature to add *before the first deploy, which stops without it* — with the PostgreSQL way next to it (`cipi db install pgsql`, `--engine=pgsql`). It was one dim line among fifteen.
+- **A deploy the Git host refused** ended at `Permission denied (publickey)`, in the host's words. Under "Deploy failed", in Cipi's: the repository does not have this app's deploy key (`cipi deploy <app> --key` shows it) — and a public repository needs none when it is given by its `https://` address (`cipi app edit <app> --repository=https://…`). For every type of app.
+
+### Notes
+
+- **An app that is already there, on MariaDB, with Laravel's skeleton**: either fork the skeleton and put `database-mysql` among the features of `laravel-rust`; or give the app a PostgreSQL database — `cipi db install pgsql`, `cipi db create --name=<name> --engine=pgsql --app=<app>`, then `DATABASE_URL=postgres://<name>:<password>@127.0.0.1:5432/<name>` with `cipi app env <app>` — and deploy again: the build is in the cache, so that deploy takes seconds.
+- **Still not run against the real framework.** `cargo metadata` was run for real — this machine's cargo — on crates that depend on a local package named `laravel-rust` with the feature names of the framework (0.1): the skeleton's line, a workspace, features of the app's own, a committed lock. The real crate, and its several hundred dependencies from crates.io, were not resolved here; `jq` is on every server Cipi installs.
+- **The panel**: cipi/gui 4.14.1 starts the create form of a Laravel Rust app from PostgreSQL where the server has it, and says what another engine needs. A panel before it sends the server's default engine by name, which Cipi takes as asked — the deploy then stops at `rust:driver`.
+- `tests/verify-5.23.1.sh` (61 checks): the task run through a Deployer of twenty lines (the report as it was; PostgreSQL; MySQL and MariaDB with the feature; a MySQL-only build on PostgreSQL; a comment; the app's own features, default and not; a workspace; a committed lock; no `laravel-rust`; a failing cargo; no `DATABASE_URL`; SQLite; another scheme), the block appended to a recipe from before (once, word for word, not to a file edited by hand or closed with `?>`, not to other types) and a deploy with it, migration 5.23.1 three ways, the engine chosen with and without PostgreSQL and `--engine`, the note under a refused deploy. `tests/verify-5.23.0.sh` follows the check to its new task.
+
+---
+
 ## [5.23.0] — 2026-12-01
 
 **An exact name is answered by its own app, also under another app's wildcard.** With `*.example.com` on one app and `crm.example.com` on another, `https://crm.example.com` was answered — often, not always — by the wildcard's app.

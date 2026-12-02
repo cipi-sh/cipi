@@ -131,6 +131,21 @@ _deploy_timeout_note() {   # <app> <deploy log>
     return 0
 }
 
+# A deploy whose repository does not know the app's key ends at "Permission
+# denied (publickey)" — the Git host's words, three lines above the end of a
+# log. Under "Deploy failed", in Cipi's: the key to add, and that a public
+# repository can be given by its https:// address, which needs none.
+_deploy_access_note() {   # <app> <deploy log>
+    local app="${1:-}" lf="${2:-}" run
+    [[ -n "$app" && -f "$lf" ]] || return 0
+    run=$(tail -n 600 -- "$lf" 2>/dev/null | awk '/===== deploy start /{ buf = "" } { buf = buf $0 "\n" } END { printf "%s", buf }')
+    grep -q 'Permission denied (publickey' <<< "$run" || return 0
+    warn "The Git host refused this app's deploy key: the repository does not have it — or is not yours to add it to."
+    warn "The key, to add to the repository as a read-only deploy key: cipi deploy ${app} --key"
+    warn "A public repository needs none when it is given by its https:// address: cipi app edit ${app} --repository=https://…"
+    return 0
+}
+
 deploy_command() {
     local app="${1:-}"; shift||true
     [[ -z "$app" ]] && { error "Usage: cipi deploy <app> [--rollback|--releases|--history|--last|--log|--status|--key|--webhook|--snapshot|--snapshot-required|--rollback-on-unhealthy]  ·  cipi deploy --last"; exit 1; }
@@ -490,6 +505,7 @@ _deploy_run() {
         deploy_log_close "$app" "FAILED" "$rel_after" "$secs" "$rc"
         error "Deploy failed (exit $rc)"
         _deploy_timeout_note "$app" "$lf"
+        _deploy_access_note "$app" "$lf"
         warn "Log: ${lf}"
         warn "Rollback code: cipi deploy ${app} --rollback"
         if [[ -n "$snapshot_path" && -f "$snapshot_path" ]]; then

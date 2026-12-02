@@ -1107,6 +1107,38 @@ deployer_build_timeout_ensure_hook() {
     return 0
 }
 
+# A Laravel Rust app whose database has no driver in its binary was built —
+# ten minutes of it, the first time — and failed at migrate with "uses an
+# unsupported or disabled driver": Laravel's skeleton builds the PostgreSQL
+# driver alone, and the database a server gives an app is MariaDB unless told
+# otherwise. The recipe has a task for it since 5.23.1 (rust:driver, after
+# rust:config): it asks cargo which features the build has and stops the deploy
+# before anything is built, saying what to change. This appends the same lines
+# — the block between the two "cipi:rust-driver" comments of the recipe the app
+# would be given today — to a deploy.php written before.
+#
+# Returns 0 when the block is there, was added, or the app is not a Laravel
+# Rust app; 2 when the file was left as it is on purpose (it does not define
+# rust:config once, or has no cipi_build_run: a deploy.php edited by hand);
+# 1 when it could not be read or written.
+deployer_rust_driver_ensure_hook() {
+    local app="$1" df cur tpl block
+    [[ "$(app_get "$app" node_framework 2>/dev/null || true)" == "laravel-rust" ]] || return 0
+    df="/home/${app}/.deployer/deploy.php"
+    [[ -f "$df" ]] || return 1
+    tpl="${CIPI_LIB}/deployer/rust.php"
+    cur=$(app_read "$app" "$df") || return 1
+    grep -q 'cipi:rust-driver' <<< "$cur" && return 0
+    [[ -f "$tpl" ]] || return 1
+    grep -qE '^[[:space:]]*\?>[[:space:]]*$' <<< "$cur" && return 1
+    [[ "$(grep -cE "task\([[:space:]]*['\"]rust:config['\"]" <<< "$cur")" == 1 ]] || return 2
+    grep -q 'function cipi_build_run' <<< "$cur" || return 2
+    block=$(sed -n '/^\/\/ cipi:rust-driver /,/^\/\/ cipi:rust-driver end$/p' "$tpl" | sed "s|__CIPI_APP_USER__|${app}|g")
+    [[ "$(tail -n 1 <<< "$block")" == "// cipi:rust-driver end" ]] || return 1
+    printf '\n%s\n' "$block" | app_append "$app" "$df" || return 1
+    return 0
+}
+
 # What the move from Deployer 6 to 8 left behind in an app that had released
 # on Deployer 6, repaired as the app user (idempotent, prints one line per
 # change and nothing when there was nothing to do):

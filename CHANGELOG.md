@@ -4,6 +4,22 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.23.2] — 2026-12-02
+
+**The panel: Copy and MD in the output of a finished job work again.** Nothing changes in Cipi itself: this release is how the fix reaches the servers that have the panel — `cipi self-update` updates the panel's package (cipi/gui) with Cipi, as on every update.
+
+### Fixed
+
+- **In the panel (cipi/gui 4.14.2)**: after a job had been followed live — `cipi · app-create`, a deploy — the *Copy* and *MD* buttons of its output did nothing (`Alpine Expression Error: raw is not defined`). The text they copy is now read from the terminal when a button is pressed, and the stages of a job's overlay are each drawn new. With it, on a panel on Livewire 3: a terminal that is drawn again (a running job, a paged log, the tail of a running deploy) no longer copies the text it had first, and the clock of a finished job stops. The whole of it is in cipi/gui's changelog.
+
+### Notes
+
+- **Without waiting for the update**: `cipi gui update`, on the server the panel is on.
+- No migration, nothing restarts, no app is touched. A server without the panel gets a new version number and nothing else.
+- `tests/verify-5.23.2.sh`: the version, this entry, and that `cipi self-update` still updates the panel's package — which is all this release relies on.
+
+---
+
 ## [5.23.1] — 2026-12-02
 
 **A Laravel Rust app whose database has no driver in its binary is stopped before the build, not after it.** The first deploy of Laravel's own skeleton on a server whose databases are MariaDB compiled every crate — ten minutes — and then ended at ``database connection `postgres` uses an unsupported or disabled driver``.

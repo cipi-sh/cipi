@@ -46,6 +46,7 @@ mkdir -p "${TMP}/home/demo/.deployer"; : > "${TMP}/home/demo/.deployer/deploy.ph
     echo 'deploy_log_open() { :; }; deploy_log_close() { :; }; deploy_log_tee() { cat; }'
     echo 'deploy_current_release() { echo 4; }'
     echo '_deploy_assert_php_compat() { :; }; ensure_app_logs_permissions() { :; }'
+    echo '_deploy_branch_resolve() { :; }'   # 5.23.2: the branch nobody chose, asked of the repository before the first deploy
     echo '_deploy_predeploy_snapshot() { return 0; }; _deploy_apply_yml() { :; }'
     echo '_deploy_health_check() { echo ok; }'
     echo 'sudo() { echo "Successfully deployed!"; }'

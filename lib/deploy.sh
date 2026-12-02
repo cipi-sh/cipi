@@ -146,6 +146,69 @@ _deploy_access_note() {   # <app> <deploy log>
     return 0
 }
 
+# An app made before its key could read the repository was given 'main' on
+# trust (branch_assumed, cipi app create without --branch). A deploy needs to
+# read the repository anyway: the first one that can asks which branches it
+# has — main when it is there, else the repository's default (laravel/rust has
+# 0.x alone) — sets it as `cipi app edit --branch` would, and says so. An app
+# whose branch somebody chose is never changed here.
+_deploy_branch_resolve() {   # <app>
+    local app="${1:-}" repo branch picked
+    [[ "$(app_get "$app" branch_assumed 2>/dev/null || true)" == "true" ]] || return 0
+    repo=$(app_get "$app" repository 2>/dev/null || true); branch=$(app_get "$app" branch 2>/dev/null || true)
+    [[ -n "$repo" ]] || return 0
+    declare -f git_remote_branches >/dev/null 2>&1 || source "${CIPI_LIB}/git.sh"
+    # Not readable yet: nothing is known, and the deploy says why it cannot clone.
+    git_remote_branches "$app" "$repo" || return 0
+    picked=$(git_branch_pick "${branch:-main}") || picked=""
+    if [[ -n "$picked" && "$picked" != "$branch" ]]; then
+        declare -f app_branch_set >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
+        app_branch_set "$app" "$picked"
+        info "The repository has no '${branch:-main}' branch: '${app}' deploys its default, '${picked}' (another one: cipi app edit ${app} --branch=<name>)"
+        log_action "APP BRANCH: $app ${branch:-main} → ${picked} (the repository's default, no branch was given)"
+    fi
+    [[ "$(app_get "$app" branch_assumed 2>/dev/null || true)" == "true" ]] && app_unset "$app" branch_assumed
+    return 0
+}
+
+# A deploy of a branch the repository does not have ends at git's "fatal: not
+# a valid object name: main" and tar's two lines about the archive that never
+# came. Under "Deploy failed": the branches it does have — read from the copy
+# of the repository the deploy has just updated, as the app user — and the
+# command that points the app at one.
+_deploy_branch_note() {   # <app> <deploy log>
+    local app="${1:-}" lf="${2:-}" run name branch repo list def shown
+    [[ -n "$app" && -f "$lf" ]] || return 0
+    run=$(tail -n 600 -- "$lf" 2>/dev/null | awk '/===== deploy start /{ buf = "" } { buf = buf $0 "\n" } END { printf "%s", buf }')
+    # git's three ways of saying it: from the mirror Deployer archives, from a fetch, from a clone.
+    name=$(sed -n -e 's/.*fatal: not a valid object name: \(.*\)$/\1/p' \
+                  -e "s/.*fatal: couldn't find remote ref \\(refs\\/heads\\/\\)\\{0,1\\}\\(.*\\)\$/\\2/p" \
+                  -e 's/.*fatal: Remote branch \(.*\) not found in upstream origin.*/\1/p' <<< "$run" | head -n 1)
+    name="${name%"${name##*[![:space:]]}"}"
+    [[ -n "$name" ]] || return 0
+    branch=$(app_get "$app" branch 2>/dev/null || true)
+    # Something else than the app's branch was asked for (a tag, a commit): not this note's.
+    [[ "$name" == "$branch" ]] || return 0
+    repo="/home/${app}/.dep/repo"
+    list=$(app_as "$app" git -C "$repo" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null | head -n 20 || true)
+    def=$(app_as "$app" git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+    grep -qxF -- "$def" <<< "$list" || def=""
+    [[ -z "$def" && -n "$list" && "$(grep -c . <<< "$list")" == 1 ]] && def="$list"
+    if [[ -n "$list" ]]; then
+        shown=$(head -n 8 <<< "$list" | awk -v d="$def" '{ printf "%s%s%s", (NR > 1 ? ", " : ""), $0, ($0 == d ? " (default)" : "") }')
+        [[ "$(grep -c . <<< "$list")" -gt 8 ]] && shown+=" … and more"
+        warn "The repository has no branch '${branch}'. It has: ${shown}"
+    else
+        warn "The repository has no branch '${branch}'."
+    fi
+    if [[ -n "$def" ]] && validate_git_branch "$def"; then
+        warn "Point the app at one, then deploy again: cipi app edit ${app} --branch=${def}"
+    else
+        warn "Point the app at one, then deploy again: cipi app edit ${app} --branch=<name>"
+    fi
+    return 0
+}
+
 deploy_command() {
     local app="${1:-}"; shift||true
     [[ -z "$app" ]] && { error "Usage: cipi deploy <app> [--rollback|--releases|--history|--last|--log|--status|--key|--webhook|--snapshot|--snapshot-required|--rollback-on-unhealthy]  ·  cipi deploy --last"; exit 1; }
@@ -400,6 +463,9 @@ _deploy_run() {
     # Legacy per-file ACLs on laravel-*.log break deploy:writable chmod — strip before Deployer runs.
     ensure_app_logs_permissions "$app" || true
 
+    # The branch nobody chose, when the repository could not be asked at create.
+    _deploy_branch_resolve "$app"
+
     CIPI_PREDEPLOY_SNAPSHOT=""
     CIPI_PREDEPLOY_SNAPSHOT_DB=""
     _deploy_predeploy_snapshot "$app" || exit 1
@@ -506,6 +572,7 @@ _deploy_run() {
         error "Deploy failed (exit $rc)"
         _deploy_timeout_note "$app" "$lf"
         _deploy_access_note "$app" "$lf"
+        _deploy_branch_note "$app" "$lf"
         warn "Log: ${lf}"
         warn "Rollback code: cipi deploy ${app} --rollback"
         if [[ -n "$snapshot_path" && -f "$snapshot_path" ]]; then

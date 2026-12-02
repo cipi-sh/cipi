@@ -4,6 +4,40 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.23.2] — 2026-12-02
+
+**An app nobody chose a branch for deploys a branch its repository has.** `cipi app create` without `--branch` meant `main`, whatever the repository called its branches: an app made for Laravel's own Rust skeleton — one branch, `0.x` — failed its first deploy at `fatal: not a valid object name: main`.
+
+**The panel: Copy and MD in the output of a finished job work again**, and its create form no longer fills in `main` (cipi/gui 4.14.2, which `cipi self-update` brings to the server the panel is on).
+
+### Fixed
+
+- **The report**: a Laravel Rust app made from the panel for a copy of `laravel/rust`, then a deploy:
+
+  ```
+  run cd /home/rust/.dep/repo && (/usr/bin/git archive main | tar -x -f - -C /home/rust/releases/1 2>&1)
+  err fatal: not a valid object name: main
+  tar: This does not look like a tar archive
+  ```
+
+  and a domain that answered 502 — an app of the Node family has nothing behind nginx until its first release starts. Neither the project nor the build was at fault: the app pointed at a branch the repository does not have, and nothing had asked the repository.
+  - **Without `--branch`: `main` when the repository has one, else the branch the repository calls its default** — the one `git clone` checks out — else its only branch. A repository with `main` is deployed from `main` as before, whatever its default. Asked of the repository (`git ls-remote --symref`) once the deploy key is in place and before the branch is written anywhere: the `.env`, the app's entry, the recipe and the webhook get one name. The create says which it took.
+  - **When the key cannot read the repository yet** — it is added by hand, after the create — `main` is taken on trust and marked (`branch_assumed`). The first deploy that can read the repository asks, sets the branch as `cipi app edit --branch` would, and says so. Once.
+  - **A branch somebody chose is never changed**: `--branch=`, `cipi app edit --branch`, `deploy.branch` of `cipi.yml`, a panel or a script that sends it by name. Choosing ends the assumption.
+  - **The wizard** asks `Branch [main, or the repository's default]`: Enter leaves it to the repository, a name typed is a choice.
+- **A branch that is not there is said with the ones that are.** At `cipi app create` and `cipi app edit --branch`: `Repository reachable, but it has no branch 'main'` — `It has: 0.x (default)`. Under "Deploy failed", in place of git's line and tar's two: `The repository has no branch 'main'. It has: 0.x (default)` and `Point the app at one, then deploy again: cipi app edit rust --branch=0.x` — the branches read from the copy of the repository the deploy has just updated, as the app user. For every type of app.
+- **In the panel (cipi/gui 4.14.2)**: after a job had been followed live — `cipi · app-create`, a deploy — the *Copy* and *MD* buttons of its output did nothing (`Alpine Expression Error: raw is not defined`); on Livewire 3 a terminal that is drawn again copied the text it had first, and the clock of a finished job kept counting. The branch field of the create form is empty unless filled in, and a failed deploy names a missing branch or a refused key as what it was. The whole of it is in cipi/gui's changelog.
+
+### Notes
+
+- **An app that is already on a branch its repository does not have** — the one of the report: `cipi app edit <app> --branch=0.x`, then deploy; in the panel, the branch under Overview → Configuration. Its branch was sent by name, so nothing changes it by itself; the failed deploy now says the command.
+- **Laravel's Rust skeleton, as it is**: branch `0.x`, and the PostgreSQL driver alone (5.23.1). An app made for it without `--branch` and without `--engine`, on a server that has PostgreSQL, needs nothing changed in the repository.
+- **What a Git host has to say**: the default branch comes from the `symref` of `HEAD` in its answer to `git ls-remote` — GitHub gives it (checked on the repository of the report); it is what `git clone` goes by everywhere. A host that does not give it names no default: an only branch is taken, several are not guessed among, and `main` stays.
+- **The panel without waiting for the update**: `cipi gui update`, on the server the panel is on. No migration; nothing restarts.
+- **Not run on a real server or against a real forge.** `tests/verify-5.23.2.sh` (49 checks) makes its repositories with this machine's git — Laravel's skeleton as it is, `main` with another default, no `main`, no default named, eleven branches, one that cannot be read — and runs the choice at create, the first deploy of an assumed branch, and the note under a failed deploy over the log of the report, word for word. `cipi app create` itself is not run end to end there: the order of its steps is read from the source.
+
+---
+
 ## [5.23.1] — 2026-12-02
 
 **A Laravel Rust app whose database has no driver in its binary is stopped before the build, not after it.** The first deploy of Laravel's own skeleton on a server whose databases are MariaDB compiled every crate — ten minutes — and then ended at ``database connection `postgres` uses an unsupported or disabled driver``.

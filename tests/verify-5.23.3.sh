@@ -35,6 +35,8 @@ echo "=== Cipi 5.23.3 regression checks ==="
 
 v=$(tr -d "[:space:]" < "${ROOT}/version.md"); [[ "$(printf "%s\n%s\n" 5.23.3 "$v" | sort -V | head -1)" == 5.23.3 ]] && pass "version.md >= 5.23.3" || fail "version.md"
 grep -q '^## \[5.23.3\]' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG 5.23.3" || fail "CHANGELOG"
+entry=$(sed -n '/^## \[5.23.3\]/,/^## \[5.23.2\]/p' "${ROOT}/CHANGELOG.md")
+grep -q 'cipi/gui 4.14.3' <<< "$entry" && grep -q 'cargo build --release --features laravel-rust/database-mysql' <<< "$entry" && pass "the entry names the command the build runs, and the panel's version" || fail "changelog entry"
 for f in common.sh app.sh rust.sh deploy.sh migrations/5.23.3.sh; do
     bash -n "${LIB}/${f}" && pass "${f} parses" || fail "${f} parse"
 done

@@ -214,6 +214,7 @@ task('rust:driver', function () {
     // only once cargo says it has it.
     $dep = (string) ($meta['dep'] ?? '');
     $why = 'laravel-rust is not a dependency of the package cargo builds in this repository';
+    $said = '';
     if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $dep)) {
         $with = $ask(' --features ' . $dep . '/' . $feature);
         if ($with !== null && in_array($feature, array_map('strval', (array) ($with['features'] ?? [])), true)) {
@@ -222,7 +223,14 @@ task('rust:driver', function () {
                 . 'the database of this app is ' . $engine . ', and Cargo.toml builds laravel-rust with ' . $built . '</comment>');
             return;
         }
+        // cargo refused, or could not reach its registry: its own words, a few
+        // lines of them, go under the message.
         $why = 'cargo did not take --features ' . $dep . '/' . $feature;
+        $said = trim(cipi_build_run($cd . '(cargo metadata --format-version 1' . ($committed ? ' --locked' : '') . ' --features ' . $dep . '/' . $feature
+            . ' 2>&1 >/dev/null | grep -vE "^[[:space:]]*((Locking|Updating|Downloading|Downloaded|Blocking|Adding)[[:space:]]|$)" | head -n 8 | cut -c1-240) || true'));
+        if (!$committed) {
+            run('rm -f {{release_path}}/Cargo.lock');
+        }
     }
     throw new \RuntimeException(
         'The database of this app is ' . $engine . ' (DATABASE_URL in ~/shared/.env) and the binary of this repository would have no driver for it: '
@@ -235,6 +243,7 @@ task('rust:driver', function () {
         . 'cipi db create --name=<name> --engine=pgsql --app=__CIPI_APP_USER__, then DATABASE_URL=postgres://<name>:<password>@127.0.0.1:5432/<name> '
         . 'with cipi app env __CIPI_APP_USER__;' . "\n")
         . '  - an app that does not read DATABASE_URL: take the line out of its .env (cipi app env __CIPI_APP_USER__).'
+        . ($said === '' ? '' : "\n" . 'cargo said:' . "\n  " . str_replace("\n", "\n  ", $said))
     );
 });
 after('rust:config', 'rust:driver');

@@ -256,7 +256,7 @@ RSEOF
     # A crate in between: laravel-rust is not this package's dependency.
     app_crate 9 "mid = { path = \"${RX}/mid\" }" "" mid
     o=$(dep "$RX/deploy.php" "$H/releases/9" rust:driver)
-    [[ "$o" == *"TASK-FAIL rust:driver"*"here it could not: laravel-rust is not a dependency of the package cargo builds in this repository"* ]] && pass "laravel-rust behind a crate of the app's own: stopped, same reason" || fail "indirect: ${o}"
+    [[ "$o" == *"TASK-FAIL rust:driver"*"here it could not: laravel-rust is not a dependency of the package cargo builds in this repository"* && "$o" != *"cargo said"* ]] && pass "laravel-rust behind a crate of the app's own: stopped, same reason (cargo was not asked: nothing of its to quote)" || fail "indirect: ${o}"
     # An optional dependency: the feature would switch the dependency on, too.
     app_crate 10 "laravel-rust = { path = \"${RX}/fw\", features = [\"database-postgres\"], optional = true }" $'[features]\ndefault = ["laravel-rust"]'
     printf 'fn main() {}\n' > "$H/releases/10/src/main.rs"
@@ -267,6 +267,9 @@ RSEOF
     o=$(dep "$RX/deploy.php" "$H/releases/11" rust:driver)
     [[ "$o" == *"TASK-FAIL rust:driver"*"here it could not: cargo did not take --features laravel-rust/database-mysql. Stopped before the build"* ]] && [[ ! -e "$H/releases/11/Cargo.lock" ]] \
         && pass "a laravel-rust without the feature: cargo does not take it, the deploy stops and says so (no Cargo.lock left)" || fail "no such feature: ${o}"
+    [[ "$o" == *"take the line out of its .env (cipi app env blog)."$'\n'"cargo said:"$'\n'"  error: failed to select a version for \`laravel-rust\`."*"with feature \`database-mysql\` but \`laravel-rust\` does not have that feature."* ]] && ! grep -q 'Locking' <<< "$o" \
+        && pass "…with cargo's own words under the ways out: which feature, of which package — not its progress lines" || fail "cargo said: ${o}"
+    [[ "$(grep -c '^  ' <<< "$(sed -n '/^cargo said:$/,$p' <<< "$o")")" -le 8 ]] && pass "…eight lines of them at most" || fail "cargo said: too long"
     env_url 'postgres://blog:x@127.0.0.1:5432/blog'
     app_crate 12 "laravel-rust = { path = \"${RX}/fw\", features = [\"database-mysql\"], optional = true }" $'[features]\ndefault = ["laravel-rust"]'
     printf 'fn main() {}\n' > "$H/releases/12/src/main.rs"

@@ -356,8 +356,8 @@ rust_database_url() {   # <mariadb|pgsql> <database> <user> <password>
 # (--engine): PostgreSQL where the server has it, the server's default where
 # it has not. The driver is not chosen at run time: it is a Cargo feature of
 # laravel-rust, and the skeleton Laravel publishes (laravel/rust) enables
-# database-postgres alone — on MariaDB its first deploy cannot connect until
-# Cargo.toml names database-mysql.
+# database-postgres alone — which is the build with nothing added. On MariaDB
+# the deploy gives the build database-mysql itself (rust:driver).
 rust_default_engine() {
     if db_engine_is_installed pgsql 2>/dev/null; then echo pgsql; else db_get_default_engine; fi
 }
@@ -395,8 +395,9 @@ LOG_LEVEL=info
 ENV
     if [[ -n "$url" ]]; then
         cat <<ENV
-# The driver comes from the scheme, and must be a feature of laravel-rust in
-# Cargo.toml: $(rust_database_feature "$url" 2>/dev/null || echo database-postgres).
+# The driver comes from the scheme and is compiled into the binary: the
+# $(rust_database_feature "$url" 2>/dev/null || echo database-postgres) feature of laravel-rust. A deploy adds it to the build
+# when Cargo.toml does not name it.
 DATABASE_URL=${url}
 
 SESSION_DRIVER=database

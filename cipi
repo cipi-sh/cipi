@@ -29,9 +29,14 @@ source "${CIPI_LIB}/common.sh"
 # did on 5.13.0 right after "Checking the MySQL packages...". Not once an
 # error has been printed (that is the message), and not inside $(…),
 # pipelines or ( … ): their status is judged by the command that runs them.
+# Nor where errexit is off (set +e … set -e around a command whose status is
+# read on the next line — Deployer's, in a deploy): bash runs this trap there
+# too, but nothing stops, and what follows says what happened. A deploy that
+# failed was reported twice, the first time as a bug of Cipi's.
 _cipi_unexpected_stop() {
     local rc=$? cmd="${BASH_COMMAND}" where
     (( BASH_SUBSHELL == 0 )) || return 0
+    [[ $- == *e* ]] || return 0
     [[ -z "${_CIPI_ERROR_SHOWN:-}" ]] || return 0
     _CIPI_ERROR_SHOWN=1
     where="${BASH_SOURCE[1]##*/}:${BASH_LINENO[0]}"
@@ -672,7 +677,8 @@ show_help_topic() {
             _help_cmd "cipi app create --rust"          "Laravel Rust app from Git: cargo build on deploy, blue/green, no downtime"
             _help_note "  --db=NAME | --no-db   a database named after the app unless told otherwise (--engine=mariadb|pgsql)"
             _help_note "  --engine=   PostgreSQL where it is installed, else the server's default: the driver is compiled in"
-            _help_note "              (a Cargo feature of laravel-rust) and Laravel's skeleton builds database-postgres only"
+            _help_note "              (a Cargo feature of laravel-rust). Laravel's skeleton names database-postgres only:"
+            _help_note "              on another engine the deploy adds its driver to the build"
             _help_note "  --no-queue  --no-scheduler   the queue worker and the scheduler are on by default"
             _help_note "  --ssr   Inertia server-side rendering: a Node process beside the app (one app per server)"
             _help_note "  --node-version=22|24  --build=\"npm run build\"  --health-path=/up"

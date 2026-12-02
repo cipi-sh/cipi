@@ -94,67 +94,6 @@ task('rust:config', function () {
     }
 });
 
-// cipi:rust-driver — the driver of the app's database is compiled into the
-// binary: a Cargo feature of laravel-rust (database-postgres, database-mysql,
-// database-sqlite), and Laravel's skeleton enables database-postgres alone.
-// Without the one DATABASE_URL asks for, the build goes through — minutes of
-// it — and the app fails at its first query ("uses an unsupported or disabled
-// driver"). So the deploy stops here, before the frontend and the build, and
-// says what to change. The features are the ones cargo resolves for the build
-// (cargo metadata), not what Cargo.toml seems to say: a workspace dependency
-// or a feature of the app's own is read as cargo reads it. Where cargo cannot
-// say, it is a warning, and the build goes on.
-task('rust:driver', function () {
-    $scheme = trim(run('grep -E "^DATABASE_URL=" {{deploy_path}}/shared/.env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"\'" | cut -d: -f1'));
-    $drivers = ['postgres' => ['database-postgres', 'PostgreSQL'], 'postgresql' => ['database-postgres', 'PostgreSQL'],
-        'mysql' => ['database-mysql', 'MySQL'], 'mariadb' => ['database-mysql', 'MariaDB'], 'sqlite' => ['database-sqlite', 'SQLite']];
-    if (!isset($drivers[$scheme])) {
-        return;
-    }
-    [$feature, $engine] = $drivers[$scheme];
-    $cd = '{{cipi_rust_env}} && cd {{release_path}} && ';
-    // A Cargo.lock that is committed is not touched (--locked); one that is
-    // not is cargo's to write, and is taken away again: rust:build tells a
-    // repository with its lock from one without by the file.
-    $committed = test('[ -f {{release_path}}/Cargo.lock ]');
-    // cargo's answer is every package of the build, megabytes of it: jq keeps
-    // the features of laravel-rust, and that is all PHP is given.
-    $meta = json_decode(cipi_build_run($cd . '(cargo metadata --format-version 1' . ($committed ? ' --locked' : '') . ' 2>/dev/null'
-        . ' | jq -c \'[.packages[] | select(.name == "laravel-rust") | .id] as $ids'
-        . ' | {known: ($ids | length > 0), features: [.resolve.nodes[] | select(.id as $i | $ids | any(. == $i)) | .features[]]}\' 2>/dev/null) || true'), true);
-    if (!$committed) {
-        run('rm -f {{release_path}}/Cargo.lock');
-    }
-    $have = is_array($meta) && ($meta['known'] ?? false) === true ? array_map('strval', (array) ($meta['features'] ?? [])) : null;
-    if ($have === null) {
-        // cargo did not answer (the build will say why), or laravel-rust is
-        // not a dependency under that name: what Cargo.toml says, as a hint.
-        if (!test('grep -q "' . $feature . '" {{release_path}}/Cargo.toml')) {
-            warning('DATABASE_URL in ~/shared/.env is a ' . $engine . ' database, which needs the "' . $feature . '" feature of laravel-rust, '
-                . 'and Cargo.toml does not name it: without it the app will not connect to its database.');
-        }
-        return;
-    }
-    if (in_array($feature, $have, true)) {
-        writeln('<info>Database driver</info> ' . $feature);
-        return;
-    }
-    $built = array_values(array_filter($have, fn ($f) => str_starts_with((string) $f, 'database-')));
-    throw new \RuntimeException(
-        'The database of this app is ' . $engine . ' (DATABASE_URL in ~/shared/.env) and the binary of this repository would have no driver for it: '
-        . 'laravel-rust is built with ' . ($built ? implode(', ', $built) : 'no database driver') . ', and ' . $engine . ' needs ' . $feature . '. '
-        . 'Stopped before the build — it would end at "uses an unsupported or disabled driver". One of:' . "\n"
-        . '  - keep ' . $engine . ': add "' . $feature . '" to the features of laravel-rust in Cargo.toml, commit, deploy again;' . "\n"
-        . ($feature === 'database-postgres' ? '' :
-          '  - use PostgreSQL, which Laravel\'s skeleton is built for — as root: cipi db install pgsql (once), '
-        . 'cipi db create --name=<name> --engine=pgsql --app=__CIPI_APP_USER__, then DATABASE_URL=postgres://<name>:<password>@127.0.0.1:5432/<name> '
-        . 'with cipi app env __CIPI_APP_USER__;' . "\n")
-        . '  - an app that does not read DATABASE_URL: take the line out of its .env (cipi app env __CIPI_APP_USER__).'
-    );
-});
-after('rust:config', 'rust:driver');
-// cipi:rust-driver end
-
 // cipi:build-timeout — Deployer stops a command after default_timeout, and the
 // packages and the two builds are the steps of a deploy that can take longer
 // than that: what runs through cipi_build_run() gets cipi_build_timeout
@@ -207,11 +146,113 @@ task('rust:assets', function () {
             . 'The frontend build has to be the one that writes it (npm run build:ssr) — as root: cipi app edit __CIPI_APP_USER__ --build="npm run build:ssr"');
     }
 });
+// cipi:build-timeout end
+
+// cipi:rust-driver — the driver of the app's database is compiled into the
+// binary: a Cargo feature of laravel-rust (database-postgres, database-mysql,
+// database-sqlite), and Laravel's skeleton enables database-postgres alone.
+// Without the one DATABASE_URL asks for, the build goes through — minutes of
+// it — and the app fails at its first query ("uses an unsupported or disabled
+// driver"). So before the frontend and the build, cargo is asked which
+// features the build has (cargo metadata: what it resolves, not what
+// Cargo.toml seems to say — a workspace dependency or a feature of the app's
+// own is read as cargo reads it), and a driver that is missing is added to
+// this build: cargo build --features <dependency>/<driver>, which does what
+// naming it in Cargo.toml does. The repository is not changed, and neither is
+// its Cargo.lock. Where it cannot be added — laravel-rust is not a dependency
+// of the package this repository builds — the deploy stops here, before
+// anything is built, and says what to change. Where cargo cannot say at all,
+// it is a warning, and the build goes on.
+set('cipi_rust_build_args', '');
+task('rust:driver', function () {
+    $scheme = trim(run('grep -E "^DATABASE_URL=" {{deploy_path}}/shared/.env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"\'" | cut -d: -f1'));
+    $drivers = ['postgres' => ['database-postgres', 'PostgreSQL'], 'postgresql' => ['database-postgres', 'PostgreSQL'],
+        'mysql' => ['database-mysql', 'MySQL'], 'mariadb' => ['database-mysql', 'MariaDB'], 'sqlite' => ['database-sqlite', 'SQLite']];
+    if (!isset($drivers[$scheme])) {
+        return;
+    }
+    [$feature, $engine] = $drivers[$scheme];
+    $cd = '{{cipi_rust_env}} && cd {{release_path}} && ';
+    // A Cargo.lock that is committed is not touched (--locked); one that is
+    // not is cargo's to write, and is taken away again: rust:build tells a
+    // repository with its lock from one without by the file.
+    $committed = test('[ -f {{release_path}}/Cargo.lock ]');
+    // cargo's answer is every package of the build, megabytes of it: jq keeps
+    // the features of laravel-rust and the name the package cargo builds here
+    // gives that dependency — empty when it is not a dependency of its own
+    // (a workspace without a root package, a crate in between).
+    $ask = function (string $features) use ($cd, $committed) {
+        $meta = json_decode(cipi_build_run($cd . '(cargo metadata --format-version 1' . ($committed ? ' --locked' : '') . $features . ' 2>/dev/null'
+            . ' | jq -c \'[.packages[] | select(.name == "laravel-rust") | .id] as $ids | .resolve.root as $root'
+            . ' | {known: ($ids | length > 0), features: [.resolve.nodes[] | select(.id as $i | $ids | any(. == $i)) | .features[]],'
+            . ' dep: (if $root == null or ((.workspace_default_members // [$root]) != [$root]) then "" else'
+            . ' ([.packages[] | select(.id == $root) | .dependencies[] | select(.name == "laravel-rust" and .kind == null and .optional == false)'
+            . ' | (.rename // .name)] | .[0] // "") end)}\' 2>/dev/null) || true'), true);
+        if (!$committed) {
+            run('rm -f {{release_path}}/Cargo.lock');
+        }
+        return is_array($meta) && ($meta['known'] ?? false) === true ? $meta : null;
+    };
+    $meta = $ask('');
+    if ($meta === null) {
+        // cargo did not answer (the build will say why), or laravel-rust is
+        // not a dependency under that name: what Cargo.toml says, as a hint.
+        if (!test('grep -q "' . $feature . '" {{release_path}}/Cargo.toml')) {
+            warning('DATABASE_URL in ~/shared/.env is a ' . $engine . ' database, which needs the "' . $feature . '" feature of laravel-rust, '
+                . 'and Cargo.toml does not name it: without it the app will not connect to its database.');
+        }
+        return;
+    }
+    $have = array_map('strval', (array) ($meta['features'] ?? []));
+    if (in_array($feature, $have, true)) {
+        writeln('<info>Database driver</info> ' . $feature);
+        return;
+    }
+    $built = array_values(array_filter($have, fn ($f) => str_starts_with((string) $f, 'database-')));
+    $built = $built ? implode(', ', $built) : 'no database driver';
+    // Added to this build, and asked again: the build is given the feature
+    // only once cargo says it has it.
+    $dep = (string) ($meta['dep'] ?? '');
+    $why = 'laravel-rust is not a dependency of the package cargo builds in this repository';
+    $said = '';
+    if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $dep)) {
+        $with = $ask(' --features ' . $dep . '/' . $feature);
+        if ($with !== null && in_array($feature, array_map('strval', (array) ($with['features'] ?? [])), true)) {
+            set('cipi_rust_build_args', ' --features ' . $dep . '/' . $feature);
+            writeln('<info>Database driver</info> ' . $feature . ' <comment>— added to this build by Cipi (cargo build --features ' . $dep . '/' . $feature . '): '
+                . 'the database of this app is ' . $engine . ', and Cargo.toml builds laravel-rust with ' . $built . '</comment>');
+            return;
+        }
+        // cargo refused, or could not reach its registry: its own words, a few
+        // lines of them, go under the message.
+        $why = 'cargo did not take --features ' . $dep . '/' . $feature;
+        $said = trim(cipi_build_run($cd . '(cargo metadata --format-version 1' . ($committed ? ' --locked' : '') . ' --features ' . $dep . '/' . $feature
+            . ' 2>&1 >/dev/null | grep -vE "^[[:space:]]*((Locking|Updating|Downloading|Downloaded|Blocking|Adding)[[:space:]]|$)" | head -n 8 | cut -c1-240) || true'));
+        if (!$committed) {
+            run('rm -f {{release_path}}/Cargo.lock');
+        }
+    }
+    throw new \RuntimeException(
+        'The database of this app is ' . $engine . ' (DATABASE_URL in ~/shared/.env) and the binary of this repository would have no driver for it: '
+        . 'laravel-rust is built with ' . $built . ', and ' . $engine . ' needs ' . $feature . '. '
+        . 'Cipi adds a missing driver to the build where it can, and here it could not: ' . $why . '. '
+        . 'Stopped before the build — it would end at "uses an unsupported or disabled driver". One of:' . "\n"
+        . '  - keep ' . $engine . ': add "' . $feature . '" to the features of laravel-rust in Cargo.toml, commit, deploy again;' . "\n"
+        . ($feature === 'database-postgres' ? '' :
+          '  - use PostgreSQL, which Laravel\'s skeleton is built for — as root: cipi db install pgsql (once), '
+        . 'cipi db create --name=<name> --engine=pgsql --app=__CIPI_APP_USER__, then DATABASE_URL=postgres://<name>:<password>@127.0.0.1:5432/<name> '
+        . 'with cipi app env __CIPI_APP_USER__;' . "\n")
+        . '  - an app that does not read DATABASE_URL: take the line out of its .env (cipi app env __CIPI_APP_USER__).'
+        . ($said === '' ? '' : "\n" . 'cargo said:' . "\n  " . str_replace("\n", "\n  ", $said))
+    );
+});
+after('rust:config', 'rust:driver');
 
 // The binary: a release build at lower priority (the site of the previous
-// release is serving on the same CPUs), then the one executable this app
-// runs, copied into the release so that every release — and a rollback —
-// has its own.
+// release is serving on the same CPUs) — with the driver rust:driver found
+// missing, when it found one (cipi_rust_build_args) — then the one executable
+// this app runs, copied into the release so that every release — and a
+// rollback — has its own.
 task('rust:build', function () {
     $cd = '{{cipi_rust_env}} && cd {{release_path}} && ';
     $locked = '';
@@ -221,7 +262,7 @@ task('rust:build', function () {
         writeln('<comment>No Cargo.lock in the repository — every deploy resolves the dependencies again (commit Cargo.lock for reproducible builds)</comment>');
     }
     run('mkdir -p {{cipi_rust_target}}');
-    cipi_build_run($cd . 'nice -n 10 cargo build --release' . $locked);
+    cipi_build_run($cd . 'nice -n 10 cargo build --release' . $locked . get('cipi_rust_build_args', ''));
 
     $bin = (string) get('cipi_rust_bin');
     if ($bin === '') {
@@ -261,7 +302,7 @@ task('rust:build', function () {
     run('mkdir -p {{release_path}}/bin && install -m 755 {{cipi_rust_target}}/release/' . $bin . ' {{release_path}}/bin/app');
     writeln('<info>bin/app</info> ← ' . $bin);
 });
-// cipi:build-timeout end
+// cipi:rust-driver end
 
 // Migrations are compiled into the binary; --force because APP_ENV is
 // production. Before the switch: the new release starts on the new schema.

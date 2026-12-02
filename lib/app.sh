@@ -210,6 +210,26 @@ _app_create_db_make() {   # <database> <engine>
     success "Database ${name} ($(db_engine_label "$engine"))"
 }
 
+# The branch of a new app when no --branch was given. Asks the repository
+# (git_remote_branches): APP_BRANCH is the one assumed — main — when the
+# repository has it, else the branch it calls its default, else its only one;
+# APP_BRANCH_ASSUMED is true when the repository could not be read, and the
+# first deploy asks again (_deploy_branch_resolve).
+_app_create_branch_pick() {   # <app> <repository> <assumed branch>
+    local picked=""
+    APP_BRANCH="$3"; APP_BRANCH_ASSUMED=false
+    if git_remote_branches "$1" "$2"; then
+        picked=$(git_branch_pick "$3") || picked=""
+        if [[ -n "$picked" && "$picked" != "$3" ]]; then
+            info "The repository has no '${3}' branch: this app deploys its default, '${picked}'"
+            APP_BRANCH="$picked"
+        fi
+    else
+        APP_BRANCH_ASSUMED=true
+    fi
+    return 0
+}
+
 # ── CREATE ────────────────────────────────────────────────────
 
 app_create() {
@@ -220,6 +240,10 @@ app_create() {
     # No --php: the server's PHP (8.6 on a server installed with Cipi 5.9.1
     # or later, 8.5 on the ones before) — see php_app_default.
     local branch="${ARG_branch:-main}" php_ver="${ARG_php:-}"
+    # No --branch: main when the repository has one, else the branch the
+    # repository calls its default (section 3c, once the key is there).
+    local branch_given=true branch_assumed=false
+    [[ -z "${ARG_branch:-}" || "${ARG_branch:-}" == "true" ]] && { branch_given=false; branch="main"; }
     [[ -n "$php_ver" ]] || php_ver=$(php_app_default)
     local env_label="${ARG_env:-production}"
     local is_custom="${ARG_custom:-false}"
@@ -437,8 +461,13 @@ app_create() {
     [[ "$app_type" == "node" && -z "$repository" ]] && { error "Git repository is required for Node apps"; exit 1; }
     if [[ "$app_type" == "custom" && -z "$repository" ]]; then
         branch=""
-    elif [[ -z "${ARG_branch:-}" ]]; then
-        read_input "Branch" "$branch" branch
+    elif [[ "$branch_given" == false ]]; then
+        # Enter leaves it to the repository. Read as the other answers are — a
+        # terminal, or the lines a script feeds — and no answer is not an error.
+        local branch_typed=""
+        echo -e -n "${CYAN}Branch${NC} [main, or the repository's default]: "
+        read -r branch_typed || echo ""
+        if [[ -n "$branch_typed" ]]; then branch="$branch_typed"; branch_given=true; fi
     fi
     # The environment label picks cipi-<env>.yml over cipi.yml and is written
     # to .env (APP_ENV, CIPI_ENV). Asked only on a terminal: it has a default.
@@ -714,10 +743,33 @@ BASH
     # or replace the forge token and registers the key (git.sh).
     GIT_REPO_ACCESS=""
     if [[ -n "$repository" ]]; then
+        # Nobody chose a branch: main when the repository has one, else the
+        # branch it calls its default (laravel/rust: 0.x). Asked of the
+        # repository, when the key can read it already — before anything is
+        # written with the branch in it (.env, apps.json, the recipe, below).
+        # When it cannot be read yet, main is assumed and the first deploy
+        # asks again (branch_assumed, _deploy_branch_resolve).
+        local branch_picked=""
+        if [[ "$branch_given" == false ]]; then
+            _app_create_branch_pick "$app_user" "$repository" "$branch"
+            branch="$APP_BRANCH"; branch_assumed="$APP_BRANCH_ASSUMED"
+        fi
         if [[ "$app_type" == "custom" ]]; then
             git_verify_repo_access "$app_user" "$repository" "$branch" "$url_host" "" "$deploy_key" "skip_webhook" || true
         else
             git_verify_repo_access "$app_user" "$repository" "$branch" "$url_host" "$webhook_token" "$deploy_key" || true
+        fi
+        # The check may have made the repository readable (a token saved at the
+        # prompt): what it found out about an assumed branch is used at once.
+        if [[ "$branch_assumed" == true && "$GIT_REPO_ACCESS" == "ok" ]]; then
+            branch_assumed=false
+        elif [[ "$branch_assumed" == true && "$GIT_REPO_ACCESS" == "nobranch" ]]; then
+            branch_picked=$(git_branch_pick "$branch") || branch_picked=""
+            if [[ -n "$branch_picked" && "$branch_picked" != "$branch" ]]; then
+                branch="$branch_picked"; branch_assumed=false; GIT_REPO_ACCESS="ok"
+                success "Repository reachable — branch '${branch}' found"
+                info "It is the repository's default: no --branch was given, and it has no 'main'"
+            fi
         fi
     fi
 
@@ -962,6 +1014,8 @@ JSON
         git_save_app_data "$app_user" "$GIT_PROVIDER" "${GIT_DEPLOY_KEY_ID:-}" "${GIT_WEBHOOK_ID:-}"
     fi
     [[ -n "$node_build" ]] && app_set "$app_user" node_build "$node_build"
+    # main was assumed, the repository could not be asked: the first deploy does.
+    [[ "$branch_assumed" == true && -n "$repository" ]] && app_set_json "$app_user" branch_assumed true
     # The database made above is shown as this app's (cipi db list, cipi app
     # show, the panel) and travels with it: one line in its entry.
     [[ -n "$db_new" ]] && _db_link_set "$app_user" "$db_new_engine" "$db_new"
@@ -1336,8 +1390,13 @@ _app_summary_repo_access() {
     local app="$1" branch="${2:-main}"
     case "${GIT_REPO_ACCESS:-}" in
         ok)       echo -e "  ${BOLD}Repository${NC}  ${GREEN}reachable ✓${NC} ${DIM}(branch ${branch})${NC}" ;;
-        nobranch) echo -e "  ${BOLD}Repository${NC}  ${YELLOW}reachable, but it has no branch '${branch}'${NC} ${DIM}— cipi app edit ${app} --branch=<name>${NC}" ;;
-        denied)   echo -e "  ${BOLD}Repository${NC}  ${RED}not readable with the deploy key${NC} ${DIM}— the first deploy fails until it is; check with: cipi git check ${app}${NC}" ;;
+        nobranch) echo -e "  ${BOLD}Repository${NC}  ${YELLOW}reachable, but it has no branch '${branch}'${NC} ${DIM}— cipi app edit ${app} --branch=<name>${NC}"
+                  # The name to put there, when the repository says which is its default.
+                  [[ -n "${GIT_REMOTE_BRANCHES:-}" ]] && echo -e "              ${DIM}It has: $(git_branches_shown)${NC}" ;;
+        denied)   echo -e "  ${BOLD}Repository${NC}  ${RED}not readable with the deploy key${NC} ${DIM}— the first deploy fails until it is; check with: cipi git check ${app}${NC}"
+                  # No --branch was given and the repository could not be asked: main for now.
+                  [[ "$(app_get "$app" branch_assumed 2>/dev/null || true)" == "true" ]] \
+                      && echo -e "              ${DIM}Branch: main for now — the first deploy takes the repository's default if it has no main${NC}" ;;
     esac
 }
 
@@ -1639,6 +1698,8 @@ _app_change_domain() {
 app_branch_set() {
     local app="$1" branch="$2" safe_branch
     app_set "$app" branch "$branch"
+    # Chosen now, whoever chose: nothing is left for the first deploy to find out.
+    [[ "$(app_get "$app" branch_assumed 2>/dev/null || true)" == "true" ]] && app_unset "$app" branch_assumed
     safe_branch=$(printf '%s' "$branch" | sed 's/[&|\\\/]/\\&/g')
     app_sed "$app" "/home/${app}/.deployer/deploy.php" "s|set('branch', '.*')|set('branch', '${safe_branch}')|"
     if [[ "$(app_get "$app" runtime)" == "node" ]]; then

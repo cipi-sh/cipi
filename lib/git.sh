@@ -1219,6 +1219,67 @@ _git_ls_remote() {
     return 1
 }
 
+# The branches of a repository, and the one it calls its default — what
+# `git clone` would check out: read with ls-remote as the app user, with the
+# identity Deployer uses. Sets GIT_REMOTE_BRANCHES (one a line, twenty at
+# most) and GIT_REMOTE_DEFAULT (empty when the host does not say). Returns 1
+# when the repository cannot be read; tried once — the caller that needs the
+# reason asks _git_ls_remote.
+# shellcheck disable=SC2034  # read by app.sh and deploy.sh
+git_remote_branches() {   # <app> <repository>
+    local app="$1" repository="$2" out rc=0 def
+    local home="/home/${app}"
+    local ssh_cmd="ssh -i ${home}/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15"
+    GIT_REMOTE_BRANCHES=""; GIT_REMOTE_DEFAULT=""
+    [[ -n "$repository" ]] || return 1
+    out=$(timeout 60 sudo -u "$app" -H env GIT_SSH_COMMAND="$ssh_cmd" GIT_TERMINAL_PROMPT=0 \
+        git ls-remote --symref "$repository" HEAD 'refs/heads/*' 2>/dev/null) || rc=$?
+    [[ $rc -eq 0 ]] || return 1
+    # "ref: refs/heads/0.x  HEAD" names the default, and is not a branch of its own.
+    GIT_REMOTE_BRANCHES=$(awk '$1 != "ref:" && $2 ~ /^refs\/heads\// { sub(/^refs\/heads\//, "", $2); print $2 }' <<< "$out" | head -n 20)
+    def=$(awk '$1 == "ref:" && $3 == "HEAD" { sub(/^refs\/heads\//, "", $2); print $2; exit }' <<< "$out")
+    # A name from another machine: kept only if it is one a branch can have, and one of the list.
+    if [[ -n "$def" ]] && validate_git_branch "$def" && grep -qxF -- "$def" <<< "$GIT_REMOTE_BRANCHES"; then
+        GIT_REMOTE_DEFAULT="$def"
+    fi
+    return 0
+}
+
+# The branch to deploy when nobody chose one: the one asked for when the
+# repository has it (main, where the caller assumed main), else the
+# repository's default, else its only branch. Empty when none of the three.
+# Reads what git_remote_branches left.
+git_branch_pick() {   # <wanted>
+    local wanted="${1:-}"
+    if [[ -n "$wanted" ]] && grep -qxF -- "$wanted" <<< "${GIT_REMOTE_BRANCHES:-}"; then echo "$wanted"; return 0; fi
+    if [[ -n "${GIT_REMOTE_DEFAULT:-}" ]]; then echo "$GIT_REMOTE_DEFAULT"; return 0; fi
+    if [[ -n "${GIT_REMOTE_BRANCHES:-}" && "$(grep -c . <<< "$GIT_REMOTE_BRANCHES")" == 1 ]] && validate_git_branch "$GIT_REMOTE_BRANCHES"; then
+        echo "$GIT_REMOTE_BRANCHES"; return 0
+    fi
+    return 1
+}
+
+# "0.x (default)" — "develop, main (default), staging … and 14 more": the
+# branches of git_remote_branches on one line, for a message.
+git_branches_shown() {
+    local n shown
+    [[ -n "${GIT_REMOTE_BRANCHES:-}" ]] || return 0
+    n=$(grep -c . <<< "$GIT_REMOTE_BRANCHES")
+    shown=$(head -n 8 <<< "$GIT_REMOTE_BRANCHES" | awk -v d="${GIT_REMOTE_DEFAULT:-}" '{ printf "%s%s%s", (NR > 1 ? ", " : ""), $0, ($0 == d ? " (default)" : "") }')
+    (( n > 8 )) && shown+=" … and more"
+    printf '%s' "$shown"
+}
+
+# The repository answers and has no such branch: said with the branches it
+# does have. The last line keeps its words: the API reads the command from it.
+_git_nobranch_say() {   # <app> <repository> <branch>
+    warn "Repository reachable, but it has no branch '${3}'"
+    if git_remote_branches "$1" "$2" && [[ -n "$GIT_REMOTE_BRANCHES" ]]; then
+        info "It has: $(git_branches_shown)"
+    fi
+    info "Pick an existing one: cipi app edit ${1} --branch=<name>"
+}
+
 # Check, report, and on a terminal offer the fix. Sets GIT_REPO_ACCESS to
 # ok | nobranch | denied for the caller's summary. Returns 0 only for ok.
 #
@@ -1245,8 +1306,7 @@ git_verify_repo_access() {
         GIT_REPO_ACCESS="ok"; return 0
     fi
     if [[ $rc -eq 2 ]]; then
-        warn "Repository reachable, but it has no branch '${branch}'"
-        info "Pick an existing one: cipi app edit ${app} --branch=<name>"
+        _git_nobranch_say "$app" "$repository" "$branch"
         GIT_REPO_ACCESS="nobranch"; return 1
     fi
 
@@ -1273,8 +1333,7 @@ git_verify_repo_access() {
                     success "Repository reachable — branch '${branch}' found"
                     GIT_REPO_ACCESS="ok"; return 0
                 elif [[ $rc -eq 2 ]]; then
-                    warn "Repository reachable, but it has no branch '${branch}'"
-                    info "Pick an existing one: cipi app edit ${app} --branch=<name>"
+                    _git_nobranch_say "$app" "$repository" "$branch"
                     GIT_REPO_ACCESS="nobranch"; return 1
                 fi
                 warn "Still cannot read the repository${GIT_ACCESS_ERROR:+: ${GIT_ACCESS_ERROR}}"

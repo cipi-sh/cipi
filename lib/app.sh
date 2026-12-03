@@ -1479,6 +1479,10 @@ _app_summary_repo_access() {
                   [[ "$(app_get "$app" branch_assumed 2>/dev/null || true)" == "true" ]] \
                       && echo -e "              ${DIM}Branch: main for now — the first deploy takes the repository's default if it has no main${NC}" ;;
     esac
+    # The [[ … ]] && echo above is the last command when its test is false
+    # (a branch somebody chose, no default to show): its 1 was this function's,
+    # and under set -e app create stopped there, after the app was made.
+    return 0
 }
 
 # ── LIST ──────────────────────────────────────────────────────

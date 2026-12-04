@@ -812,7 +812,7 @@ _firewall_status() {
         def dur: if . == null then "" elif . % 86400 == 0 then "\(. / 86400)d" elif . % 3600 == 0 then "\(. / 3600)h" elif . % 60 == 0 then "\(. / 60)m" else "\(.)s" end;
         (if .ufw.installed | not then "  UFW                 not installed"
          else "  UFW                 \(if .ufw.active then "active" else "INACTIVE" end) · default \(.ufw.default_incoming // "?") incoming · \(.ufw.rules | length) rule(s)" end),
-        "  Kept open           \(.protected_ports | map(tostring) | join(", "))\(if .zero_trust.lock_http then " · 80/443 \([(.zero_trust.by.http // ["cloudflare"])[] | lab] | join(" + ")) only (Zero Trust)" else "" end)\(if .zero_trust.lock_ssh then " · SSH closed (Zero Trust)" else "" end)",
+        "  Kept open           \(.protected_ports | map(tostring) | join(", "))\(if .zero_trust.lock_http then " · 80/443 \([(.zero_trust.by.http // ["cloudflare"])[] | lab] | join(" + ")) only (\(if (.real_ip.lock_by // "") == "real-ip" then "cipi nginx real-ip lock" else "Zero Trust" end))" else "" end)\(if .zero_trust.lock_ssh then " · SSH closed (Zero Trust)" else "" end)",
         (if .protocols.http3.enabled == true then
             "  HTTP/3              443/udp \(if .protocols.http3.udp == "open" then "open"
                 elif .protocols.http3.udp == "no-firewall" then "not filtered (UFW is not active)"

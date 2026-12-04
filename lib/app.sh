@@ -421,6 +421,16 @@ app_create() {
         _node_resolve_create_opts || exit 1
         app_type="node"
     fi
+    # --php-entry: the PHP files the app runs (cipi php entry) — a list, or
+    # off. Laravel and custom apps have one to set; the others do not.
+    local php_entry_new=""
+    if [[ -n "${ARG_php_entry:-}" && "${ARG_php_entry}" != "true" && "${ARG_php_entry}" != "off" ]]; then
+        if [[ ( "$app_type" != "laravel" && "$app_type" != "custom" ) || -n "$octane_server" ]]; then
+            error "--php-entry is for Laravel (PHP-FPM) and custom apps: the other types have no list of PHP files to set"; exit 1
+        fi
+        php_entry_new=$(php_entry_normalize "${ARG_php_entry}") || {
+            error "--php-entry: .php files under the document root, comma-separated — index.php,admin/tool.php — or off"; exit 1; }
+    fi
     # Laravel Rust: a queue worker and the scheduler unless told otherwise,
     # as a Laravel app has them.
     local rust_queue=false rust_scheduler=false rust_ssr=false
@@ -1173,6 +1183,21 @@ JSON
         "A new app was created.\n\nServer: $(hostname)\nApp: ${app_user}\nDomain: ${domain}\nPHP: ${php_ver}\nBranch: ${_notify_branch}\nRepository: ${_notify_repo}\nRepository access: ${GIT_REPO_ACCESS:-not checked}\nOctane: ${octane_server:-no}\nBuild: ${node_build:-none}\nTime: $(notify_now)" \
         app_create
 
+    # The PHP files the app runs (cipi php entry). A new Laravel app runs
+    # index.php and no other .php under public/ — what Laravel's own
+    # deployment guide gives nginx — unless told otherwise (--php-entry=off,
+    # or a list); a custom app runs every .php until told (Cipi cannot know
+    # its entry files); the other types have no list to set.
+    if [[ "$app_type" == "laravel" && -z "$octane_server" ]]; then
+        if [[ -z "${ARG_php_entry:-}" || "${ARG_php_entry}" == "true" ]]; then
+            app_set "$app_user" php_entry "index.php"
+        elif [[ "${ARG_php_entry}" != "off" ]]; then
+            app_set "$app_user" php_entry "$php_entry_new"
+        fi
+    elif [[ "$app_type" == "custom" && -n "$php_entry_new" ]]; then
+        app_set "$app_user" php_entry "$php_entry_new"
+    fi
+
     # 8. Nginx vhost
     step "Nginx vhost..."
     if [[ -n "$octane_server" ]]; then
@@ -1706,6 +1731,11 @@ app_show() {
     printf "  %-14s ${CYAN}%s${NC}\n" "Branch" "$b"
     printf "  %-14s ${CYAN}%s${NC}\n" "Environment" "$(app_env_label "$app")"
     printf "  %-14s ${CYAN}%s${NC}\n" "PHP" "$p"
+    # The PHP files the app runs (cipi php entry), where there is a list to set.
+    if [[ -z "$(php_entry_unavailable "$app")" ]]; then
+        local entry_show; entry_show=$(app_php_entry "$app")
+        printf "  %-14s ${CYAN}%s${NC}\n" "PHP entry" "$([[ -n "$entry_show" ]] && echo "${entry_show//,/, }  (no other .php runs)" || echo "every .php under the document root  (cipi php entry ${app} index.php)")"
+    fi
     local octane_show octane_port_show
     octane_show=$(app_get "$app" octane)
     octane_port_show=$(app_get "$app" octane_port)
@@ -4475,6 +4505,19 @@ EOF
     reverb_block=$(_nginx_reverb_location_block "$app")
     cipi_yml_deny=$(_nginx_cipi_yml_deny_block)
 
+    # The PHP files this app runs (cipi php entry): every .php under the
+    # document root, or the ones named and no other — the rest answer 404.
+    # Written into the Laravel and the custom vhost below; the regex with the
+    # names comes first, and a regex location is the first that matches.
+    local php_location='location ~ \.php$ {' php_others="" php_entry
+    php_entry=$(app_php_entry "$app")
+    if [[ -n "$php_entry" ]]; then
+        php_location="# PHP runs from these files alone (cipi php entry ${app}): ${php_entry//,/, }
+    location ~ ^/($(php_entry_regex "$php_entry"))\$ {"
+        php_others='    location ~ \.php$ { return 404; }
+'
+    fi
+
     # $(…) drops the trailing newline the next location needs.
     local agent_block=""
     if [[ -n "$agent_prefix" ]]; then
@@ -4572,14 +4615,14 @@ ${cache_header}    client_max_body_size 256M;
 ${reverb_block}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
-    location ~ \.php$ {
+    ${php_location}
 ${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
         fastcgi_read_timeout 300;
 ${cache_fpm}    }
-${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
+${php_others}${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
     location = /favicon.ico { access_log off; log_not_found off; }
     location = /robots.txt  { access_log off; log_not_found off; }
     error_page 404 /404.html;
@@ -4646,14 +4689,14 @@ ${cache_header}    client_max_body_size 256M;
 ${agent_block}${reverb_block}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$query_string;
     }
-    location ~ \.php$ {
+    ${php_location}
 ${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
         fastcgi_read_timeout 300;
 ${cache_fpm}    }
-${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
+${php_others}${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
     location = /favicon.ico { access_log off; log_not_found off; }
     location = /robots.txt  { access_log off; log_not_found off; }
     error_page 404 /index.php;
@@ -6785,6 +6828,11 @@ app_clone() {
     local create_args=(--user="$name" --domain="$domain" --repository="$repo" --branch="$branch" --env="$env_label" --php="$php_ver" --engine="$engine")
     if [[ -n "$(app_get "$src" octane)" ]]; then
         create_args+=(--octane=frankenphp)
+    else
+        # The clone runs the PHP files its source runs (cipi php entry): the
+        # same list, or every .php where the source has none.
+        local src_entry; src_entry=$(app_php_entry "$src")
+        create_args+=(--php-entry="${src_entry:-off}")
     fi
 
     info "Cloning '${src}' → '${name}' (${domain})..."

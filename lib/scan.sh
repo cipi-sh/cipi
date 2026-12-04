@@ -8,6 +8,14 @@
 #      knows the signature or not.
 #   2. One clamscan over upload dirs only (shared/storage/app, etc.),
 #      with rfxn PHP-webshell signatures. Signatures load once.
+#   3. PHP files in those upload dirs: one that was not there when the app
+#      was last looked at is reported every night until it goes, or is
+#      accepted (cipi scan manifest <app>).
+#
+# A site uploaded over SFTP — no Cipi deploy, so nothing ever wrote its
+# manifest — gets its baseline at the first scan that finds it without one,
+# and that is said. Which folders of an app are uploads, and which are left
+# out of the integrity check, is the operator's to say: cipi scan paths.
 #
 # No clamd. Incomplete runs (timeout, freshclam fail) mail scan_incomplete
 # — they are not silent and they are not "clean".
@@ -44,6 +52,7 @@ scan_command() {
         status)  shift || true; _scan_status "$@" ;;
         report)  shift || true; _scan_report "$@" ;;
         manifest) shift || true; _scan_manifest_cmd "$@" ;;
+        paths)   shift || true; _scan_paths_cmd "$@" ;;
         --cron)  shift || true; _scan_run --cron "$@" ;;
         all)     shift || true; _scan_run all "$@" ;;
         help|--help|-h) show_help scan; return 0 ;;
@@ -56,7 +65,7 @@ scan_command() {
                 _scan_run "$sub" "$@"
             else
                 error "App '${sub}' not found"
-                echo "      Usage: cipi scan enable|disable|status|report|manifest|all [<app>]"
+                echo "      Usage: cipi scan enable|disable|status|report|manifest|paths|all [<app>]"
                 exit 1
             fi
             ;;
@@ -175,9 +184,68 @@ _scan_manifest_path() {
     echo "${SCAN_MANIFEST_DIR}/${1}.sha256"
 }
 
-# Upload dirs only — the tree that is supposed to change at runtime.
+# ── The folders of an app the operator names (cipi scan paths) ──
+#
+# Two lists per app, in apps.json (root's, like the manifests: an app cannot
+# take one of its own folders out of the check), each a path under the tree
+# that is checked — htdocs/, or current/:
+#   scan_uploads  folders the site writes to at runtime ("uploads",
+#                 "images/products"): left out of the integrity check, given
+#                 to ClamAV, and watched for PHP files;
+#   scan_exclude  folders left out of the integrity check and nothing else
+#                 ("cache", "tmp").
+# The manifest is still written whole: the lists are how it is read, so
+# changing them needs no new baseline — and blesses nothing.
+
+# A folder under the tree, as it is written in the lists: no leading slash,
+# no "..", no component that is "." — and nothing a shell or awk would read.
+_scan_rel_valid() {
+    local p="${1:-}"
+    [[ -n "$p" && ${#p} -le 200 ]] || return 1
+    [[ "$p" =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ ]] || return 1
+    [[ "/${p}/" != */../* && "/${p}/" != */./* ]] || return 1
+    return 0
+}
+
+_scan_cfg_list() {   # <app> <scan_uploads|scan_exclude> → one per line
+    local p
+    while IFS= read -r p; do
+        _scan_rel_valid "$p" && printf '%s\n' "$p"
+    done < <(vault_read apps.json 2>/dev/null | jq -r --arg a "$1" --arg k "$2" '(.[$a][$k] // []) | if type == "array" then .[] else empty end | strings' 2>/dev/null || true)
+    return 0
+}
+
+# What the integrity check leaves out for an app: both lists, one per line.
+_scan_skip_list() {   # <app>
+    { _scan_cfg_list "$1" scan_uploads; _scan_cfg_list "$1" scan_exclude; } | awk '!seen[$0]++'
+}
+
+# The upload folders the operator named, as real directories inside the
+# app's home: a name that is a link out of it is not followed.
+_scan_upload_paths_cfg() {   # <app>
+    local app="$1" root rel real home_real
+    root=$(_scan_code_root "$app")
+    [[ -n "$root" && -d "$root" ]] || return 0
+    home_real=$(cd "/home/${app}" 2>/dev/null && pwd -P) || return 0
+    while IFS= read -r rel; do
+        [[ -d "${root}/${rel}" ]] || continue
+        real=$(cd "${root}/${rel}" 2>/dev/null && pwd -P) || continue
+        [[ "$real" == "${home_real}/"* ]] && printf '%s\n' "$real"
+    done < <(_scan_cfg_list "$app" scan_uploads)
+    return 0
+}
+
+# Upload dirs only — the tree that is supposed to change at runtime: the
+# ones Cipi knows of, and the ones named for the app.
 _scan_upload_paths() {
-    local app="$1" home="/home/${app}" custom
+    { _scan_upload_paths_builtin "$1"; _scan_upload_paths_cfg "$1"; } | awk 'NF && !seen[$0]++'
+}
+
+_scan_upload_paths_builtin() {
+    # home on a line of its own: in one `local`, "${app}" is read before app
+    # is set — and was the caller's variable of that name, where it had one.
+    local app="$1" home custom
+    home="/home/${app}"
     custom=$(app_get "$app" custom 2>/dev/null || echo "")
     # WordPress in releases: the uploads are in shared/ (classic, or Bedrock's web/app).
     if [[ "$(app_framework "$app" 2>/dev/null || true)" == "wordpress" ]]; then
@@ -280,6 +348,10 @@ _scan_write_manifest() {
     rm -f "$tmp"
 }
 
+# cipi scan manifest [app] — the operator saying "this is the app as it should
+# be": the tree, and the PHP files that are in its upload folders. (A deploy
+# writes the tree's manifest too — cipi-scan-manifest — and leaves the PHP
+# files of the upload folders alone: a deploy is not someone looking at them.)
 _scan_manifest_cmd() {
     local app="${1:-}"
     if [[ -z "$app" || "$app" == "all" ]]; then
@@ -287,6 +359,7 @@ _scan_manifest_cmd() {
         while IFS= read -r a; do
             [[ -z "$a" ]] && continue
             _scan_write_manifest "$a" && n=$((n + 1))
+            _scan_uploads_php_accept "$a" || true
         done < <(_scan_app_list)
         _scan_hash_err_clear
         success "Wrote integrity manifests for ${n} app(s)"
@@ -295,7 +368,63 @@ _scan_manifest_cmd() {
     app_exists "$app" || { error "App '${app}' not found"; exit 1; }
     _scan_write_manifest "$app" || { _scan_hash_err_clear; exit 1; }
     _scan_hash_err_clear
+    _scan_uploads_php_accept "$app" || true
     success "Manifest written: $(_scan_manifest_path "$app")"
+    local n; n=$(grep -c . "$(_scan_uploads_php_path "$app")" 2>/dev/null || true)
+    [[ "${n:-0}" -gt 0 ]] && info "${n} PHP file(s) in the upload folders of '${app}' accepted as they are (cipi scan paths ${app} lists them)"
+    return 0
+}
+
+# ── PHP files in upload folders ───────────────────────────────
+#
+# An upload folder holds what visitors send: a PHP file in one is either
+# something a plugin put there (WordPress leaves an index.php in many) or a
+# web shell. Cipi cannot tell which, so it keeps the list of the ones that
+# were there when someone last looked — cipi scan enable, cipi scan manifest
+# <app>, the first scan of an app — and every night reports the ones that are
+# new, or changed, until they go or are accepted.
+_scan_uploads_php_path() { echo "${SCAN_MANIFEST_DIR}/${1}.uploads-php"; }
+
+# sha256 and path of every PHP file in the upload folders of an app.
+_scan_uploads_php_list() {   # <app>
+    local p
+    while IFS= read -r p; do
+        [[ -n "$p" && -d "$p" ]] || continue
+        find -P "$p" -type f \( -iname '*.php' -o -iname '*.php[0-9]' -o -iname '*.phtml' -o -iname '*.phar' -o -iname '*.pht' \) -print0 2>/dev/null \
+            | sort -z | xargs -0 -r sha256sum 2>/dev/null || true
+    done < <(_scan_upload_paths "$1")
+    return 0
+}
+
+_scan_uploads_php_accept() {   # <app>
+    local app="$1" dest tmp
+    dest=$(_scan_uploads_php_path "$app")
+    install -d -m 700 -o root -g root "$SCAN_MANIFEST_DIR" 2>/dev/null || mkdir -p "$SCAN_MANIFEST_DIR"
+    tmp=$(mktemp "${SCAN_MANIFEST_DIR}/.${app}.php.XXXXXX") || return 1
+    _scan_uploads_php_list "$app" > "$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$dest"
+}
+
+# The PHP files of the upload folders that are not in the accepted list, or
+# are no longer what they were: "  new: <path>" / "  changed: <path>".
+# Status 2: the app was never looked at (no list) — the caller makes one.
+_scan_uploads_php_new() {   # <app>
+    local app="$1" dest
+    dest=$(_scan_uploads_php_path "$app")
+    [[ -f "$dest" ]] || return 2
+    # The accepted list is read in BEGIN: with it as a first file, an empty
+    # one — the usual case, no PHP in the uploads — would have awk take the
+    # files found now for the list, and report none of them.
+    _scan_uploads_php_list "$app" | CIPI_SCAN_PHP_BASE="$dest" awk '
+        function rec(line) {
+            if (substr(line, 1, 1) == "\\") line = substr(line, 2)
+            H = substr(line, 1, 64); P = substr(line, 67)
+            return (H ~ /^[0-9a-f]{64}$/ && P != "")
+        }
+        BEGIN { f = ENVIRON["CIPI_SCAN_PHP_BASE"]; while ((getline line < f) > 0) if (rec(line)) base[P] = H; close(f) }
+        rec($0) { if (!(P in base)) print "  new: " P; else if (base[P] != H) print "  changed: " P }
+    '
 }
 
 _scan_diff_manifest() {
@@ -322,8 +451,10 @@ _scan_diff_manifest() {
         _scan_hash_errors | sed 's/^/  /'
         return 2
     fi
+    # The folders named for the app (cipi scan paths) are left out on both
+    # sides: of the manifest, which has them, and of the tree as it is now.
     local out rc=0
-    out=$(awk "$(_scan_compare_awk)" "$dest" "$tmp") || rc=$?
+    out=$(CIPI_SCAN_SKIP="$(_scan_skip_list "$app")" awk "$(_scan_compare_awk)" "$dest" "$tmp") || rc=$?
     rm -f "$tmp"
     if [[ "$rc" -gt 1 ]]; then
         echo "COMPARE_FAILED ${app}"
@@ -357,9 +488,22 @@ function rec(line,   esc, h) {
     FILEPATH = (esc ? "\\" : "") substr(line, 67)
     return (FILEPATH != "")
 }
-NR == FNR { if (rec($0)) base[FILEPATH] = HASH; next }
+# A path under one of the folders left out of the check ("./uploads/a.jpg"
+# for "uploads"): the list, one per line, is in the environment (a -v would
+# have awk read the line breaks as part of its own syntax).
+function skipped(path,   i, p) {
+    if (substr(path, 1, 1) == "\\") path = substr(path, 2)
+    for (i = 1; i <= nskip; i++) {
+        p = "./" skips[i] "/"
+        if (substr(path, 1, length(p)) == p) return 1
+    }
+    return 0
+}
+BEGIN { nskip = split(ENVIRON["CIPI_SCAN_SKIP"], skips, "\n"); while (nskip > 0 && skips[nskip] == "") nskip-- }
+NR == FNR { if (rec($0) && !skipped(FILEPATH)) base[FILEPATH] = HASH; next }
 {
     if (!rec($0)) next
+    if (skipped(FILEPATH)) next
     if (!(FILEPATH in base)) { print "  extra: " FILEPATH; n++ }
     else {
         if (base[FILEPATH] != HASH) { print "  changed: " FILEPATH; n++ }
@@ -400,6 +544,17 @@ _scan_enable() {
 
     step "Writing integrity manifests for current releases..."
     _scan_manifest_cmd all >/dev/null || true
+    # The PHP files that are in upload folders today are the ones accepted:
+    # shown here, for someone to look at before trusting them.
+    local a_php found_php=""
+    while IFS= read -r a_php; do
+        [[ -n "$a_php" && -s "$(_scan_uploads_php_path "$a_php")" ]] || continue
+        found_php+="  ${a_php}:"$'\n'"$(sed -E 's/^\\?[0-9a-f]{64}  /    /' "$(_scan_uploads_php_path "$a_php")")"$'\n'
+    done < <(_scan_app_list)
+    if [[ -n "$found_php" ]]; then
+        warn "PHP files in upload folders — accepted as they are; from now on a new one is reported. Look at them:"
+        printf '%s' "$found_php"
+    fi
 
     log_action "scan enable"
     log_event "Integrity + upload scan enabled on $(hostname)"
@@ -493,6 +648,7 @@ _scan_run() {
 
     local stamp incomplete=0 hits=0 drift=0
     local hit_body="" drift_body="" inc_body="" iso_body=""
+    local base_body="" php_body="" php_first_body="" php_hits=0
     stamp=$(date -u '+%Y%m%dT%H%M%SZ')
     local report="${SCAN_REPORT_DIR}/${stamp}.txt"
     mkdir -p "$SCAN_REPORT_DIR"
@@ -521,8 +677,26 @@ _scan_run() {
                 echo "$out" >> "$report"
                 ;;
             NO_MANIFEST*)
-                echo "  ${app}: no manifest yet (written on next deploy, or: cipi scan manifest ${app})"
-                echo "$out" >> "$report"
+                # A site nothing ever deployed — uploaded over SFTP, rsync —
+                # has no manifest, and was skipped every night without a
+                # word. Its baseline is the tree as it is now, and that is
+                # said: from here on, what changes is reported.
+                local n_files
+                # "/.": the root is `current`, a link — find -P would stop at it.
+                n_files=$(find -P "$(_scan_code_root "$app")/." -type f ! -name "${APP_COMING_SOON_FILE:-coming-soon.html}" 2>/dev/null | head -n 1 | wc -l || true)
+                if [[ "${n_files:-0}" -eq 0 ]]; then
+                    echo -e "  ${DIM}○${NC} ${app}: nothing uploaded yet — nothing to compare"
+                    echo "NO_FILES ${app}" >> "$report"
+                elif _scan_write_manifest "$app"; then
+                    n_files=$(grep -vc '^#' "$(_scan_manifest_path "$app")" 2>/dev/null || true)
+                    echo -e "  ${CYAN}●${NC} ${app}: no manifest — baseline created from the tree as it is now (${n_files} files)"
+                    echo "BASELINE_CREATED ${app} files=${n_files}" >> "$report"
+                    base_body+="${app}: ${n_files} files under $(_scan_code_root "$app")"$'\n'
+                else
+                    incomplete=1
+                    echo "$out" >> "$report"
+                    inc_body+="${app}: no manifest, and one could not be written"$'\n'
+                fi
                 ;;
             HASH_INCOMPLETE*|COMPARE_FAILED*)
                 incomplete=1
@@ -545,6 +719,33 @@ _scan_run() {
         esac
     done
     _scan_hash_err_clear
+
+    # ── 1b. PHP files in upload folders ───────────────────────
+    for app in "${apps[@]}"; do
+        local php_new php_rc=0
+        set +e
+        php_new=$(_scan_uploads_php_new "$app")
+        php_rc=$?
+        set -euo pipefail
+        if [[ "$php_rc" -eq 2 ]]; then
+            # Never looked at: the list is made now, and what it holds is
+            # shown once — for someone to look at.
+            _scan_uploads_php_accept "$app" || true
+            php_new=$(sed -E 's/^\\?[0-9a-f]{64}  /  /' "$(_scan_uploads_php_path "$app")" 2>/dev/null || true)
+            if [[ -n "$php_new" ]]; then
+                echo "UPLOADS_PHP_FIRST ${app}" >> "$report"; printf '%s\n' "$php_new" >> "$report"
+                echo -e "  ${YELLOW}●${NC} ${app}: PHP files already in its upload folders — listed once, then only new ones"
+                printf '%s\n' "$php_new" | sed 's/^/  /'
+                php_first_body+="${app}:"$'\n'"${php_new}"$'\n'
+            fi
+        elif [[ -n "$php_new" ]]; then
+            php_hits=$((php_hits + 1))
+            echo "UPLOADS_PHP ${app}" >> "$report"; printf '%s\n' "$php_new" >> "$report"
+            echo -e "  ${RED}●${NC} ${app}: new PHP file(s) in an upload folder"
+            printf '%s\n' "$php_new" | sed 's/^/  /'
+            php_body+="${app}:"$'\n'"${php_new}"$'\n'
+        fi
+    done
 
     # ── 2. ClamAV on uploads, one process ─────────────────────
     local -a upaths=()
@@ -628,9 +829,27 @@ _scan_run() {
         "ClamAV found infected files in upload directories.\n\nServer: $(hostname)\nTime: $(notify_now)\n\n${hit_body}\nReport: ${report}" \
         scan_hit
 
+    # New PHP files among what drifted: said first, and in the subject.
+    local drift_php=""
+    drift_php=$(printf '%s\n' "$drift_body" | grep -iE '^  extra: .*\.(php[0-9]?|phtml|phar|pht)$' || true)
     [[ "$drift" -gt 0 ]] && cipi_notify \
-        "Cipi scan: release integrity drift on $(hostname)" \
-        "Files under current/ (or htdocs/) do not match the manifest written at deploy.\nThat is how a dropped webshell looks, with or without a virus signature.\n\nServer: $(hostname)\nTime: $(notify_now)\n\n${drift_body}\nReport: ${report}" \
+        "Cipi scan: release integrity drift on $(hostname)$([[ -n "$drift_php" ]] && echo " — new PHP files")" \
+        "Files under current/ (or htdocs/) do not match the manifest written at deploy.\nThat is how a dropped webshell looks, with or without a virus signature.\n\nServer: $(hostname)\nTime: $(notify_now)\n\n$([[ -n "$drift_php" ]] && printf 'PHP files that were not there:\n%s\n\n' "$drift_php")${drift_body}\nA deploy writes a new manifest. For a site you upload yourself (SFTP, rsync), once the list is what you uploaded: cipi scan manifest <app>\nReport: ${report}" \
+        scan_integrity
+
+    [[ "$php_hits" -gt 0 ]] && cipi_notify \
+        "Cipi scan: new PHP files in upload folders on $(hostname)" \
+        "PHP files appeared (or changed) where visitors upload. That is how a web shell arrives; a plugin that writes an index.php there looks the same.\n\nServer: $(hostname)\nTime: $(notify_now)\n\n${php_body}\nReported every night until the file is gone — or, if it belongs there: cipi scan manifest <app>\nReport: ${report}" \
+        scan_hit
+
+    [[ -n "$php_first_body" ]] && cipi_notify \
+        "Cipi scan: PHP files found in upload folders on $(hostname) (first look)" \
+        "These PHP files were already in upload folders the first time Cipi looked there. They are listed once, here: from now on only new or changed ones are reported.\nLook at them — WordPress plugins leave an index.php in theirs; anything you do not recognise should go.\n\nServer: $(hostname)\nTime: $(notify_now)\n\n${php_first_body}\nReport: ${report}" \
+        scan_hit
+
+    [[ -n "$base_body" ]] && cipi_notify \
+        "Cipi scan: integrity baseline created on $(hostname)" \
+        "These apps had no manifest — no Cipi deploy ever wrote one (a site uploaded over SFTP or rsync) — so nothing was being compared. Their baseline is now the tree as it was tonight; what changes from here on is reported.\n\nServer: $(hostname)\nTime: $(notify_now)\n\n${base_body}\nAfter you upload a new version yourself: cipi scan manifest <app>\nReport: ${report}" \
         scan_integrity
 
     if [[ "$incomplete" -gt 0 ]]; then
@@ -641,7 +860,7 @@ _scan_run() {
         warn "Scan incomplete — see ${report}"
     fi
 
-    if [[ "$hits" -eq 0 && "$drift" -eq 0 && "$incomplete" -eq 0 ]]; then
+    if [[ "$hits" -eq 0 && "$drift" -eq 0 && "$incomplete" -eq 0 && "$php_hits" -eq 0 ]]; then
         success "Scan finished — manifests match, uploads clean"
         return 0
     fi
@@ -650,6 +869,80 @@ _scan_run() {
     # the whole point, so report it there.
     [[ "$cron" -eq 1 ]] && return 0
     return 1
+}
+
+# cipi scan paths <app> [--uploads=a,b] [--exclude=c,d] [--json]
+#   no flag     what the scan does with the app's folders
+#   --uploads=  folders the site writes to at runtime, under htdocs/ (or
+#               current/): out of the integrity check, into ClamAV, watched
+#               for PHP files. --uploads=none takes the list away.
+#   --exclude=  folders out of the integrity check and nothing else.
+_scan_paths_cmd() {
+    local app="${1:-}"; shift || true
+    unset ARG_uploads ARG_exclude ARG_json
+    [[ -z "$app" || "$app" == --* ]] && { error "Usage: cipi scan paths <app> [--uploads=uploads,images/products|none] [--exclude=cache,tmp|none] [--json]"; exit 1; }
+    app_exists "$app" || { error "App '${app}' not found"; exit 1; }
+    parse_args "$@"
+    local key flag val p changed=false
+    for key in uploads exclude; do
+        flag="ARG_${key}"
+        [[ -n "${!flag+x}" ]] || continue
+        val="${!flag}"
+        local -a list=()
+        if [[ -n "$val" && "$val" != "none" && "$val" != "true" ]]; then
+            local raw
+            while IFS= read -r raw; do
+                [[ -n "$raw" ]] || continue
+                p="${raw#./}"; p="${p%/}"
+                _scan_rel_valid "$p" || { error "--${key}: '${raw}' is not a folder under the app's tree (uploads, images/products — no leading /, no ..)"; exit 1; }
+                list+=("$p")
+            done < <(tr ',' '\n' <<< "$val")
+            [[ ${#list[@]} -le 20 ]] || { error "--${key}: twenty folders at most"; exit 1; }
+        elif [[ "$val" == "true" ]]; then
+            error "--${key}= takes a list of folders, or none"; exit 1
+        fi
+        if [[ ${#list[@]} -eq 0 ]]; then
+            app_unset "$app" "scan_${key}" 2>/dev/null || true
+        else
+            app_set_json "$app" "scan_${key}" "$(printf '%s\n' "${list[@]}" | awk '!seen[$0]++' | jq -Rn '[inputs]')"
+        fi
+        changed=true
+    done
+    if [[ "$changed" == true ]]; then
+        log_action "scan paths ${app}: uploads=$(_scan_cfg_list "$app" scan_uploads | paste -sd, -) exclude=$(_scan_cfg_list "$app" scan_exclude | paste -sd, -)"
+        success "Scan folders of '${app}' updated — the manifest is read with them from the next scan (no new baseline is needed)"
+    fi
+
+    local root; root=$(_scan_code_root "$app")
+    local j
+    j=$(jq -n --arg app "$app" --arg root "$root" \
+        --argjson uploads "$(_scan_cfg_list "$app" scan_uploads | jq -Rn '[inputs]')" \
+        --argjson exclude "$(_scan_cfg_list "$app" scan_exclude | jq -Rn '[inputs]')" \
+        --argjson builtin "$(_scan_upload_paths_builtin "$app" | jq -Rn '[inputs]')" \
+        --argjson scanned "$(_scan_upload_paths "$app" | jq -Rn '[inputs]')" \
+        --argjson manifest "$([[ -s "$(_scan_manifest_path "$app")" ]] && echo true || echo false)" \
+        --argjson php "$(sed -E 's/^\\?[0-9a-f]{64}  //' "$(_scan_uploads_php_path "$app")" 2>/dev/null | jq -Rn '[inputs]' 2>/dev/null || echo '[]')" \
+        '{app: $app, root: (if $root == "" then null else $root end), manifest: $manifest,
+          uploads: $uploads, exclude: $exclude, builtin_uploads: $builtin, scanned: $scanned, accepted_php: $php}')
+    if [[ "${ARG_json:-}" == "true" ]]; then printf '%s\n' "$j"; return 0; fi
+    echo -e "\n${BOLD}Scan folders — ${app}${NC}"
+    printf "  %-18s ${CYAN}%s${NC}\n" "Integrity check" "${root:-no code yet}$([[ "$(jq -r .manifest <<< "$j")" == "true" ]] || echo "  (no manifest yet: made at the next scan)")"
+    printf "  %-18s ${CYAN}%s${NC}\n" "Upload folders" "$(jq -r 'if (.uploads | length) > 0 then (.uploads | join(", ")) else "— (cipi scan paths \(.app) --uploads=uploads,images)" end' <<< "$j")"
+    printf "  %-18s ${CYAN}%s${NC}\n" "Left out" "$(jq -r 'if (.exclude | length) > 0 then (.exclude | join(", ")) else "—" end' <<< "$j")"
+    printf "  %-18s ${CYAN}%s${NC}\n" "Known to Cipi" "$(jq -r 'if (.builtin_uploads | length) > 0 then (.builtin_uploads | join(", ")) else "—" end' <<< "$j")"
+    printf "  %-18s ${CYAN}%s${NC}\n" "ClamAV scans" "$(jq -r 'if (.scanned | length) > 0 then (.scanned | join(", ")) else "nothing: no upload folder" end' <<< "$j")"
+    printf "  %-18s ${CYAN}%s${NC}\n" "PHP in uploads" "$(jq -r '(.accepted_php | length | tostring) + " accepted"' <<< "$j")"
+    jq -r '.accepted_php[] | "                     " + .' <<< "$j"
+    # A folder Cipi scans as uploads and still compares file by file: every
+    # upload there is drift, every night.
+    local b rel
+    while IFS= read -r b; do
+        [[ -n "$root" && "$b" == "${root}/"* ]] || continue
+        rel="${b#"${root}/"}"
+        _scan_skip_list "$app" | grep -qxF "$rel" && continue
+        echo -e "  ${DIM}${rel} is also in the integrity check — every upload there reads as drift. To leave it out: cipi scan paths ${app} --uploads=$( { _scan_cfg_list "$app" scan_uploads; echo "$rel"; } | paste -sd, -)${NC}"
+    done < <(_scan_upload_paths_builtin "$app")
+    echo ""
 }
 
 _scan_report() {

@@ -144,7 +144,7 @@ _cipi_complete() {
             case $pos in
                 1) sub="create list show edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
-                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --go --go-main= --rust --no-queue --no-scheduler --ssr --public" ;;
+                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
                        reverb) sub="enable disable status" ;;
                        webhook) sub="show auto rotate recreate" ;;
                        run)    sub="--commands $(_cipi_apps)" ;;
@@ -341,8 +341,8 @@ _cipi_complete() {
 
         php)
             case $pos in
-                1) sub="list install switch upgrade opcache" ;;
-                2) [[ "$w1" == opcache ]] && sub="tune 8.3 8.4 8.5 8.6 --json" ;;
+                1) sub="list install switch upgrade opcache entry" ;;
+                2) case "$w1" in opcache) sub="tune 8.3 8.4 8.5 8.6 --json" ;; entry) sub="$(_cipi_apps)" ;; esac ;;
                 3) [[ "$w1" == opcache && "$w2" == tune ]] && sub="8.3 8.4 8.5 8.6" ;;
             esac ;;
         frankenphp|franken)
@@ -447,7 +447,11 @@ _cipi_complete() {
             esac ;;
 
         scan)
-            [[ $pos -eq 1 ]] && sub="enable disable status manifest report $(_cipi_apps)" ;;
+            case $pos in
+                1) sub="enable disable status manifest report paths $(_cipi_apps)" ;;
+                2) case "$w1" in manifest|paths) sub="$(_cipi_apps)" ;; esac ;;
+                3) [[ "$w1" == paths ]] && sub="--uploads= --exclude= --json" ;;
+            esac ;;
 
         backup)
             case $pos in
@@ -507,7 +511,7 @@ _cipi_complete() {
                        default-server) sub="status on off" ;;
                        wildcards)      sub="status sync --json" ;;
                        http2|http3)    sub="on off status" ;;
-                       real-ip)        sub="cloudflare status refresh off" ;;
+                       real-ip)        sub="cloudflare status refresh off lock unlock" ;;
                        upgrade)        sub="--yes" ;;
                        show|edit|set|reset) sub="$(_cipi_apps)" ;;
                    esac ;;

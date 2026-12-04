@@ -107,7 +107,12 @@ _preview_create_args() {   # <src> <name> <host> <branch> <db mode>
     case "$kind" in
         laravel)
             [[ -n "$engine" ]] && PREVIEW_ARGS+=(--engine="$engine")
-            [[ -n "$(app_get "$src" octane)" ]] && PREVIEW_ARGS+=(--octane=frankenphp)
+            if [[ -n "$(app_get "$src" octane)" ]]; then
+                PREVIEW_ARGS+=(--octane=frankenphp)
+            else
+                # The preview runs the PHP files its app runs (cipi php entry).
+                v=$(app_php_entry "$src"); PREVIEW_ARGS+=(--php-entry="${v:-off}")
+            fi
             [[ -n "$nb" ]] && PREVIEW_ARGS+=(--node-build="$nb") ;;
         wordpress)
             PREVIEW_ARGS+=(--wordpress)

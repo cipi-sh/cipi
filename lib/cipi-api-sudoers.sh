@@ -15,6 +15,11 @@
 # which was already here. The panels' own certificates (`api ssl`, `gui ssl`)
 # stay the server's: not here.
 #
+# 5.25.0 also adds the lock of `nginx real-ip` (80/443 from Cloudflare only,
+# without the tunnel): `lock --yes` and `unlock`, nothing after them — so no
+# --force: what the command refuses at the shell (a name outside Cloudflare, a
+# certificate that renews over HTTP-01) it refuses for the panel.
+#
 # 5.24.0 adds the server's own domain (`server domain`: its state, set,
 # remove --yes, sync — the name is checked by the command, and `set` asks the
 # DNS before it writes anything), the Git webhook of an app for every type
@@ -227,6 +232,8 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi nginx real-ip cloudflare, \
                                /usr/local/bin/cipi nginx real-ip refresh, \
                                /usr/local/bin/cipi nginx real-ip off --yes, \
+                               /usr/local/bin/cipi nginx real-ip lock --yes, \
+                               /usr/local/bin/cipi nginx real-ip unlock, \
                                /usr/local/bin/cipi nginx http2 status --json, \
                                /usr/local/bin/cipi nginx http2 on, \
                                /usr/local/bin/cipi nginx http2 off, \

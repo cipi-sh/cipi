@@ -367,6 +367,15 @@ _ssl_install() {
         exit 1
     fi
     if _ssl_zt_lock_http; then
+        # Held by Zero Trust (cipi zt lock http) or, without the tunnel, by
+        # cipi nginx real-ip lock: the same rules, two commands to undo them.
+        if vault_read zt.json 2>/dev/null | jq -e '(.lock_http_by // "") == "real-ip" and (.enabled // false) != true' >/dev/null 2>&1; then
+            error "HTTP-01 cannot work while 80/443 answer Cloudflare only (cipi nginx real-ip lock): Let's Encrypt does not come from Cloudflare."
+            echo -e "  ${DIM}cipi ssl install ${app} --dns=cloudflare${NC}"
+            echo -e "  ${DIM}cipi ssl custom ${app} --cert=… --key=…${NC}  (a Cloudflare Origin certificate, or any of your own)"
+            echo -e "  ${DIM}cipi nginx real-ip unlock${NC}  (only if you really want HTTP-01 again)"
+            exit 1
+        fi
         error "HTTP-01 cannot work while cipi zt lock http is on (Let's Encrypt does not come from Cloudflare IPs)."
         echo -e "  ${DIM}cipi ssl install ${app} --dns=cloudflare${NC}"
         echo -e "  ${DIM}cipi zt origin-cert ${app}${NC}"

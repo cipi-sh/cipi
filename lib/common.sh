@@ -1498,6 +1498,75 @@ panel_cert_delete() {
 
 app_get() { vault_read apps.json | jq -r --arg a "$1" --arg k "$2" '.[$a][$k] // empty'; }
 
+# ── The PHP files an app runs (cipi php entry) ───────────────
+#
+# A vhost of Cipi gives every .php under the document root to PHP-FPM. Most
+# apps need one — Laravel's index.php — and a file that gets past an upload
+# form (through public/storage, an uploads folder in the document root) is
+# then a web shell with an address. With an entry list, PHP runs from the
+# files named and from no other: the rest answer 404.
+#   php_entry in apps.json: "index.php", or "index.php,admin/tool.php";
+#   absent: every .php, as it always was.
+# New Laravel apps get "index.php" (cipi app create); every app that existed
+# keeps what it had; custom apps are off until told (Cipi cannot know their
+# entry files). Not for WordPress (dozens of entry files), nor where no .php
+# location exists: Symfony runs its front controller alone already, an
+# Octane app is proxied, a Node, Laravel Rust or Laravel Go app has no PHP.
+
+# One entry: a .php file under the document root, as a relative path.
+php_entry_file_valid() {
+    local e="${1:-}"
+    [[ -n "$e" && ${#e} -le 120 ]] || return 1
+    [[ "$e" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*\.php$ ]] || return 1
+    [[ "$e" != *..* ]] || return 1
+    return 0
+}
+
+# "index.php,admin/tool.php" → the same list cleaned (no "./", no doubles),
+# or status 1 when one of them is not an entry file. Ten at most.
+php_entry_normalize() {   # <list>
+    local list="${1:-}" e out="" n=0
+    while IFS= read -r e; do
+        e="${e#./}"; e="${e#/}"
+        [[ -n "$e" ]] || continue
+        php_entry_file_valid "$e" || return 1
+        case ",${out}," in *",${e},"*) continue ;; esac
+        out+="${out:+,}${e}"; n=$((n + 1))
+    done < <(tr ', ' '\n\n' <<< "$list")
+    [[ $n -ge 1 && $n -le 10 ]] || return 1
+    printf '%s' "$out"
+}
+
+# The entry list of an app, when it has a valid one and a vhost it applies to.
+app_php_entry() {   # <app>
+    local v
+    v=$(app_get "$1" php_entry 2>/dev/null || true)
+    [[ -n "$v" && "$v" != "off" ]] || return 0
+    php_entry_normalize "$v" 2>/dev/null || true
+}
+
+# The list as the alternation of an nginx regex: index\.php|admin/tool\.php
+php_entry_regex() {   # <normalized list>
+    local e out=""
+    while IFS= read -r e; do
+        [[ -n "$e" ]] || continue
+        out+="${out:+|}${e//./\\.}"
+    done < <(tr ',' '\n' <<< "$1")
+    printf '%s' "$out"
+}
+
+# Why an app has no entry list to set — nothing when it can have one.
+php_entry_unavailable() {   # <app>
+    local app="$1" fw
+    fw=$(app_framework "$app" 2>/dev/null || true)
+    if [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" ]]; then echo "it has no PHP to run (a Node, Laravel Rust or Laravel Go app)"
+    elif [[ "$fw" == "wordpress" ]]; then echo "WordPress runs from many files (wp-login.php, wp-admin/…): its uploads folder is already kept from running PHP"
+    elif [[ "$fw" == "symfony" ]]; then echo "a Symfony app already runs index.php and nothing else"
+    elif [[ -n "$(app_get "$app" octane 2>/dev/null || true)" ]]; then echo "an Octane app is proxied to its server: nginx runs no .php file for it"
+    fi
+    return 0
+}
+
 # "wordpress" or "symfony" for an app of those, deployed in releases
 # (cipi app create --wordpress|--symfony, lib/frameworks.sh); nothing for
 # every other app — a custom app that runs WordPress from htdocs included.

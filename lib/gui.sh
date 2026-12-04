@@ -724,25 +724,37 @@ gui_setup() {
 # Request (or re-install) the certificate of the GUI domain and switch the
 # vhost to HTTPS. Returns 1 when certbot fails; the DNS check is the caller's.
 _gui_ssl_issue() {
-    local domain="$1"
+    local domain="$1" pre=0
+    # A certificate of the operator's own (--cert= --key=, --pem-stdin) in
+    # place of Let's Encrypt's; one that is in use is replaced only when told
+    # to (--replace-custom). lib/custom-cert.sh.
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/custom-cert.sh"
+    panel_custom_cert_before gui "$domain" || pre=$?
+    case "$pre" in 1) return 1 ;; 2) return 0 ;; esac
     step "Installing SSL for ${domain}..."
     # Interactive certbot only as a fallback with a terminal (e.g. no ACME
     # account yet); `cipi gui move` and scripts get a plain failure.
     if certbot --nginx -d "${domain}" --cert-name "${domain}" --non-interactive --agree-tos --redirect 2>/dev/null \
         || { [[ -t 0 ]] && certbot --nginx -d "${domain}" --cert-name "${domain}"; }; then
+        panel_custom_cert_after gui 0
         reload_nginx
         log_action "GUI SSL INSTALLED: $domain"
         success "SSL installed for ${domain}"
         return 0
     fi
+    panel_custom_cert_after gui 1
     error "SSL failed for ${domain}. Check: the name points here, port 80 is open, no Let's Encrypt rate limit."
     echo -e "  ${DIM}Then: cipi gui ssl${NC}"
     return 1
 }
 
-# cipi gui ssl [--skip-dns-check]
+# cipi gui ssl [--skip-dns-check]                               Let's Encrypt
+# cipi gui ssl --cert=<file> --key=<file> [--chain=<file>]      a certificate of your own
+# cipi gui ssl --pem-stdin                                      the same, on standard input
+# cipi gui ssl --replace-custom                                 from one of your own to Let's Encrypt
 gui_ssl() {
-    unset ARG_skip_dns_check
+    unset ARG_skip_dns_check ARG_cert ARG_key ARG_chain ARG_pem_stdin ARG_replace_custom
     parse_args "$@"
     [[ ! -f "${CIPI_GUI_CONFIG}" ]] && { error "GUI not configured. Run: cipi gui <domain>"; exit 1; }
     local domain
@@ -1019,6 +1031,8 @@ gui_remove() {
     if [[ -n "$domain" ]]; then
         step "SSL..."
         panel_cert_delete "$domain" gui
+        # One of the operator's own goes with the GUI: its key is not left behind.
+        rm -rf "${CIPI_CUSTOM_CERT_DIR:?}/cipi-gui"
     fi
 
     step "Application..."

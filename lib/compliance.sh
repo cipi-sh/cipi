@@ -355,14 +355,16 @@ _cmp_check_tls() {
         _cmp_add detail "nginx -T failed — TLS directives not collected"
     fi
 
+    # Let's Encrypt's, and the operator's own (cipi ssl custom, the panels').
     shopt -s nullglob
-    local certs=(/etc/letsencrypt/live/*/cert.pem)
+    local certs=(/etc/letsencrypt/live/*/cert.pem "${CIPI_CUSTOM_CERT_DIR:-/etc/ssl/cipi-custom}"/*/cert.pem)
     shopt -u nullglob
     local cert name end end_ts left algo expired=0 soon=0 now
     now=$(date +%s)
     : > "$(_cmp_ev certificates.txt)" 2>/dev/null || true
     for cert in "${certs[@]}"; do
         name=$(basename "$(dirname "$cert")")
+        [[ "$cert" == /etc/letsencrypt/* ]] || name="${name} (custom)"
         end=$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2-)
         end_ts=$(date -d "$end" +%s 2>/dev/null) || continue
         left=$(( (end_ts - now) / 86400 ))
@@ -383,7 +385,7 @@ _cmp_check_tls() {
             _cmp_add detail "${name}: expires in ${left} day(s)"
         fi
     done
-    _cmp_add detail "Let's Encrypt certificates: ${#certs[@]} (expired ${expired}, expiring within 14 days ${soon})"
+    _cmp_add detail "Certificates (Let's Encrypt's and your own): ${#certs[@]} (expired ${expired}, expiring within 14 days ${soon})"
 
     local summary
     case "$status" in

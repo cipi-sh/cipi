@@ -928,6 +928,15 @@ _sync_import() {
         done
         echo -e "    ${CYAN}cipi ssl install <app>${NC}  (for each app)"
     fi
+    # A certificate of the operator's own does not travel with the app: its
+    # files stayed on the source, and the app is not served with one here
+    # until it is installed again.
+    local a_custom
+    for a_custom in ${imported[@]+"${imported[@]}"} ${updated[@]+"${updated[@]}"}; do
+        if [[ "$(app_get "$a_custom" ssl_custom 2>/dev/null || true)" == "true" ]] && ! app_custom_cert_active "$a_custom"; then
+            echo -e "  ${YELLOW}'${a_custom}' had a certificate of your own on the source:${NC} ${CYAN}cipi ssl custom ${a_custom} --cert=<file> --key=<file>${NC}"
+        fi
+    done
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
     log_action "SYNC IMPORT: created=${#imported[@]} (${imported[*]}) updated=${#updated[@]} (${updated[*]}) from ${src_host} (${src_ip})"

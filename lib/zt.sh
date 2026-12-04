@@ -2646,6 +2646,13 @@ _zt_origin_cert() {
     local d hosts_json h
     d=$(app_get "$app" domain)
     [[ -z "$d" ]] && { error "No domain for app '$app'"; exit 1; }
+    # A certificate of the operator's own is served before any other: an
+    # Origin CA one issued beside it would never be the one in use.
+    if app_custom_cert_active "$app"; then
+        error "App '${app}' is served with a certificate of your own (cipi ssl custom ${app})."
+        echo -e "  ${DIM}Remove it first — cipi ssl custom ${app} --remove — then: cipi zt origin-cert ${app}${NC}"
+        exit 1
+    fi
     hosts_json="[]"
     while IFS= read -r h; do
         [[ -z "$h" ]] && continue

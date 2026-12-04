@@ -889,6 +889,7 @@ show_help_topic() {
             _help_cmd "cipi api <domain>"              "DNS check, install, certificate, token — one command  ${DIM}[--no-ssl --no-token --skip-dns-check]${NC}"
             _help_note "Without a domain, on a server that has its own (cipi server domain): api.<that domain> is suggested."
             _help_cmd "cipi api ssl"                   "(Re)issue the certificate  ${DIM}[--skip-dns-check]${NC}"
+            _help_cmd "cipi api ssl --cert= --key="    "A certificate of your own in place of Let's Encrypt's  ${DIM}[--chain=] | --pem-stdin; back: --replace-custom${NC}"
             _help_cmd "cipi api move <domain>"         "Move API to another domain (SSL included)"
             _help_cmd "cipi api remove"                "Remove API, MCP, tokens and certificate"
             _help_cmd "cipi api update"                "Update Laravel + cipi-api"
@@ -911,6 +912,7 @@ show_help_topic() {
             echo ""
             _help_cmd "cipi gui <domain>"              "DNS check, admin account, install, certificate — one command  ${DIM}[--no-ssl --skip-dns-check]${NC}"
             _help_cmd "cipi gui ssl"                   "(Re)issue the certificate  ${DIM}[--skip-dns-check]${NC}"
+            _help_cmd "cipi gui ssl --cert= --key="    "A certificate of your own in place of Let's Encrypt's  ${DIM}[--chain=] | --pem-stdin; back: --replace-custom${NC}"
             _help_cmd "cipi gui move <domain>"         "Move GUI to another domain (SSL included)"
             _help_cmd "cipi gui update"                "Update cipi/gui, migrate, refresh theme"
             _help_cmd "cipi gui refresh-theme"         "Reload GUI CSS/views from package"
@@ -998,7 +1000,8 @@ show_help_topic() {
         ssl|cert|certs|certificate)
             _help_topic_header "SSL"
             echo ""
-            _help_cmd "cipi ssl install <app>"         "SSL certificate  ${DIM}[--dns=cloudflare [--account=NAME] [--wildcard|--no-wildcard]] [--http]${NC}"
+            _help_cmd "cipi ssl install <app>"         "Let's Encrypt certificate  ${DIM}[--dns=cloudflare [--account=NAME] [--wildcard|--no-wildcard]] [--http] [--replace-custom]${NC}"
+            _help_cmd "cipi ssl custom <app>"          "A certificate of your own  ${DIM}--cert=<file> --key=<file> [--chain=<file>] | --pem-stdin | --remove | [--json]${NC}"
             _help_cmd "cipi ssl dns set"               "Cloudflare account for DNS-01  ${DIM}[--name=NAME] --token=${NC}"
             _help_cmd "cipi ssl dns list"              "Accounts and the certificates on each"
             _help_cmd "cipi ssl dns remove <NAME>"     "Remove an account no certificate uses"
@@ -1010,6 +1013,11 @@ show_help_topic() {
             _help_note "A DNS-01 certificate is reissued over DNS-01 (--http goes back to HTTP-01)."
             _help_note "Behind the Cloudflare proxy: SSL/TLS mode Full (strict), never Flexible (redirect loop)."
             _help_note "Guide: https://cipi.sh/docs/advanced#wildcard-domains"
+            _help_note "A certificate of your own (bought from a CA, issued by your company's, for a server Let's Encrypt"
+            _help_note "cannot reach): PEM files, your certificate first and the CA's intermediates after it, a key with"
+            _help_note "no passphrase. It is checked — key, dates, the app's domain — before anything changes, and served"
+            _help_note "before any other certificate the app has. Nothing renews it: cipi monitor warns before it expires."
+            _help_note "The panels take one the same way: cipi api ssl --cert= --key=, cipi gui ssl --cert= --key=."
             echo ""
             ;;
 

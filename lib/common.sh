@@ -174,15 +174,40 @@ cert_names_for() {
 
 [[ -z "${CIPI_LE_LIVE:-}" ]]           && readonly CIPI_LE_LIVE="/etc/letsencrypt/live"
 [[ -z "${CIPI_ORIGIN_CERT_DIR:-}" ]]   && readonly CIPI_ORIGIN_CERT_DIR="/etc/ssl/cipi-origin"
+# A certificate of the operator's own (cipi ssl custom, cipi api ssl --cert=…,
+# cipi gui ssl --cert=…): <dir>/<app>/cert.pem and key.pem — "cipi-api" and
+# "cipi-gui" for the two panels, which no app can be named.
+[[ -z "${CIPI_CUSTOM_CERT_DIR:-}" ]]   && readonly CIPI_CUSTOM_CERT_DIR="/etc/ssl/cipi-custom"
 [[ -z "${CIPI_NGINX_SSL_SNIPPET:-}" ]] && readonly CIPI_NGINX_SSL_SNIPPET="/etc/nginx/snippets/cipi-ssl.conf"
 [[ -z "${CIPI_CERTBOT_RELOAD_HOOK:-}" ]] && readonly CIPI_CERTBOT_RELOAD_HOOK="/etc/letsencrypt/renewal-hooks/deploy/cipi-reload-nginx"
 
+# The app is served with a certificate of the operator's own: flagged for it,
+# and the two files are there (an entry that came from another server with
+# cipi sync has the flag and no files: not served with one here).
+app_custom_cert_active() {
+    [[ "$(app_get "$1" ssl_custom)" == "true" \
+       && -s "${CIPI_CUSTOM_CERT_DIR}/${1}/cert.pem" && -s "${CIPI_CUSTOM_CERT_DIR}/${1}/key.pem" ]]
+}
+
+# Does the app have a certificate on disk, of any kind? Read from the
+# directories alone — for a list of every app, where the vault is not opened
+# once more for each.
+app_tls_on_disk() {   # <app> <domain>
+    [[ -s "${CIPI_CUSTOM_CERT_DIR}/${1}/cert.pem" || -s "${CIPI_ORIGIN_CERT_DIR}/${1}/cert.pem" ]] && return 0
+    [[ -n "${2:-}" && -d "${CIPI_LE_LIVE}/$(domain_cert_name "$2")" ]]
+}
+
 # Certificate and key an app is served with, as "cert<TAB>key"; status 1 when it
-# has none. A Cloudflare Origin CA certificate (cipi zt origin-cert) is used
-# while the app is flagged for it, otherwise the Let's Encrypt lineage named
-# after the primary domain (the bare name for a wildcard primary).
+# has none. A certificate of the operator's own (cipi ssl custom) comes first;
+# then a Cloudflare Origin CA certificate (cipi zt origin-cert), while the app
+# is flagged for it; otherwise the Let's Encrypt lineage named after the
+# primary domain (the bare name for a wildcard primary).
 app_tls_files() {
     local app="$1" d live
+    if app_custom_cert_active "$app"; then
+        printf '%s\t%s\n' "${CIPI_CUSTOM_CERT_DIR}/${app}/cert.pem" "${CIPI_CUSTOM_CERT_DIR}/${app}/key.pem"
+        return 0
+    fi
     if [[ "$(app_get "$app" ssl_origin_ca)" == "true" \
           && -s "${CIPI_ORIGIN_CERT_DIR}/${app}/cert.pem" && -s "${CIPI_ORIGIN_CERT_DIR}/${app}/key.pem" ]]; then
         printf '%s\t%s\n' "${CIPI_ORIGIN_CERT_DIR}/${app}/cert.pem" "${CIPI_ORIGIN_CERT_DIR}/${app}/key.pem"
@@ -1386,6 +1411,13 @@ ip_is_cloudflare() {
 # true) turns it into a note, for a NAT or a proxy Cipi cannot see through.
 panel_dns_check() {
     local dom="$1" skip="${2:-${ARG_skip_dns_check:-}}"
+    # A certificate of the operator's own (--cert= --key=, --pem-stdin) is not
+    # issued over the network: where the name points is not this check's to
+    # ask — a server on a private network, a name only its own DNS knows.
+    if [[ -n "${ARG_cert:-}${ARG_key:-}${ARG_pem_stdin:-}" ]]; then
+        info "DNS check skipped: a certificate of your own needs no validation of ${dom}"
+        return 0
+    fi
     if [[ "$skip" == "true" ]]; then
         info "DNS check skipped (--skip-dns-check): the certificate request fails if ${dom} does not reach this server"
         return 0

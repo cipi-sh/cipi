@@ -5,6 +5,16 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.25.0 adds a certificate of the operator's own for an app (`ssl custom
+# <app>`: what is installed, --json; --remove; and the install itself, which
+# from www-data takes the certificate and its key on standard input only —
+# --pem-stdin, written into the command's stdin by the API in a synchronous
+# call, never a job, never kept. A path — --cert=, --key=, --chain= — is
+# refused from www-data: it would be a file of the server read as root for
+# whoever asks). `ssl install <app> --replace-custom` is `ssl install *`,
+# which was already here. The panels' own certificates (`api ssl`, `gui ssl`)
+# stay the server's: not here.
+#
 # 5.24.0 adds the server's own domain (`server domain`: its state, set,
 # remove --yes, sync — the name is checked by the command, and `set` asks the
 # DNS before it writes anything), the Git webhook of an app for every type
@@ -243,6 +253,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi node upgrade *, \
                                /usr/local/bin/cipi node remove *, \
                                /usr/local/bin/cipi ssl install *, \
+                               /usr/local/bin/cipi ssl custom *, \
                                /usr/local/bin/cipi ssl force *, \
                                /usr/local/bin/cipi ssl dns *, \
                                /usr/local/bin/cipi db list, \

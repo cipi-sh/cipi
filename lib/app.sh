@@ -1880,7 +1880,16 @@ _app_change_domain() {
         git_update_webhook_domain "$app" "$(domain_url_host "$new_domain")" "$repo"
     fi
 
-    if [[ "$had_ssl" == true ]] && domain_is_wildcard "$new_domain" && [[ -z "$(app_get "$app" ssl_dns_provider)" ]]; then
+    if app_custom_cert_active "$app"; then
+        # A certificate of the operator's own is theirs to replace: it stays,
+        # and whether it is valid for the new name is said.
+        local cfiles; cfiles=$(app_tls_files "$app") || cfiles=""
+        if [[ -n "$cfiles" ]] && cert_file_names "${cfiles%%$'\t'*}" | cert_names_cover "$new_domain"; then
+            info "The certificate of your own on '${app}' is valid for ${new_domain} too: nothing to do"
+        else
+            warn "The certificate of your own on '${app}' is not valid for ${new_domain}: install one that is — cipi ssl custom ${app} --cert=… --key=…"
+        fi
+    elif [[ "$had_ssl" == true ]] && domain_is_wildcard "$new_domain" && [[ -z "$(app_get "$app" ssl_dns_provider)" ]]; then
         # HTTP-01 cannot validate a wildcard, so reissuing here would only fail:
         # the old certificate is left in place until DNS-01 replaces it. An app
         # already on DNS-01 is reissued below, the same way.
@@ -2500,6 +2509,8 @@ app_delete() {
     fi
     step "Basic auth...";  rm -f "/etc/nginx/cipi-basicauth/${app}.htpasswd"
     step "SSL...";         certbot delete --cert-name "$(domain_cert_name "$d")" --non-interactive 2>/dev/null||true
+    # A certificate of the operator's own goes with the app: its key is not left on the server.
+    [[ -n "$app" && "$app" != */* && -d "${CIPI_CUSTOM_CERT_DIR}/${app}" ]] && rm -rf "${CIPI_CUSTOM_CERT_DIR:?}/${app}"
     step "User & files..."
     # Kill leftover processes, userdel -r with rm -rf /home/<app> fallback (SSH keys included)
     remove_app_linux_user "$app"
@@ -3542,7 +3553,9 @@ _alias_cert_hint() {
         info "'${dom}' is already covered by the certificate of '${app}'"
         return 0
     fi
-    if [[ "$(app_get "$app" ssl_origin_ca)" == "true" ]]; then
+    if app_custom_cert_active "$app"; then
+        info "Certificate: the one of your own on '${app}' is not valid for '${dom}' — install one that is: cipi ssl custom ${app} --cert=… --key=…"
+    elif [[ "$(app_get "$app" ssl_origin_ca)" == "true" ]]; then
         info "Certificate: cipi zt origin-cert ${app}  (reissues the Origin CA certificate with '${dom}')"
     elif domain_is_wildcard "$dom" && [[ -z "$(app_get "$app" ssl_dns_provider)" ]]; then
         info "Certificate: cipi ssl install ${app} --dns=cloudflare  (a wildcard needs DNS-01 — see: cipi help ssl)"
@@ -3784,7 +3797,7 @@ domains_list() {
         total=$((total + 1))
 
         local ssl="${RED}✗${NC}"
-        if [[ -d "/etc/letsencrypt/live/$(domain_cert_name "$dom")" ]]; then
+        if app_tls_on_disk "$app" "$dom"; then
             ssl="${GREEN}✓${NC}"; secured=$((secured + 1))
         fi
 
@@ -6027,7 +6040,9 @@ _reverb_sync_env() {
     domain=$(app_get "$app" domain)
     host=$(domain_url_host "$domain")
     scheme="http"; pub_port="80"
-    if [[ -d "/etc/letsencrypt/live/$(domain_cert_name "$domain")" ]]; then
+    # Any certificate the app is served with: Let's Encrypt's, a Cloudflare
+    # Origin CA one, one of the operator's own.
+    if app_has_tls "$app"; then
         scheme="https"; pub_port="443"
     fi
 
@@ -6162,7 +6177,7 @@ _app_reverb_enable() {
         warn "'${domain}' is a wildcard: REVERB_HOST was set to $(domain_url_host "$domain")"
         echo -e "  ${DIM}A multi-tenant frontend has to pick its own host at runtime.${NC}"
     fi
-    if [[ ! -d "/etc/letsencrypt/live/$(domain_cert_name "$domain")" ]]; then
+    if ! app_has_tls "$app"; then
         echo -e "  ${DIM}No certificate yet, so REVERB_SCHEME is ${NC}http${DIM} on port 80."
         echo -e "  ${CYAN}cipi ssl install ${app}${NC}${DIM} switches it to wss:// automatically.${NC}"
     fi
@@ -6274,7 +6289,7 @@ _app_reverb_status() {
         # while nginx already serves wss:// — the browser then blocks the
         # connection as mixed content, with nothing in the Reverb log.
         local dom; dom=$(app_get "$app" domain)
-        if [[ -d "/etc/letsencrypt/live/$(domain_cert_name "$dom")" && "$scheme" != "https" ]]; then
+        if app_has_tls "$app" && [[ "$scheme" != "https" ]]; then
             warn "This app has a certificate but REVERB_SCHEME is '${scheme:-unset}'"
             echo -e "  ${DIM}Re-run ${NC}cipi app reverb enable ${app}${DIM} to move it to wss://.${NC}"
         fi

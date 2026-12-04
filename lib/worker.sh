@@ -173,6 +173,8 @@ _worker_add() {
     if [[ "$(app_get "$app" custom)" == "true" ]]; then
         if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]]; then
             error "'${app}' is a Laravel Rust app: its worker is the app's own binary — cipi app edit ${app} --queue=on"
+        elif [[ "$(app_get "$app" node_framework)" == "laravel-go" ]]; then
+            error "'${app}' is a Laravel Go app: its worker is the app's own binary — cipi app edit ${app} --queue=on"
         else
             error "Queue workers are for Laravel and Symfony apps: '${app}' has no artisan and no bin/console"
         fi

@@ -910,7 +910,7 @@ deployer_audit_ensure_hook() {
     grep -q 'cipi:deploy-audit' <<< "$cur" && return 0
     if [[ -z "$custom" ]]; then
         custom=$(app_get "$app" custom 2>/dev/null || echo false)
-        # Node, Laravel Rust, WordPress and Symfony apps are custom apps that
+        # Node, Laravel Rust, Laravel Go, WordPress and Symfony apps are custom apps that
         # deploy in releases: theirs is the releases hook, whoever calls.
         if [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" || -n "$(app_framework "$app" 2>/dev/null || true)" ]]; then
             custom=false
@@ -958,8 +958,8 @@ deployer_release_name_ensure_hook() {
     local app="$1" df cur tpl
     df="/home/${app}/.deployer/deploy.php"
     [[ -f "$df" ]] || return 1
-    # A custom app has no releases — but a Node, Laravel Rust, WordPress or
-    # Symfony one has. (Node apps are custom apps too, and were left out here
+    # A custom app has no releases — but a Node, Laravel Rust, Laravel Go,
+    # WordPress or Symfony one has. (Node apps are custom apps too, and were left out here
     # with them: the guard was never added to their recipe.)
     if [[ "$(app_get "$app" custom 2>/dev/null || true)" == "true" && -z "$(app_framework "$app")" \
           && "$(app_get "$app" runtime 2>/dev/null || true)" != "node" ]]; then
@@ -1422,6 +1422,32 @@ app_framework() {
     return 0
 }
 
+# The Laravel apps that compile to one binary and serve HTTP themselves:
+# Laravel Rust (cipi app create --rust, lib/rust.sh) and Laravel Go (--go,
+# lib/go.sh). Both are members of the Node family's blue/green slots —
+# `runtime: "node"`, `node_mode: "ssr"` — and are told apart by
+# node_framework. What is the same for the two is asked of the kind, "rust" or
+# "go": it is the prefix of what each keeps in apps.json (rust_queue,
+# go_queue…), of the functions of its library (rust_env, go_env…) and the name
+# of its recipe (lib/deployer/rust.php, go.php).
+binary_kind_of() {   # <node_framework> → rust | go, or nothing
+    case "${1:-}" in
+        laravel-rust) echo rust ;;
+        laravel-go)   echo go ;;
+    esac
+    return 0
+}
+app_binary_kind() {   # <app> → rust | go, or nothing for any other app
+    binary_kind_of "$(app_get "${1:-}" node_framework 2>/dev/null || true)"
+}
+binary_label() {   # <rust|go>
+    case "${1:-}" in
+        rust) echo "Laravel Rust" ;;
+        go)   echo "Laravel Go" ;;
+    esac
+    return 0
+}
+
 # ── The server's own domain (cipi server domain) ─────────────
 #
 # A wildcard record — *.example.com, or one level down: *.cipi.example.com —
@@ -1460,9 +1486,9 @@ server_domain_covers() {   # <name>
 # A Laravel app whose release has cipi/agent answers its own webhook, on its
 # own domain (/cipi/webhook): where the agent is, the agent comes first.
 # Every other app with a webhook — a Laravel app without the agent, a Node,
-# WordPress, Symfony or Laravel Rust app — is answered by Cipi's receiver
-# (lib/cipi-webhook.php): on the server's domain when there is one, else on
-# the app's domain, where a Laravel app still needs the agent.
+# WordPress, Symfony, Laravel Rust or Laravel Go app — is answered by Cipi's
+# receiver (lib/cipi-webhook.php): on the server's domain when there is one,
+# else on the app's domain, where a Laravel app still needs the agent.
 app_has_agent() {   # <app>
     [[ "$(app_get "$1" custom 2>/dev/null || true)" != "true" ]] && [[ -f "/home/${1}/current/vendor/cipi/agent/composer.json" ]]
 }
@@ -1519,10 +1545,11 @@ app_webhook_config_write() {   # <app>
 
 # What an app is, in one word — what `cipi app run --commands` suggests
 # commands by and `cipi app logs` picks the application's own log by:
-#   laravel | wordpress | symfony | laravel-rust | node | custom
+#   laravel | wordpress | symfony | laravel-rust | laravel-go | node | custom
 app_kind() {   # <app>
     local app="$1" fw
     if [[ "$(app_get "$app" node_framework 2>/dev/null || true)" == "laravel-rust" ]]; then echo laravel-rust; return 0; fi
+    if [[ "$(app_get "$app" node_framework 2>/dev/null || true)" == "laravel-go" ]]; then echo laravel-go; return 0; fi
     if [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" ]]; then echo node; return 0; fi
     fw=$(app_framework "$app")
     if [[ -n "$fw" ]]; then echo "$fw"; return 0; fi

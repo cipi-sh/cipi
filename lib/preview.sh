@@ -127,6 +127,14 @@ _preview_create_args() {   # <src> <name> <host> <branch> <db mode>
             [[ "$(app_get "$src" rust_queue)" == "true" ]] || PREVIEW_ARGS+=(--no-queue)
             [[ "$(app_get "$src" rust_scheduler)" == "true" ]] || PREVIEW_ARGS+=(--no-scheduler)
             if [[ "$db_mode" == "none" ]]; then PREVIEW_ARGS+=(--no-db); elif [[ -n "$engine" ]]; then PREVIEW_ARGS+=(--engine="$engine"); fi ;;
+        laravel-go)
+            PREVIEW_ARGS+=(--go)
+            [[ -n "$nb" ]] && PREVIEW_ARGS+=(--build="$nb")
+            v=$(app_get "$src" node_health);  [[ -n "$v" ]] && PREVIEW_ARGS+=(--health-path="$v")
+            v=$(app_get "$src" node_version); [[ -n "$v" ]] && PREVIEW_ARGS+=(--node-version="$v")
+            [[ "$(app_get "$src" go_queue)" == "true" ]] || PREVIEW_ARGS+=(--no-queue)
+            [[ "$(app_get "$src" go_scheduler)" == "true" ]] || PREVIEW_ARGS+=(--no-scheduler)
+            if [[ "$db_mode" == "none" ]]; then PREVIEW_ARGS+=(--no-db); elif [[ -n "$engine" ]]; then PREVIEW_ARGS+=(--engine="$engine"); fi ;;
         node)
             PREVIEW_ARGS+=(--node="$(app_get "$src" node_mode)")
             v=$(app_get "$src" node_framework); [[ -n "$v" ]] && PREVIEW_ARGS+=(--framework="$v")

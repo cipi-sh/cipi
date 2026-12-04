@@ -230,6 +230,10 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi rust update, \
                                /usr/local/bin/cipi rust prune, \
                                /usr/local/bin/cipi rust clean *, \
+                               /usr/local/bin/cipi go status --json, \
+                               /usr/local/bin/cipi go install, \
+                               /usr/local/bin/cipi go update, \
+                               /usr/local/bin/cipi go clean *, \
                                /usr/local/bin/cipi node list, \
                                /usr/local/bin/cipi node status *, \
                                /usr/local/bin/cipi node restart *, \

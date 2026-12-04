@@ -17,6 +17,9 @@
 # have — so nothing is loaded here, and the slot's address is given under the
 # names that server reads (SERVER_HOST, SERVER_PORT; the process environment
 # wins over .env). Its queue worker (CIPI_NODE_ROLE=worker) has no port.
+# A Laravel Go app (CIPI_NODE_FRAMEWORK=laravel-go, lib/go.sh) is the same
+# kind of binary, reads the same .env by the same rules and listens where the
+# same two variables say: it is started the same way.
 #
 # Usage: cipi-node-run <app>
 #############################################
@@ -35,7 +38,7 @@ case "$PWD" in
     *) echo "cipi-node-run: working directory ${PWD} is not a release of ${APP}" >&2; exit 2 ;;
 esac
 
-if [[ "${CIPI_NODE_FRAMEWORK:-}" == "laravel-rust" ]]; then
+if [[ "${CIPI_NODE_FRAMEWORK:-}" == "laravel-rust" || "${CIPI_NODE_FRAMEWORK:-}" == "laravel-go" ]]; then
     export SERVER_HOST=127.0.0.1
     [[ -n "${PORT:-}" ]] && export SERVER_PORT="$PORT"
     unset APP_BASE_PATH

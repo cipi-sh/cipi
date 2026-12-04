@@ -326,6 +326,8 @@ _node_preset() {
         # Laravel Rust (cipi app create --rust, lib/rust.sh): the build is the
         # frontend's; the server is the binary the recipe compiles.
         laravel-rust) echo "ssr|npm run build|bin/app|" ;;
+        # Laravel Go (cipi app create --go, lib/go.sh): the same.
+        laravel-go)   echo "ssr|npm run build|bin/app|" ;;
         *) return 1 ;;
     esac
 }
@@ -346,9 +348,10 @@ _node_valid_start() {
 }
 
 # The start command of an app of a given framework. A Laravel Rust app starts
-# its own binary and nothing else: bin/app is not a setting.
+# its own binary and nothing else: bin/app is not a setting. A Laravel Go app
+# is the same.
 _node_start_ok() {   # <command> [framework]
-    if [[ "${2:-}" == "laravel-rust" ]]; then
+    if [[ "${2:-}" == "laravel-rust" || "${2:-}" == "laravel-go" ]]; then
         [[ "$1" == "bin/app" ]]
         return
     fi
@@ -388,11 +391,13 @@ _node_resolve_create_opts() {
     NODE_OPT_START="${ARG_start:-${p_start:-npm run start}}"
     NODE_OPT_OUTPUT="${ARG_output:-${p_output:-dist}}"
     NODE_OPT_HEALTH="${ARG_health_path:-/}"
-    if [[ "$fw" == "laravel-rust" ]]; then
-        # A server, its binary, and the health route every Laravel Rust app has.
-        [[ "$NODE_OPT_MODE" == "ssr" ]] || { error "A Laravel Rust app is a server: --node=${NODE_OPT_MODE} does not apply"; return 1; }
+    if [[ "$fw" == "laravel-rust" || "$fw" == "laravel-go" ]]; then
+        # A server, its binary, and the health route every Laravel Rust app —
+        # and every Laravel Go app — has.
+        local bin_label; bin_label=$(binary_label "$(binary_kind_of "$fw")")
+        [[ "$NODE_OPT_MODE" == "ssr" ]] || { error "A ${bin_label} app is a server: --node=${NODE_OPT_MODE} does not apply"; return 1; }
         [[ -z "${ARG_start:-}" && -z "${ARG_output:-}" ]] \
-            || { error "--start and --output are not for Laravel Rust apps: the app starts the binary Cipi builds (bin/app)"; return 1; }
+            || { error "--start and --output are not for ${bin_label} apps: the app starts the binary Cipi builds (bin/app)"; return 1; }
         NODE_OPT_START="bin/app"
         NODE_OPT_HEALTH="${ARG_health_path:-/up}"
     fi
@@ -451,6 +456,11 @@ _node_state_write() {
     } + (if .node_framework == "laravel-rust"
          then {framework: "laravel-rust", queue: ((.rust_queue // false) == true),
                ssr: ((.rust_ssr // false) == true),
+               reverb: ((.reverb // "") | tostring == "true"),
+               reverb_port: ((.reverb_port // "") | tostring)}
+         elif .node_framework == "laravel-go"
+         then {framework: "laravel-go", queue: ((.go_queue // false) == true),
+               ssr: ((.go_ssr // false) == true),
                reverb: ((.reverb // "") | tostring == "true"),
                reverb_port: ((.reverb_port // "") | tostring)}
          else {} end)')
@@ -542,10 +552,10 @@ _node_nginx_vhost() {
     if [[ "$mode" == "ssr" ]]; then
         _ensure_nginx_octane_map
         _node_upstream_ensure "$app"
-        # Laravel Rust with Reverb on (cipi app reverb): the Pusher paths go
-        # to the Reverb server, as they do for a Laravel app.
+        # Laravel Rust or Laravel Go with Reverb on (cipi app reverb): the
+        # Pusher paths go to the Reverb server, as they do for a Laravel app.
         local reverb=""
-        if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && declare -f _nginx_reverb_location_block >/dev/null 2>&1; then
+        if [[ -n "$(app_binary_kind "$app")" ]] && declare -f _nginx_reverb_location_block >/dev/null 2>&1; then
             reverb=$(_nginx_reverb_location_block "$app")
             [[ -n "$reverb" ]] && reverb+=$'\n'
         fi
@@ -654,14 +664,16 @@ _node_desired_from_yml() {
     cur=$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')
     # A Laravel Rust app is a server that starts its own binary: cipi.yml may
     # set the Node of its frontend build, the build command and the health
-    # path — not what kind of app it is.
-    if [[ "$(jq -r '.node_framework // empty' <<< "$cur")" == "laravel-rust" ]]; then
+    # path — not what kind of app it is. A Laravel Go app is the same.
+    local bin_kind; bin_kind=$(binary_kind_of "$(jq -r '.node_framework // empty' <<< "$cur")")
+    if [[ -n "$bin_kind" ]]; then
         local bad
         bad=$(jq -r '[keys[] | select(. == "mode" or . == "start" or . == "output" or . == "framework")] | join(", ")' <<< "$nj")
-        [[ -z "$bad" ]] || { error "node.${bad%%,*} is not for a Laravel Rust app (version, build and health_path are)"; return 1; }
+        [[ -z "$bad" ]] || { error "node.${bad%%,*} is not for a $(binary_label "$bin_kind") app (version, build and health_path are)"; return 1; }
     fi
     fw=$(jq -r '.framework // empty' <<< "$nj")
     [[ "$fw" != "laravel-rust" ]] || { error "node.framework: a Laravel Rust app is made with cipi app create --rust, not from cipi.yml"; return 1; }
+    [[ "$fw" != "laravel-go" ]] || { error "node.framework: a Laravel Go app is made with cipi app create --go, not from cipi.yml"; return 1; }
     if [[ -n "$fw" ]]; then
         preset=$(_node_preset "$fw") || { error "node.framework '${fw}' is not one of: next nuxt sveltekit astro remix vite"; return 1; }
         IFS='|' read -r p_mode p_build p_start p_output <<< "$preset"

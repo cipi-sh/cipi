@@ -1686,7 +1686,8 @@ _git_rotate_local_key() {
 
 # A new secret where each receiver reads it: cipi/agent in the app's .env
 # (a Laravel app), Cipi's own in ~/.cipi/webhook.json (a Node, WordPress,
-# Symfony or Laravel Rust app — and a Laravel app on the server's domain).
+# Symfony, Laravel Rust or Laravel Go app — and a Laravel app on the server's
+# domain).
 _git_secret_written() {   # <app> <token>
     local app="$1" wt="$2" home="/home/${1}"
     if [[ "$(app_get "$app" custom 2>/dev/null || true)" != "true" && -f "${home}/shared/.env" ]]; then
@@ -1766,7 +1767,7 @@ git_refresh_app() {
 
     local webhook_url; webhook_url=$(app_webhook_url "$app" "$domain")
     # Every app that has a webhook secret has a webhook: Laravel, Node,
-    # WordPress, Symfony and Laravel Rust apps. (Before 5.24.0 a WordPress
+    # WordPress, Symfony, Laravel Rust and Laravel Go apps. (Before 5.24.0 a WordPress
     # or Symfony app was left out here, and its webhook was never refreshed.)
     local skip_webhook="true"
     [[ -n "$wt" ]] && skip_webhook="false"

@@ -123,7 +123,7 @@ _help_topics_list() {
 # whatever this order is; where a command is in two topics, the first one
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
-              health monitor metrics db search node rust api gui git sync ssh ssl php frankenphp package firewall ban
+              health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
               crowdsec zt scan compliance backup ini yml nginx cache smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
@@ -263,7 +263,7 @@ show_help_topic() {
             _help_note "named <app><branch><random>, which is also its database: empty, or the app's with --db=copy."
             _help_note "Its environment is 'preview': a cipi-preview.yml in the repository is read before cipi.yml."
             _help_note "A push to the branch deploys it; deleting the branch removes it, database included — the"
-            _help_note "repository itself is asked first. Laravel, WordPress, Symfony, Node and Laravel Rust apps."
+            _help_note "repository itself is asked first. Laravel, WordPress, Symfony, Node, Laravel Rust and Laravel Go apps."
             echo ""
             ;;
 
@@ -404,6 +404,8 @@ show_help_topic() {
             _help_note "See: cipi help node"
             _help_cmd "cipi app create --rust"         "Laravel Rust (beta): compiled on deploy, blue/green  ${DIM}[--db=|--no-db] [--no-queue] [--no-scheduler]${NC}"
             _help_note "See: cipi help rust"
+            _help_cmd "cipi app create --go"           "Laravel Go (beta): compiled on deploy, blue/green  ${DIM}[--db=|--no-db] [--no-queue] [--no-scheduler]${NC}"
+            _help_note "See: cipi help go"
             _help_cmd "cipi app list"                  "List apps"
             _help_cmd "cipi app show <app>"            "App details"
             _help_cmd "cipi app edit <app>"            "Edit app  ${DIM}[--domain=] [--php=] [--branch=] [--env=] [--repository=] [--public] [--node-build=]${NC}"
@@ -423,7 +425,7 @@ show_help_topic() {
             _help_cmd "cipi app env <app>"             "Edit .env (nano)  ${DIM}[--show|--get=K|--set=K=V|--unset=K|--order=K1,K2,…] [--json]${NC}"
             _help_cmd "cipi app env <app> --raw"       "The .env as it is  ${DIM}(comments, blank lines, spaces) [--json]${NC}"
             _help_cmd "cipi app env <app> --stdin"     "Replace the .env with standard input, as it is  ${DIM}[--json]${NC}"
-            _help_cmd "cipi app logs <app> [--type=T]" "Tail logs  ${DIM}all|app|nginx|php|worker|deploy — app is the app's own: laravel, symfony, wordpress, node, rust${NC}"
+            _help_cmd "cipi app logs <app> [--type=T]" "Tail logs  ${DIM}all|app|nginx|php|worker|deploy — app is the app's own: laravel, symfony, wordpress, node, rust, go${NC}"
             _help_cmd "cipi app logs <app> --types"    "The logs this app has  ${DIM}[--json]${NC}"
             _help_cmd "cipi app tinker <app>"          "Laravel Tinker"
             _help_cmd "cipi app artisan <app> <cmd>"   "Artisan command"
@@ -748,6 +750,45 @@ show_help_topic() {
             echo ""
             ;;
 
+        go|laravel-go|golang)
+            _help_topic_header "Laravel Go"
+            echo ""
+            _help_cmd "cipi app create --go"            "Laravel Go app from Git: go build on deploy, blue/green, no downtime"
+            _help_note "  --db=NAME | --no-db   a database named after the app unless told otherwise (--engine=mariadb|pgsql)"
+            _help_note "  --engine=   PostgreSQL where it is installed, else the server's default: the driver is Go code"
+            _help_note "              of the app (Options.Drivers in bootstrap/app.go). Laravel's skeleton lists"
+            _help_note "              postgres.Driver only: on another engine the repository has to list its driver"
+            _help_note "              (mysql.Driver, go.laravel.com/db/mysql) — a deploy checks it before the build"
+            _help_note "  --no-queue  --no-scheduler   the queue worker and the scheduler are on by default"
+            _help_note "  --ssr   Inertia server-side rendering: a Node process beside the app (one app per server,"
+            _help_note "          of Laravel Rust and Laravel Go together)"
+            _help_note "  --node-version=22|24  --build=\"npm run build\"  --health-path=/up"
+            echo ""
+            _help_cmd "cipi go status"                  "The server's Go and the apps that build with it  ${DIM}[--json]${NC}"
+            _help_cmd "cipi go install"                 "Latest stable Go in /opt/cipi/go  ${DIM}(go.dev, sha256 checked; comes with the first --go app)${NC}"
+            _help_cmd "cipi go update"                  "Latest stable; apps are rebuilt by their next deploy"
+            _help_cmd "cipi go remove"                  "Only when no app uses it"
+            _help_cmd "cipi go clean <app>"             "Remove the app's build cache (modules, build cache, a downloaded toolchain)"
+            _help_cmd "cipi app reverb enable <app>"    "The binary's Reverb server beside the app  ${DIM}(disable | status)${NC}"
+            _help_cmd "cipi app artisan <app> <cmd>"    "A command of the app's binary  ${DIM}(migrate:status, route:list, queue:retry…)${NC}"
+            _help_cmd "cipi app edit <app>"             "${DIM}--queue=on|off --scheduler=on|off --ssr=on|off --build= --health-path= --node-version=${NC}"
+            _help_cmd "cipi app deploy-config <app>"    "${DIM}--migrate|--no-migrate --keep-releases= --build-timeout= --step-timeout=${NC}"
+            _help_cmd "cipi node status <app>"          "Blue/green slots, the queue worker, SSR and Reverb"
+            _help_cmd "cipi node restart <app>"         "Zero-downtime restart (after changing .env)"
+            _help_cmd "cipi node logs <app>"            "Log of the serving slot  ${DIM}[--lines=100]${NC}"
+            echo ""
+            _help_note "Deploy: frontend build (when there is a package.json), go build with the module and"
+            _help_note "build caches kept between releases, the binary written into the release as bin/app,"
+            _help_note "migrate --force, then the release starts on the idle slot and must answer on /up before"
+            _help_note "nginx moves; if it never does, the old release keeps serving. The queue worker is"
+            _help_note "restarted on the new release. ~/shared/.env and ~/shared/storage are in every release."
+            _help_note "A go.mod that asks for a newer Go than the server's, or names a toolchain, is followed:"
+            _help_note "the go command downloads that toolchain into the app's own cache and builds with it."
+            _help_note "nginx is in front of the app: m.Proxies = []string{\"127.0.0.1\"} in bootstrap/app.go."
+            _help_note "The framework is in beta: this app type is experimental."
+            echo ""
+            ;;
+
         node|nodejs|frontend|ssr|spa)
             _help_topic_header "Node frontends"
             echo ""
@@ -916,7 +957,7 @@ show_help_topic() {
             _help_topic_header "Sync"
             echo ""
             _help_cmd "cipi sync export [app ...] [opts]" "Export apps to archive"
-            _help_cmd "cipi sync import <file> [app ...]" "Import apps from archive  ${DIM}(Laravel, custom, WordPress, Symfony, Laravel Rust)${NC}"
+            _help_cmd "cipi sync import <file> [app ...]" "Import apps from archive  ${DIM}(Laravel, custom, WordPress, Symfony, Laravel Rust, Laravel Go)${NC}"
             _help_cmd "cipi sync push [app ...] [opts]"   "Export + transfer to remote"
             _help_cmd "cipi sync list <file>"          "Inspect archive contents"
             _help_cmd "cipi sync check --host=IP"      "Can this server push there? Its key accepted, Cipi answering  ${DIM}[--port=] [--json]${NC}"
@@ -1551,6 +1592,7 @@ main() {
         search)     _maybe_cmd_help search "$@";     require_root; source "${CIPI_LIB}/search.sh";      search_command "$@" ;;
         node)       _maybe_cmd_help node "$@";       require_root; source "${CIPI_LIB}/node.sh";        node_command "$@" ;;
         rust)       _maybe_cmd_help rust "$@";       require_root; source "${CIPI_LIB}/rust.sh";        rust_command "$@" ;;
+        go)         _maybe_cmd_help go "$@";         require_root; source "${CIPI_LIB}/go.sh";          go_command "$@" ;;
         ssl)        _maybe_cmd_help ssl "$@";        require_root; source "${CIPI_LIB}/ssl.sh";         ssl_command "$@" ;;
         php)        _maybe_cmd_help php "$@";        require_root; source "${CIPI_LIB}/php.sh";         php_command "$@" ;;
         frankenphp|franken) _maybe_cmd_help frankenphp "$@"; require_root; source "${CIPI_LIB}/frankenphp.sh"; frankenphp_command "$@" ;;

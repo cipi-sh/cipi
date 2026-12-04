@@ -397,7 +397,7 @@ c=$(fn app.sh app_create)
 grep -q '"wordpress|WordPress' <<< "$c" && grep -q '"symfony|Symfony' <<< "$c" && pass "the wizard offers WordPress and Symfony" || fail "wizard"
 grep -q 'wordpress|symfony) php_fw="$ARG_framework"; unset ARG_framework' <<< "$c" && pass "--framework=wordpress|symfony is ours, the Node frameworks stay Node's" || fail "--framework"
 grep -q 'Git repository is required for $(fw_label "$php_fw") apps' <<< "$c" && pass "a repository is required" || fail "repo required"
-grep -q 'elif \[\[ "$app_type" == "wordpress" || "$app_type" == "symfony" || "$is_rust" == true \]\]; then' <<< "$c" && grep -q 'db_new="$app_user"' <<< "$c" && pass "WordPress, Symfony and Laravel Rust get their database by default (--no-db: none)" || fail "wp db"
+grep -q 'elif \[\[ "$app_type" == "wordpress" || "$app_type" == "symfony" || "$is_rust" == true || "$is_go" == true \]\]; then' <<< "$c" && grep -q 'db_new="$app_user"' <<< "$c" && pass "WordPress, Symfony and Laravel Rust get their database by default (--no-db: none)" || fail "wp db"
 grep -q 'custom: true, framework: $fw, docroot: $docroot, webhook_token: $wt' <<< "$c" && pass "saved as a custom app with its framework, docroot and webhook secret" || fail "app_save"
 o=$(PATH="${B}:${PATH}" bash -c "${RUNC}"$'\nsource "$CIPI_LIB/db.sh"\nsource "$CIPI_LIB/app.sh"\ndb_ensure_engine_state() { :; }; db_require_engine() { :; }; db_database_exists() { return 1; }; vault_read() { echo "{}"; }\nARG_engine=pgsql _app_create_db_check wordpress shop shop && echo rc=0 || echo rc=$?' 2>&1)
 [[ "$o" == *"WordPress runs on"* && "$o" == *rc=1* ]] && pass "WordPress on PostgreSQL: refused" || fail "wp pgsql: ${o}"
@@ -820,7 +820,8 @@ jq -e '.node_start == "bin/app" and .node_version == "22" and .node_health == "/
 o=$(RSL '_node_desired_from_yml web "{\"framework\":\"laravel-rust\"}"'); rc=$?
 [[ $rc -ne 0 && "$o" == *"cipi app create --rust"* ]] && pass "a Node app does not become a Laravel Rust one from cipi.yml" || fail "yml framework: ${o}"
 y=$(sed -n '/# ── Node settings (Node apps only)/,/# ── deploy branch/p' "${LIB}/yml.sh")
-grep -q 'node_framework)" == "laravel-rust"' <<< "$y" && pass "cipi yml export writes version, build and health_path only for it: the file applies again" || fail "yml export"
+grep -q 'if \[\[ -n "$(app_binary_kind "$app")" \]\]; then' <<< "$y" && [[ "$(L 'vault_read() { echo "{\"a\":{\"node_framework\":\"laravel-rust\"},\"b\":{\"node_framework\":\"next\"}}"; }; echo "$(app_binary_kind a)|$(app_binary_kind b)|"')" == "rust||" ]] \
+    && pass "cipi yml export writes version, build and health_path only for it: the file applies again" || fail "yml export"
 
 echo "--- the launcher (cipi-node-run)"
 NR="${TMP}/nr"; mkdir -p "$NR/bin" "$NR/h/blog/releases/1/bin"
@@ -1074,11 +1075,11 @@ fi
 
 echo "--- what else reads the type"
 s=$(fn app.sh app_edit)
-grep -q -- '--queue, --scheduler, --ssr and --rust-bin are for Laravel Rust apps' <<< "$s" && grep -q 'rust_crontab_write "$app" "$(app_get "$app" php)"' <<< "$s" && grep -q -- "--node, --start and --output do not apply" <<< "$s" \
+grep -q -- '--queue, --scheduler and --ssr are for Laravel Rust and Laravel Go apps (and --rust-bin for Laravel Rust)' <<< "$s" && grep -q -- "--rust-bin is for Laravel Rust apps" <<< "$s" && grep -q 'rust_crontab_write "$app" "$(app_get "$app" php)"' <<< "$s" && grep -q -- "--node, --start and --output do not apply" <<< "$s" \
     && pass "cipi app edit: --queue, --scheduler, --rust-bin for it; --node, --start, --output refused" || fail "app edit rust"
 grep -q '_node_switch "$app" current' <<< "$s" && pass "…a new domain restarts it on the idle slot: it answers for the host of APP_URL only" || fail "domain restart"
 s=$(fn app.sh app_deploy_config)
-grep -q "is a Laravel Rust app: its recipe has no artisan hooks" <<< "$s" && grep -q 'framework: "laravel-rust"' <<< "$s" && grep -q 'bin/app migrate --force, before the switch' <<< "$s" \
+grep -qF "is a \${bin_label} app: its recipe has no artisan hooks" <<< "$s" && grep -qF 'framework: $framework' <<< "$s" && grep -qF -- '--arg framework "$(app_get "$app" node_framework)"' <<< "$s" && grep -q 'bin/app migrate --force, before the switch' <<< "$s" \
     && pass "deploy-config: --migrate|--no-migrate, the clocks, keep-releases; JSON says framework" || fail "deploy-config rust"
 s=$(fn app.sh app_artisan)
 grep -q '"/home/${app}/current/bin/app" "$@"' <<< "$s" && grep -q 'cd "/home/${app}/current"' <<< "$s" && pass "cipi app artisan <app> <command>: the binary's command, from the live release, as the app" || fail "artisan rust"
@@ -1194,11 +1195,11 @@ RSL '_node_state_write blog' >/dev/null
 jq -e '.queue == true and .ssr == true and .reverb == true and .reverb_port == "9003"' "${TMP}/nstate/blog.json" >/dev/null && pass "state file: ssr, reverb and its port for the switch" || fail "state sides: $(cat "${TMP}/nstate/blog.json")"
 A="${LIB}/app.sh"
 grep -q 'rust_ssr=$(rust_bool "${ARG_ssr}")' "$A" && grep -q 'NODE_OPT_BUILD="$RUST_SSR_BUILD"' "$A" && grep -q 'app_set_json "$app_user" rust_ssr true' "$A" \
-    && grep -q '_env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR "$rv"' "$A" && grep -q 'app_set "$app" node_build "$RUST_SSR_BUILD"' "$A" \
-    && grep -q -- '--no-queue, --no-scheduler and --ssr are for Laravel Rust apps' "$A" \
+    && grep -q '_env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR "$rv"' "$A" && grep -q 'rust) ssr_build="$RUST_SSR_BUILD" ;;' "$A" && grep -q 'app_set "$app" node_build "$ssr_build"' "$A" \
+    && grep -q -- '--no-queue, --no-scheduler and --ssr are for Laravel Rust and Laravel Go apps' "$A" \
     && pass "cipi app create --ssr and cipi app edit --ssr=on|off: the entry, INERTIA_SSR, and the frontend build that writes the bundle; refused on other types" || fail "ssr in app.sh"
 r=$(fn app.sh _app_reverb_enable); d=$(fn app.sh _app_reverb_disable)
-grep -q 'Reverb is only for Laravel and Laravel Rust apps' <<< "$r" && grep -q '_node_state_write "$app"' <<< "$r" && grep -q 'feature of laravel-rust in Cargo.toml' <<< "$r" && grep -q 'local development' <<< "$r" \
+grep -q 'Reverb is only for Laravel, Laravel Rust and Laravel Go apps' <<< "$r" && grep -q '_node_state_write "$app"' <<< "$r" && grep -q 'feature of laravel-rust in Cargo.toml' <<< "$r" && grep -q 'local development' <<< "$r" \
     && grep -q '_node_state_write "$app"' <<< "$d" && grep -q '_node_switch "$app" current' <<< "$d" \
     && pass "cipi app reverb on a Laravel Rust app: the binary's own server beside the slots, said to be what Laravel calls a development server; disable restarts the app without it" || fail "reverb rust"
 grep -q 'reverb=$(_nginx_reverb_location_block "$app")' "${LIB}/node.sh" && grep -q '${webhook}${reverb}${routes}    location / {' "${LIB}/node.sh" && pass "…its vhost sends /app and /apps to the Reverb port" || fail "reverb vhost"

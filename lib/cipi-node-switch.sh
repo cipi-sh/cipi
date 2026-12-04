@@ -17,9 +17,10 @@
 # rest (ports, start command, Node version, health path) comes from
 # /var/lib/cipi/node/<app>.json, which only root writes.
 #
-# A Laravel Rust app (framework "laravel-rust" in the state file) is switched
-# the same way, and may have programs beside its two slots, each one turned on
-# in the state file:
+# A Laravel Rust or a Laravel Go app (framework "laravel-rust" or "laravel-go"
+# in the state file: a binary that serves HTTP itself) is switched the same
+# way, and may have programs beside its two slots, each one turned on in the
+# state file:
 #   <app>-queue    the same binary with queue:work
 #   <app>-ssr      Inertia's server-side rendering (node bootstrap/ssr/app.js)
 #   <app>-reverb   the binary's Reverb server, on its own localhost port
@@ -73,19 +74,25 @@ PORTS=( "$(st '.ports[0]')" "$(st '.ports[1]')" )
 NODE_BIN="/opt/cipi/node/${VERSION}/bin"
 FRAMEWORK=$(st '.framework // ""')
 EXTRA_ENV=""
-# The programs beside the slots (Laravel Rust): every one there can be, and
-# the ones this app has on.
+# A binary of Laravel's (Laravel Rust, Laravel Go): started under its own
+# framework's name, with programs beside its slots.
+BINARY=false
+case "$FRAMEWORK" in laravel-rust|laravel-go) BINARY=true ;; esac
+# The programs beside the slots: every one there can be, and the ones this
+# app has on.
 ALL_SIDES=(queue ssr reverb); SIDES=()
 REVERB_PORT=$(st '.reverb_port // ""')
-if [[ "$FRAMEWORK" == "laravel-rust" ]]; then
-    EXTRA_ENV=',CIPI_NODE_FRAMEWORK="laravel-rust"'
+if [[ "$BINARY" == true ]]; then
+    EXTRA_ENV=",CIPI_NODE_FRAMEWORK=\"${FRAMEWORK}\""
     [[ "$(st '.queue // false')" == "true" ]] && SIDES+=(queue)
     [[ "$(st '.ssr // false')" == "true" ]] && SIDES+=(ssr)
     [[ "$(st '.reverb // false')" == "true" && "$REVERB_PORT" =~ ^[0-9]{4,5}$ ]] && SIDES+=(reverb)
 fi
 side_on() { local s; for s in ${SIDES[@]+"${SIDES[@]}"}; do [[ "$s" == "$1" ]] && return 0; done; return 1; }
 # What each one runs, and how long it gets to finish what it is doing: a job
-# in flight a minute, a render or a socket ten seconds.
+# in flight a minute — two and a half for a Laravel Go worker, whose stop is to
+# outlast twice the time a job may take (60 seconds unless the job says more) —
+# a render or a socket ten seconds.
 side_start() {
     case "$1" in
         queue)  printf '%s queue:work' "$START" ;;
@@ -93,7 +100,11 @@ side_start() {
         reverb) printf '%s reverb:start --host=127.0.0.1 --port=%s' "$START" "$REVERB_PORT" ;;
     esac
 }
-side_wait() { [[ "$1" == queue ]] && echo 60 || echo 10; }
+side_wait() {
+    if [[ "$1" != queue ]]; then echo 10
+    elif [[ "$FRAMEWORK" == "laravel-go" ]]; then echo 150
+    else echo 60; fi
+}
 side_label() {
     case "$1" in
         queue) echo "queue:work" ;; ssr) echo "ssr :13714" ;; reverb) echo "port ${REVERB_PORT}" ;;
@@ -109,7 +120,7 @@ prog_state() { supervisorctl status "$(prog "$1")" 2>/dev/null | awk '{print $2}
 
 # Both [program] sections from the state file plus the overrides given:
 # $1/$2 = release dir for blue/green, $3/$4 = autostart for blue/green,
-# $5 = the release the programs beside the slots run in (Laravel Rust).
+# $5 = the release the programs beside the slots run in (Laravel Rust, Laravel Go).
 write_conf() {
     local tmp i dir auto s
     tmp=$(mktemp)
@@ -144,7 +155,7 @@ EOF
 command=/usr/local/bin/cipi-node-run ${APP}
 directory=${5}
 user=${APP}
-environment=HOME="${HOME_DIR}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="$(side_start "$s")",CIPI_NODE_FRAMEWORK="laravel-rust",CIPI_NODE_ROLE="worker"
+environment=HOME="${HOME_DIR}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="$(side_start "$s")",CIPI_NODE_FRAMEWORK="${FRAMEWORK}",CIPI_NODE_ROLE="worker"
 autostart=true
 autorestart=true
 startsecs=2
@@ -192,7 +203,7 @@ case "$TARGET" in
         exit 0 ;;
     --stop)
         for i in 0 1; do supervisorctl stop "$(prog "$i")" >/dev/null 2>&1 || true; done
-        if [[ "$FRAMEWORK" == "laravel-rust" ]]; then
+        if [[ "$BINARY" == true ]]; then
             for s in "${ALL_SIDES[@]}"; do supervisorctl stop "${APP}-${s}" >/dev/null 2>&1 || true; done
         fi
         exit 0 ;;
@@ -300,11 +311,11 @@ if [[ "$ACTIVE" == 0 || "$ACTIVE" == 1 ]]; then
     say "stopped ${SLOTS[$ACTIVE]}"
 fi
 
-# Laravel Rust: the programs beside the slots follow the release that went
-# live. A change of directory is a change of a program, which `update`
-# restarts; the same release again (cipi node restart) is restarted by name.
-# One that was turned off — no longer in the file — is removed by `update`.
-if [[ "$FRAMEWORK" == "laravel-rust" ]]; then
+# Laravel Rust, Laravel Go: the programs beside the slots follow the release
+# that went live. A change of directory is a change of a program, which
+# `update` restarts; the same release again (cipi node restart) is restarted by
+# name. One that was turned off — no longer in the file — is removed by `update`.
+if [[ "$BINARY" == true ]]; then
     if (( ${#SIDES[@]} )) && [[ "$ACTIVE" != 0 && "$ACTIVE" != 1 ]]; then
         write_conf "${new_rel[0]}" "${new_rel[1]}" "${new_auto[0]}" "${new_auto[1]}" "$TARGET"
     fi

@@ -541,15 +541,17 @@ _cipi_complete() {
 
         gui|panel)
             case $pos in
-                1) sub="ssl move update refresh-theme upgrade status fix-permissions repair reset-user sso remove" ;;
+                1) sub="ssl move update refresh-theme upgrade status fix-permissions repair reset-user sso basicauth remove" ;;
                 2) case "$w1" in
                        remove) sub="--force" ;;
                        ssl)    sub="--skip-dns-check --cert= --key= --chain= --pem-stdin --replace-custom" ;;
                        sso)    sub="set status only disable" ;;
+                       basicauth) sub="enable status disable" ;;
                        *.*)    sub="--no-ssl --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
                    esac ;;
                 3) case "$w1" in
                        move) sub="--no-ssl --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
+                       basicauth) [[ "$w2" == enable ]] && sub="--user= --password=" ;;
                        sso)  case "$w2" in set) sub="--issuer= --client-id= --client-secret= --label= --domains= --only --scopes=" ;; only) sub="on off" ;; esac ;;
                    esac ;;
                 *) [[ "$w1" == sso && "$w2" == set ]] && sub="--issuer= --client-id= --client-secret= --label= --domains= --only --scopes=" ;;

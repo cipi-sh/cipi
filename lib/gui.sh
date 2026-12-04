@@ -547,13 +547,18 @@ gui_vhost_drop_fastcgi_snippet() {   # [vhost]
 }
 
 _gui_create_nginx_vhost() {
-    local domain="$1"
+    local domain="$1" ba=""
+    # Basic auth in front of the panel (cipi gui basicauth), kept when the
+    # vhost is written again (cipi gui move).
+    if _gui_basicauth_on; then
+        ba=$'\n'"$(_gui_basicauth_block)"
+    fi
     cat > /etc/nginx/sites-available/cipi-gui <<EOF
 server {
     listen 80;
     listen [::]:80;
     server_name ${domain};
-    root ${CIPI_GUI_ROOT}/public;
+    root ${CIPI_GUI_ROOT}/public;${ba}
     index index.php;
     client_max_body_size 64M;
 
@@ -580,6 +585,197 @@ server {
     }
 }
 EOF
+}
+
+# ── Basic auth in front of the panel ─────────────────────────────
+# `cipi gui basicauth enable|disable|status`: HTTP basic auth (RFC 7617) on the
+# whole panel's vhost, a second wall before its sign-in page. State is
+# gui.json ("basic_auth": true) and the credentials are an htpasswd file at
+# /etc/nginx/cipi-basicauth/gui.htpasswd — the directory the apps' basic auth
+# uses ("gui" is a reserved name: no app can have that file). The directives
+# sit between two marker comments in the vhost, so they can be taken out again
+# and put back in a vhost certbot has already rewritten; the ACME challenge
+# path stays open, or the certificate could not be renewed.
+GUI_BASICAUTH_MARK="cipi-gui-basicauth"
+
+_gui_basicauth_file() { echo "${BASICAUTH_DIR:-/etc/nginx/cipi-basicauth}/gui.htpasswd"; }
+_gui_vhost_path() { echo "${CIPI_GUI_VHOST:-/etc/nginx/sites-available/cipi-gui}"; }
+
+# On: the flag is set and there is a file with a user in it. A flag without
+# credentials would lock everyone out, so it does not count.
+_gui_basicauth_on() {
+    [[ -s "$(_gui_basicauth_file)" ]] || return 1
+    [[ -f "${CIPI_GUI_CONFIG:-/nonexistent}" ]] || return 1
+    [[ "$(vault_read gui.json 2>/dev/null | jq -r '.basic_auth // false' 2>/dev/null)" == "true" ]]
+}
+
+_gui_basicauth_block() {
+    cat <<EOF
+    # ${GUI_BASICAUTH_MARK} begin — cipi gui basicauth
+    auth_basic "Restricted";
+    auth_basic_user_file $(_gui_basicauth_file);
+    location ^~ /.well-known/acme-challenge/ {
+        auth_basic off;
+        try_files \$uri =404;
+    }
+    # ${GUI_BASICAUTH_MARK} end
+EOF
+}
+
+# Put the block into the panel's vhost (mode on) or take it out (off), in the
+# vhost as it is now. nginx -t, reload, and the previous file back if nginx
+# refuses it. Status 1 on any failure, the vhost as it was.
+_gui_vhost_basicauth_apply() {   # on|off
+    local mode="$1" vh bak blk
+    vh=$(_gui_vhost_path)
+    [[ -f "$vh" ]] || { error "The panel's vhost is not there (${vh})"; return 1; }
+    bak=$(mktemp) || return 1
+    cp -p "$vh" "$bak"
+    sed -i "/# ${GUI_BASICAUTH_MARK} begin/,/# ${GUI_BASICAUTH_MARK} end/d" "$vh"
+    if [[ "$mode" == on ]]; then
+        blk=$(mktemp) || { cp -p "$bak" "$vh"; rm -f "$bak"; return 1; }
+        _gui_basicauth_block > "$blk"
+        # After the panel's own root: the redirect server block certbot adds has none.
+        sed -i -E "/^[[:space:]]*root[[:space:]].*\/public;/r ${blk}" "$vh"
+        rm -f "$blk"
+        if ! grep -q "# ${GUI_BASICAUTH_MARK} begin" "$vh"; then
+            cp -p "$bak" "$vh"; rm -f "$bak"
+            error "No place for it in ${vh} (no root … /public; line)"
+            return 1
+        fi
+    fi
+    if nginx -t >/dev/null 2>&1 && reload_nginx; then
+        rm -f "$bak"
+        return 0
+    fi
+    cp -p "$bak" "$vh"
+    rm -f "$bak"
+    reload_nginx >/dev/null 2>&1 || true
+    return 1
+}
+
+_gui_basicauth_flag() {   # true|false
+    local cfg
+    cfg=$(vault_read gui.json | jq -c --argjson v "$1" '.basic_auth = $v') && [[ -n "$cfg" ]] || return 1
+    echo "$cfg" | vault_write gui.json
+}
+
+_gui_basicauth_require() {
+    [[ -f "${CIPI_GUI_CONFIG}" && -f "$(_gui_vhost_path)" ]] \
+        || { error "GUI not configured. Run: cipi gui <domain>"; exit 1; }
+    # The htpasswd helpers of the apps' basic auth: one way to hash and write.
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/app.sh"
+}
+
+gui_basicauth_enable() {
+    unset ARG_user ARG_password
+    parse_args "$@"
+    _gui_basicauth_require
+    local user="${ARG_user:-}" password="${ARG_password:-}" generated=false
+    if [[ -z "$user" ]]; then
+        if [[ -t 0 ]]; then read_input "Username" "admin" user; else user="admin"; fi
+    fi
+    [[ "$user" =~ ^[A-Za-z0-9._-]+$ ]] || { error "Invalid username. Use letters, digits, dot, underscore, hyphen."; exit 1; }
+    if [[ -z "$password" ]]; then
+        if [[ -t 0 ]]; then
+            local p1 p2
+            echo -e -n "${CYAN}Password (empty = generate)${NC}: "; read -rs p1; echo ""
+            if [[ -z "$p1" ]]; then
+                password=$(generate_password 24); generated=true
+            else
+                echo -e -n "${CYAN}Confirm password${NC}: "; read -rs p2; echo ""
+                [[ "$p1" != "$p2" ]] && { error "Passwords do not match"; exit 1; }
+                password="$p1"
+            fi
+        else
+            password=$(generate_password 24); generated=true
+        fi
+    fi
+
+    local file had=false saved
+    file=$(_gui_basicauth_file)
+    saved=$(mktemp) || { error "mktemp failed"; exit 1; }
+    if [[ -f "$file" ]]; then had=true; cp -p "$file" "$saved"; fi
+
+    step "Writing credentials..."
+    _basicauth_set_user gui "$user" "$password" || { rm -f "$saved"; exit 1; }
+    _gui_basicauth_flag true || { error "Cannot write ${CIPI_GUI_CONFIG}"; rm -f "$saved"; exit 1; }
+    success "User '${user}' added"
+
+    step "Updating the panel's vhost..."
+    if ! _gui_vhost_basicauth_apply on; then
+        # Back to what it was: a half-done change must not lock the panel.
+        if [[ "$had" == true ]]; then cp -p "$saved" "$file"; else rm -f "$file"; _gui_basicauth_flag false || true; fi
+        rm -f "$saved"
+        error "Nginx rejected the new vhost — the panel is as it was. Check: nginx -t"
+        exit 1
+    fi
+    rm -f "$saved"
+    success "Basic auth is on for the panel"
+
+    log_action "GUI BASICAUTH ENABLED: user=$user"
+    cipi_notify \
+        "Cipi GUI basic auth enabled on $(hostname)" \
+        "HTTP basic auth was turned on in front of the panel.\n\nServer: $(hostname)\nUser: ${user}\nTime: $(notify_now)" \
+        gui_basicauth
+
+    local domain
+    domain=$(vault_read gui.json | jq -r '.domain // empty')
+    echo ""
+    echo -e "  ${BOLD}Basic auth${NC}  ${GREEN}on${NC} for ${CYAN}${domain}${NC}"
+    echo -e "  ${BOLD}User${NC}        ${CYAN}${user}${NC}"
+    if [[ "$generated" == true ]]; then
+        echo -e "  ${BOLD}Password${NC}    ${CYAN}${password}${NC}"
+        echo -e "  ${YELLOW}${BOLD}⚠ SAVE THIS PASSWORD — shown only once${NC}"
+    fi
+    echo -e "  ${DIM}It comes before the sign-in page. Another user: run enable again. Off: cipi gui basicauth disable${NC}"
+    echo ""
+}
+
+gui_basicauth_disable() {
+    _gui_basicauth_require
+    local file; file=$(_gui_basicauth_file)
+    if ! _gui_basicauth_on && [[ ! -f "$file" ]] && ! grep -q "# ${GUI_BASICAUTH_MARK} begin" "$(_gui_vhost_path)" 2>/dev/null; then
+        info "Basic auth is not on for the panel"; return 0
+    fi
+    step "Updating the panel's vhost..."
+    _gui_vhost_basicauth_apply off || { error "Nginx rejected the new vhost — nothing changed. Check: nginx -t"; exit 1; }
+    _gui_basicauth_flag false || true
+    rm -f "$file"
+    log_action "GUI BASICAUTH DISABLED"
+    cipi_notify \
+        "Cipi GUI basic auth disabled on $(hostname)" \
+        "HTTP basic auth was turned off in front of the panel.\n\nServer: $(hostname)\nTime: $(notify_now)" \
+        gui_basicauth
+    success "Basic auth is off for the panel"
+}
+
+gui_basicauth_status() {
+    [[ -f "${CIPI_GUI_CONFIG}" ]] || { error "GUI not configured. Run: cipi gui <domain>"; exit 1; }
+    local file users; file=$(_gui_basicauth_file)
+    if _gui_basicauth_on; then
+        users=$(cut -d: -f1 "$file" 2>/dev/null | paste -sd, -)
+        echo -e "  Basic auth:  ${GREEN}on${NC}  ${DIM}(${users})${NC}"
+        grep -q "# ${GUI_BASICAUTH_MARK} begin" "$(_gui_vhost_path)" 2>/dev/null \
+            || echo -e "  ${YELLOW}The vhost does not have it — run: cipi gui basicauth enable${NC}"
+    else
+        echo -e "  Basic auth:  ${DIM}off${NC}"
+    fi
+}
+
+gui_basicauth_command() {
+    local sub="${1:-status}"
+    shift || true
+    case "$sub" in
+        enable|on)     gui_basicauth_enable "$@" ;;
+        disable|off)   gui_basicauth_disable ;;
+        status|show)   gui_basicauth_status ;;
+        *)
+            error "Usage: cipi gui basicauth enable [--user=NAME] [--password=PASS]"
+            echo "       cipi gui basicauth status | disable"
+            exit 1 ;;
+    esac
 }
 
 _gui_setup_cron() {
@@ -979,6 +1175,7 @@ gui_status() {
             echo -e "  ${DIM}Give the GUI a subdomain of its own: cipi gui move <domain>${NC}"
         fi
     fi
+    _gui_basicauth_on && echo -e "  Basic auth: ${GREEN}on${NC}  ${DIM}(cipi gui basicauth status)${NC}"
     echo -e "  Root:    ${CIPI_GUI_ROOT}"
     [[ -f "${CIPI_GUI_ROOT}/artisan" ]] \
         && echo -e "  Laravel: $(cd "${CIPI_GUI_ROOT}" && sudo -u www-data php artisan --version 2>/dev/null)" \
@@ -1017,7 +1214,7 @@ gui_remove() {
     fi
 
     step "Nginx..."
-    rm -f /etc/nginx/sites-enabled/cipi-gui /etc/nginx/sites-available/cipi-gui
+    rm -f /etc/nginx/sites-enabled/cipi-gui /etc/nginx/sites-available/cipi-gui "$(_gui_basicauth_file)"
     reload_nginx 2>/dev/null || true
 
     step "PHP-FPM..."
@@ -1383,6 +1580,7 @@ gui_command() {
             echo "       cipi gui remove [--force] | uninstall [--force]"
             echo "       cipi gui reset-user [--email=] [--password=] [--name=]"
             echo "       cipi gui sso set|status|only on|off|disable"
+            echo "       cipi gui basicauth enable [--user=] [--password=] | status | disable"
             exit 1
             ;;
         ssl) gui_ssl "$@" ;;
@@ -1395,6 +1593,7 @@ gui_command() {
         remove|uninstall) gui_remove "$@" ;;
         reset-user|reset-password) gui_reset_user "$@" ;;
         sso) gui_sso_command "$@" ;;
+        basicauth) gui_basicauth_command "$@" ;;
         *)
             validate_domain "$sub" && gui_setup "$sub" "$@" || exit 1
             ;;

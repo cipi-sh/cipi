@@ -923,6 +923,8 @@ show_help_topic() {
             _help_cmd "cipi gui reset-user"            "Reset admin email/password (clears 2FA)"
             _help_cmd "cipi gui sso set"               "Single sign-on (OpenID Connect)  ${DIM}--issuer= --client-id= --client-secret= [--label= --domains= --only]${NC}"
             _help_cmd "cipi gui sso status|only on|off|disable" "Show it, password sign-in off/on, turn SSO off"
+            _help_cmd "cipi gui basicauth enable"      "HTTP basic auth in front of the whole panel  ${DIM}[--user= --password=]; again = another user${NC}"
+            _help_cmd "cipi gui basicauth status|disable" "Show it, take it off"
             _help_cmd "cipi gui remove"                "Remove GUI panel (alias: uninstall)"
             _help_note "reset-user flags: --email= --password= --name="
             _help_note "sso: Entra ID issuer https://login.microsoftonline.com/<tenant>/v2.0; register the Redirect URI it prints; needs cipi/gui 4.0.2+"

@@ -14,6 +14,8 @@ All notable changes to Cipi are documented in this file.
 
 **The installer asks how far to harden SSH, and works on a private network.** High — what Cipi has always done — unless `low` is chosen: nothing else leads there. The server's address falls back to the one of its own interface where no public one is found, and can be said.
 
+**Basic auth in front of the panel** (#597): `cipi gui basicauth enable` — a user name and a password the browser asks for before the panel's own sign-in page.
+
 **Three issues**: `cipi scan paths` and the PHP files that appear among uploads (#586), `cipi nginx real-ip lock` (#587), `cipi php entry` (#588).
 
 ### Added
@@ -54,6 +56,12 @@ All notable changes to Cipi are documented in this file.
   - **An app with no manifest gets one at its first scan**, with a notification, instead of being skipped every night.
 - **`cipi nginx real-ip lock`** (#587) — `[--yes] [--force]`: 80/443 from Cloudflare's ranges only, in UFW, written again every night with the ranges — nobody goes around the proxy with a `CF-Connecting-IP` of their choice. Refused, with the names, while a certificate still renews over HTTP-01 or a name does not go through Cloudflare (`--force` goes ahead), under Zero Trust (its own lock is `cipi zt lock http`), with real-ip off, with UFW inactive. **`unlock`** opens them; `real-ip off` is refused while locked; `status --json` says `locked` and `lock_by`. `www-data` may run `lock --yes` and `unlock`.
 - **`cipi php entry <app>`** (#588) — the `.php` files of an app that PHP runs: `index.php,admin/tool.php` (ten at most), `off` for every `.php` as before, `--json`. With a list, any other `.php` is a 404 from nginx: a file dropped among uploads is not executed. **New Laravel apps on PHP-FPM are created with `index.php`** (`--php-entry=<list>|off` says otherwise; a clone and a preview take their source's). Existing apps, and every other type, keep the vhost they have until the command is run. A vhost nginx refuses is put back.
+- **`cipi gui basicauth enable|status|disable`** (#597) — HTTP basic auth (RFC 7617) on the whole panel, for a server whose panel is not behind Cloudflare Access (`cipi zt access enable --gui` is the stronger one, and stays).
+  - **`enable [--user=NAME] [--password=PASS]`**: `admin` and a generated password, shown once, when not given (a terminal asks). Run again with another `--user=` to add a user; the same name replaces its password. The credentials are an apr1 htpasswd file, `/etc/nginx/cipi-basicauth/gui.htpasswd` (root:www-data, 640), in the directory the apps' basic auth uses — `gui` is a reserved name, no app can have that file.
+  - **In the vhost, between two marker comments**, in the server block that has the panel's root: `auth_basic` and the file, and the ACME challenge path (`/.well-known/acme-challenge/`) left open so the certificate keeps renewing. Put in — and taken out — in the vhost as it is, after certbot has rewritten it: what certbot wrote is untouched, the redirect block has none.
+  - **Nothing half-done**: `nginx -t` must accept it; if it does not, the vhost, the credentials and the flag are as they were. A flag without credentials is not on, so nobody is locked out by a missing file.
+  - **`cipi gui move` keeps it**: the vhost written again for the new domain has the block. **`disable`** takes the block, the file and the flag away and leaves the vhost as it was before; `cipi gui remove` takes the file with it. `cipi gui status` says when it is on.
+  - Logged, and notified (`gui_basicauth`, Security). Not a command of the panel's own sudoers: a panel does not decide who may reach it.
 
 ### Changed
 

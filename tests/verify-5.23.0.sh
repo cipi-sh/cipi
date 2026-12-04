@@ -1075,7 +1075,7 @@ fi
 
 echo "--- what else reads the type"
 s=$(fn app.sh app_edit)
-grep -q -- '--queue, --scheduler and --ssr are for Laravel Rust and Laravel Go apps (and --rust-bin for Laravel Rust)' <<< "$s" && grep -q -- "--rust-bin is for Laravel Rust apps" <<< "$s" && grep -q 'rust_crontab_write "$app" "$(app_get "$app" php)"' <<< "$s" && grep -q -- "--node, --start and --output do not apply" <<< "$s" \
+grep -q -- '--queue, --scheduler and --ssr are for Laravel Rust and Laravel Go apps (--rust-bin for Laravel Rust, --go-main for Laravel Go)' <<< "$s" && grep -q -- "--rust-bin is for Laravel Rust apps" <<< "$s" && grep -q 'rust_crontab_write "$app" "$(app_get "$app" php)"' <<< "$s" && grep -q -- "--node, --start and --output do not apply" <<< "$s" \
     && pass "cipi app edit: --queue, --scheduler, --rust-bin for it; --node, --start, --output refused" || fail "app edit rust"
 grep -q '_node_switch "$app" current' <<< "$s" && pass "…a new domain restarts it on the idle slot: it answers for the host of APP_URL only" || fail "domain restart"
 s=$(fn app.sh app_deploy_config)

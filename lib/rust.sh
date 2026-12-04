@@ -426,11 +426,10 @@ ENV
 # Inertia's server-side rendering. Laravel Rust renders through a Node process
 # it reaches on 127.0.0.1:13714 — Inertia's own port — and has no setting for
 # another address (its inertia section is INERTIA_SSR alone): one app of the
-# server can have it. A Laravel Go app's is the same server on the same port
-# (lib/go.sh): the one app is one of the two kinds together.
+# server can have it.
 rust_ssr_holder() {   # [an app to leave out] → the app that has it on
     vault_read apps.json 2>/dev/null \
-        | jq -r --arg a "${1:-}" 'to_entries[] | select(.key != $a and (.value.rust_ssr == true or .value.go_ssr == true)) | .key' 2>/dev/null \
+        | jq -r --arg a "${1:-}" 'to_entries[] | select(.key != $a and .value.rust_ssr == true) | .key' 2>/dev/null \
         | head -n 1
 }
 rust_ssr_taken_msg() {   # <the app that has it>

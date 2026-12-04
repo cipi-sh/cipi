@@ -46,10 +46,13 @@
 # Laravel Go asks for this much; the `go` line of the app's go.mod is what the
 # go command enforces at build time.
 [[ -z "${GO_MIN_VERSION:-}" ]] && readonly GO_MIN_VERSION="1.27"
-# Inertia's SSR server: the port it listens on — the one in the bundle the
-# frontend build writes (bootstrap/ssr/app.js) — and the build that writes it.
-[[ -z "${GO_SSR_PORT:-}" ]]    && readonly GO_SSR_PORT=13714
-[[ -z "${GO_SSR_BUILD:-}" ]]   && readonly GO_SSR_BUILD="npm run build:ssr"
+# Inertia's SSR server: the build that writes its bundle (bootstrap/ssr/app.js),
+# and the ports Cipi gives it — one per app, on 127.0.0.1, outside Inertia's
+# own 13714 (which a Laravel Rust app's keeps). The preload makes the Node
+# process listen there instead of where the bundle says.
+[[ -z "${GO_SSR_BUILD:-}" ]]    && readonly GO_SSR_BUILD="npm run build:ssr"
+[[ -z "${GO_SSR_PORT_MIN:-}" ]] && readonly GO_SSR_PORT_MIN=13800
+[[ -z "${GO_SSR_PORT_MAX:-}" ]] && readonly GO_SSR_PORT_MAX=13899
 # The releases, their archives and the sha256 of each: go.dev/dl/?mode=json.
 [[ -z "${CIPI_GO_DIST_URL:-}" ]] && readonly CIPI_GO_DIST_URL="https://go.dev/dl"
 # What a build keeps between deploys, in the app's home: the module cache
@@ -180,6 +183,28 @@ go_apps() {
 
 go_app_is() { [[ "$(app_get "$1" node_framework 2>/dev/null || true)" == "$GO_FRAMEWORK" ]]; }
 
+# The Go the binary being served was built with ("1.27.1"), nothing when the
+# app has no release yet. Asked as the app user: the file is the app's.
+go_app_built_with() {   # <app>
+    local app="$1" bin out
+    bin="/home/${app}/current/${GO_START}"
+    [[ -x "${CIPI_GO_BIN}/go" && -f "$bin" ]] || return 0
+    out=$(timeout 10 sudo -n -u "$app" -H env GOTOOLCHAIN=local "${CIPI_GO_BIN}/go" version "$bin" 2>/dev/null | head -n 1) || true
+    [[ "$out" =~ go([0-9]+\.[0-9]+(\.[0-9]+)?([a-z]+[0-9]+)?)$ ]] && echo "${BASH_REMATCH[1]}"
+    return 0
+}
+
+# The main package of an app, as `go build` takes it: "." (the root of the
+# repository) or a directory in it, "./cmd/server". Nothing that leaves the
+# repository, and nothing the shell or Deployer would read as its own.
+go_main_valid() {   # <package>
+    local m="$1"
+    [[ "$m" == "." ]] && return 0
+    [[ "$m" =~ ^\./[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$ ]] || return 1
+    [[ "$m" != *..* && "$m" != *//* && "$m" != */ ]] || return 1
+    return 0
+}
+
 _go_status_json() {
     local ver="" installed=false ok=false apps
     if go_is_installed; then
@@ -188,8 +213,19 @@ _go_status_json() {
     fi
     apps=$(vault_read apps.json 2>/dev/null | jq -c --arg f "$GO_FRAMEWORK" '[to_entries[] | select(.value.node_framework == $f) | {
         app: .key, queue: (.value.go_queue == true), scheduler: (.value.go_scheduler == true),
-        ssr: (.value.go_ssr == true), reverb: ((.value.reverb // "") | tostring == "true")}]' 2>/dev/null)
+        ssr: (.value.go_ssr == true),
+        ssr_port: (if .value.go_ssr == true then (.value.go_ssr_port // null) else null end),
+        reverb: ((.value.reverb // "") | tostring == "true"),
+        main: (.value.go_main // "."), built_with: null}]' 2>/dev/null)
     [[ -n "$apps" ]] || apps="[]"
+    # The Go each app is running on: read from the binary being served (the
+    # server's, or the one its go.mod asked for).
+    local a built
+    while IFS= read -r a; do
+        [[ -n "$a" ]] || continue
+        built=$(go_app_built_with "$a")
+        [[ -n "$built" ]] && apps=$(jq -c --arg a "$a" --arg b "$built" 'map(if .app == $a then .built_with = $b else . end)' <<< "$apps")
+    done < <(jq -r '.[].app' <<< "$apps")
     jq -n --argjson installed "$installed" --arg version "$ver" --arg root "$CIPI_GO_ROOT" \
         --arg min "$GO_MIN_VERSION" --argjson ok "$ok" --argjson apps "$apps" \
         '{installed: $installed, version: (if $version == "" then null else $version end),
@@ -205,8 +241,17 @@ _go_status_cmd() {
     fi
     ver=$(go_version)
     printf "  %-14s ${CYAN}%s${NC}\n" "Go" "${ver}  (stable, ${CIPI_GO_ROOT})"
-    apps=$(go_apps | paste -sd' ' -)
-    printf "  %-14s ${CYAN}%s${NC}\n" "Apps" "${apps:--}"
+    apps=$(go_apps)
+    if [[ -z "$apps" ]]; then
+        printf "  %-14s ${CYAN}%s${NC}\n" "Apps" "-"
+    else
+        local a built
+        while IFS= read -r a; do
+            built=$(go_app_built_with "$a")
+            printf "  %-14s ${CYAN}%-16s${NC} %s\n" "App" "$a" \
+                "$([[ -n "$built" ]] && echo "running on Go ${built}$([[ "$built" != "$ver" ]] && echo "  (its own: go.mod asks for it, or the server's has changed since)")" || echo "not deployed yet")"
+        done <<< "$apps"
+    fi
     echo -e "  ${DIM}An app whose go.mod asks for a newer Go, or names a toolchain, is built with that one:${NC}"
     echo -e "  ${DIM}the go command downloads it into the app's own cache (cipi go clean <app> removes it).${NC}"
     _go_version_ge "$ver" "$GO_MIN_VERSION" \
@@ -298,9 +343,10 @@ go_database_url() {   # <mariadb|pgsql> <database> <user> <password>
 # (--engine): PostgreSQL where the server has it, the server's default where
 # it has not. The driver is not chosen at run time: it is Go code of the app —
 # Options.Drivers in bootstrap/app.go — and the skeleton Laravel publishes
-# (laravel/go) lists postgres.Driver alone. On MariaDB the repository has to
-# list mysql.Driver itself: nothing at build time can add it (go:driver stops
-# the deploy before the build, and says what to change).
+# (laravel/go) lists postgres.Driver alone. On MariaDB or MySQL a deploy adds
+# mysql.Driver to the build when the repository does not list it (go:driver:
+# in the release's copy of bootstrap/app.go, the repository is not changed),
+# and stops before the build, saying what to write, where it cannot.
 go_default_engine() {
     if db_engine_is_installed pgsql 2>/dev/null; then echo pgsql; else db_get_default_engine; fi
 }
@@ -319,8 +365,8 @@ go_database_driver() {   # <url>
 # shared/.env of a new app — linked into every release, read by the binary
 # from the release it starts in. SERVER_HOST and SERVER_PORT are not here:
 # they are the blue/green slot's, set by Cipi for each process.
-go_env() {   # <app> <url host> <env label> <app key> [database url] [ssr: true|false]
-    local app="$1" host="$2" label="$3" key="$4" url="${5:-}" ssr="${6:-false}" driver
+go_env() {   # <app> <url host> <env label> <app key> [database url] [ssr: true|false] [ssr port]
+    local app="$1" host="$2" label="$3" key="$4" url="${5:-}" ssr="${6:-false}" ssr_port="${7:-}" driver
     [[ "$ssr" == true ]] || ssr=false
     cat <<ENV
 # ${app} — linked into every release as .env (Laravel Go)
@@ -341,8 +387,9 @@ ENV
         driver=$(go_database_driver "$url" 2>/dev/null || echo postgres)
         cat <<ENV
 # The driver comes from the scheme and is Go code of the app: Options.Drivers
-# in bootstrap/app.go has to list ${driver}.Driver (go.laravel.com/db/${driver}).
-# A deploy checks it before the build.
+# in bootstrap/app.go lists ${driver}.Driver (go.laravel.com/db/${driver}).
+# A deploy checks it before the build, and adds it to the build when the
+# repository lists another one.
 DATABASE_URL=${url}
 
 SESSION_DRIVER=database
@@ -366,22 +413,37 @@ FILESYSTEM_DISK=local
 MAIL_MAILER=log
 INERTIA_SSR=${ssr}
 ENV
+    if [[ "$ssr" == true && "$ssr_port" =~ ^[0-9]{4,5}$ ]]; then
+        cat <<ENV
+# Where Cipi runs this app's SSR server (node bootstrap/ssr/app.js).
+INERTIA_SSR_URL=$(go_ssr_url "$ssr_port")
+ENV
+    fi
 }
 
 # Inertia's server-side rendering is a Node process beside the app
-# (node bootstrap/ssr/app.js). The port it listens on, 13714, is in the bundle
-# the frontend build writes: nothing the process is started with changes it,
-# and a Laravel Rust app's is the same server on the same port. So one app of
-# the server can have it, of the two kinds together. (Laravel Go can be told
-# another address, INERTIA_SSR_URL — for a bundle built to listen there.)
-go_ssr_holder() {   # [an app to leave out] → the app that has it on
-    vault_read apps.json 2>/dev/null \
-        | jq -r --arg a "${1:-}" 'to_entries[] | select(.key != $a and (.value.go_ssr == true or .value.rust_ssr == true)) | .key' 2>/dev/null \
-        | head -n 1
+# (node bootstrap/ssr/app.js). The port it listens on is in the bundle the
+# frontend build writes — Inertia's 13714, on every address of the server — and
+# nothing the bundle reads at run time changes it. Laravel Go, though, can be
+# told where its SSR server is (INERTIA_SSR_URL), so each app gets a port of
+# its own on 127.0.0.1: Cipi starts the Node process with a preload
+# (cipi-ssr-port.cjs) that makes it listen there, whatever the bundle says,
+# and writes the address into the app's .env. Any number of Laravel Go apps of
+# a server can have SSR on, and none of them takes the port a Laravel Rust
+# app's needs (that framework has no setting for another address).
+go_ssr_allocate_port() {
+    _allocate_localhost_port "$GO_SSR_PORT_MIN" "$GO_SSR_PORT_MAX" '.[].go_ssr_port // empty'
 }
-go_ssr_taken_msg() {   # <the app that has it>
-    printf "Inertia SSR is on for '%s'. Its server (node bootstrap/ssr/app.js) listens on port %s, which is in the bundle the frontend build writes, so one app of a server can have it: cipi app edit %s --ssr=off" \
-        "$1" "$GO_SSR_PORT" "$1"
+go_ssr_url() { printf 'http://127.0.0.1:%s' "$1"; }
+# The port of an app's SSR server: the one it has, or a new one, stored.
+go_ssr_port_ensure() {   # <app> → port
+    local app="$1" port
+    port=$(app_get "$app" go_ssr_port 2>/dev/null || true)
+    if [[ ! "$port" =~ ^[0-9]{4,5}$ ]]; then
+        port=$(go_ssr_allocate_port) || return 1
+        app_set_json "$app" go_ssr_port "$port"
+    fi
+    echo "$port"
 }
 
 # on|off|true|false|yes|no|1|0 → true|false, 1 on anything else.

@@ -44,6 +44,11 @@ set('cipi_go_ssr', __CIPI_GO_SSR__);
 // app's own, outside the releases and outside shared/, which is what a backup
 // takes (cipi go clean <app> removes them).
 set('cipi_go_path', '/opt/cipi/go/bin');
+// The main package: the repository's root, as in Laravel's skeleton (main.go),
+// or a directory of it (cipi app edit <app> --go-main=./cmd/server).
+set('cipi_go_main', '__CIPI_GO_MAIN__');
+// What go:driver adds to `go build` when it has added a driver to this build.
+set('cipi_go_build_args', '');
 set('cipi_go_cache', '{{deploy_path}}/.cache/cipi-go');
 set('cipi_go_env', function () {
     return 'export PATH=' . get('cipi_go_path') . ':/opt/cipi/node/' . get('cipi_node_version') . '/bin:/usr/local/bin:/usr/bin:/bin'
@@ -139,12 +144,55 @@ task('go:assets', function () {
 // application's drivers open postgres, postgresql: add the driver for mariadb
 // to Options.Drivers"). So before the frontend and the build, the go command
 // is asked which packages the binary is built from (go list -deps: what it
-// resolves, not what a file seems to import), and a database whose driver is
-// not among them stops the deploy here, with what to change. Nothing at build
-// time can add it, as a Cargo feature is added to a Laravel Rust build: it is
-// a line of the repository. Where the go command cannot say — or the app
-// lists none of Laravel's drivers, and may have one of its own — it is a
-// warning at most, and the build goes on.
+// resolves, not what a file seems to import).
+//
+// A database whose driver is not among them — the skeleton on a server whose
+// database is MariaDB — gets it added to this build, as a Cargo feature is
+// added to a Laravel Rust build: in the release's copy of bootstrap/app.go,
+// one import under a name of Cipi's (cipimysql) and its Driver first in the
+// list. The repository is not changed, the driver's package is part of the
+// Laravel module the app already requires, and the go command is asked again:
+// only a build that now has the driver goes on (with -mod=mod, so that go.mod
+// and go.sum of the release take the modules that driver is built from). Where
+// the list is not written the way the skeleton writes it, or the go command
+// does not take it, the file is put back and the deploy stops here, with what
+// to change. An app that lists none of Laravel's drivers may have one of its
+// own: a warning, and the build goes on.
+if (!function_exists(__NAMESPACE__ . '\\cipi_go_add_driver')) {
+    // Adds <driver> to the Drivers list of bootstrap/app.go. Returns the
+    // file's original text, to put back, or throws with why it cannot.
+    function cipi_go_add_driver(string $file, string $driver): string
+    {
+        if (!is_file($file) || !is_readable($file) || !is_writable($file)) {
+            throw new \RuntimeException('there is no bootstrap/app.go in the repository');
+        }
+        $src = (string) file_get_contents($file);
+        $alias = 'cipi' . $driver;
+        if (strpos($src, $alias) !== false) {
+            throw new \RuntimeException('bootstrap/app.go already has the name ' . $alias);
+        }
+        // The list, written as a literal: Drivers: []db.Driver{ … }, once.
+        $n = preg_match_all('/\bDrivers[ \t]*:[ \t]*\[\][ \t]*(?:[A-Za-z_]\w*\.)?Driver[ \t]*\{/', $src, $m, PREG_OFFSET_CAPTURE);
+        if ($n !== 1) {
+            throw new \RuntimeException($n ? 'bootstrap/app.go has more than one Drivers list' : 'bootstrap/app.go has no "Drivers: []db.Driver{…}" list');
+        }
+        $at = $m[0][0][1] + strlen($m[0][0][0]);
+        $new = substr($src, 0, $at) . $alias . '.Driver, ' . substr($src, $at);
+        // The import: a declaration of its own, right after the package clause
+        // (where one is always allowed, whatever the file imports and how).
+        if (!preg_match('/^package[ \t]+[A-Za-z_]\w*[^\n]*\n/m', $new, $m, PREG_OFFSET_CAPTURE)) {
+            throw new \RuntimeException('bootstrap/app.go has no package clause');
+        }
+        $at = $m[0][1] + strlen($m[0][0]);
+        $new = substr($new, 0, $at)
+            . "\n" . 'import ' . $alias . ' "go.laravel.com/db/' . $driver . '" // added by Cipi to this release: the database of this server'
+            . "\n" . substr($new, $at);
+        if (file_put_contents($file, $new) === false) {
+            throw new \RuntimeException('bootstrap/app.go could not be written');
+        }
+        return $src;
+    }
+}
 task('go:driver', function () {
     $scheme = trim(run('grep -E "^DATABASE_URL=" {{deploy_path}}/shared/.env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"\'" | cut -d: -f1'));
     $drivers = ['postgres' => ['postgres', 'PostgreSQL'], 'postgresql' => ['postgres', 'PostgreSQL'],
@@ -156,8 +204,16 @@ task('go:driver', function () {
     // Every package of the build is thousands of lines: grep keeps Laravel's
     // database package and its drivers. Modules are downloaded for the answer,
     // the first time — the same ones the build needs next.
-    $out = cipi_build_run('{{cipi_go_env}} && cd {{release_path}} && (go list -deps . 2>/dev/null | grep -E "^go\.laravel\.com/db(/(postgres|mysql|sqlite))?$") || true');
-    $packages = array_values(array_filter(array_map('trim', explode("\n", $out))));
+    // $whole: an answer only when the go command resolved every package — it
+    // names what it can also when it cannot build (a module it cannot get).
+    $ask = function (string $args = '', bool $whole = false) {
+        $list = 'go list' . $args . ' -deps {{cipi_go_main}} 2>/dev/null';
+        $keep = 'grep -E "^go\.laravel\.com/db(/(postgres|mysql|sqlite))?$"';
+        $out = cipi_build_run('{{cipi_go_env}} && cd {{release_path}} && ('
+            . ($whole ? 'out=$(' . $list . ') && printf "%s\n" "$out" | ' . $keep : $list . ' | ' . $keep) . ') || true');
+        return array_values(array_filter(array_map('trim', explode("\n", $out))));
+    };
+    $packages = $ask();
     if (!in_array('go.laravel.com/db', $packages, true)) {
         // The go command did not answer (the build will say why), or the app
         // is not built on Laravel's database package.
@@ -178,9 +234,30 @@ task('go:driver', function () {
             . '(go.laravel.com/db/' . $driver . '): unless the app has a driver of its own for it, it will not connect to its database.');
         return;
     }
+    // Added to this build.
+    $file = get('release_path') . '/bootstrap/app.go';
+    $why = '';
+    try {
+        $original = cipi_go_add_driver($file, $driver);
+        if (in_array('go.laravel.com/db/' . $driver, $ask(' -mod=mod', true), true)) {
+            set('cipi_go_build_args', ' -mod=mod');
+            writeln('<info>Database driver</info> ' . $driver . ' <comment>— added to this build by Cipi (cipi' . $driver . '.Driver in the Drivers list of this release\'s bootstrap/app.go): '
+                . 'the repository lists ' . implode(', ', $have) . ', and the database of this app is ' . $engine . '. '
+                . 'To make it the repository\'s: import "go.laravel.com/db/' . $driver . '" and list ' . $driver . '.Driver in Drivers.</comment>');
+            return;
+        }
+        // The go command does not build with it: what it says, and the file
+        // as the repository has it.
+        $said = trim(cipi_build_run('{{cipi_go_env}} && cd {{release_path}} && (go list -mod=mod -deps {{cipi_go_main}} 2>&1 >/dev/null | tail -n 2 | tr "\n" " " | cut -c1-300) || true'));
+        file_put_contents($file, $original);
+        $why = 'the go command did not build with it' . ($said !== '' ? ' — ' . $said : '');
+    } catch (\RuntimeException $e) {
+        $why = $e->getMessage();
+    }
     throw new \RuntimeException(
         'The database of this app is ' . $engine . ' (DATABASE_URL in ~/shared/.env) and the binary of this repository would have no driver for it: '
         . 'it is built with ' . implode(', ', $have) . ', and ' . $engine . ' needs ' . $driver . '. '
+        . 'Cipi could not add it to this build (' . $why . '). '
         . 'Stopped before the build — it would end at "add the driver for ' . $scheme . ' to Options.Drivers". One of:' . "\n"
         . '  - keep ' . $engine . ': in bootstrap/app.go import "go.laravel.com/db/' . $driver . '" and list ' . $driver . '.Driver in Drivers, '
         . 'run go mod tidy, commit, deploy again;' . "\n"
@@ -197,7 +274,8 @@ after('go:config', 'go:driver');
 // The binary: a build at lower priority (the site of the previous release is
 // serving on the same CPUs), written into the release so that every release —
 // and a rollback — has its own. The main package is the repository's root, as
-// in Laravel's skeleton (main.go).
+// in Laravel's skeleton (main.go), unless the app names another
+// (cipi app edit <app> --go-main=./cmd/server).
 task('go:build', function () {
     if (test('[ -d {{release_path}}/bin/app ]')) {
         throw new \RuntimeException('bin/app is a directory of the repository: that is where Cipi writes the binary of a Laravel Go app');
@@ -206,13 +284,19 @@ task('go:build', function () {
         writeln('<comment>No go.sum in the repository — a build with dependencies stops at "missing go.sum entry" (run go mod tidy and commit go.sum)</comment>');
     }
     run('mkdir -p {{release_path}}/bin');
-    cipi_build_run('{{cipi_go_env}} && cd {{release_path}} && nice -n 10 go build -o bin/app .');
-    // The root of a repository that is a library and not a program builds too:
-    // into an archive, which go does not make executable.
-    if (!test('[ -f {{release_path}}/bin/app ] && [ -x {{release_path}}/bin/app ]')) {
-        throw new \RuntimeException('The build left no program in bin/app: the main package (main.go) has to be in the repository root, as in Laravel\'s skeleton');
+    $main = get('cipi_go_main');
+    if ($main !== '.' && !test('[ -d {{release_path}}/' . $main . ' ]')) {
+        throw new \RuntimeException('The main package of this app is ' . $main . ' and the repository has no such directory — as root: cipi app edit __CIPI_APP_USER__ --go-main=<directory>');
     }
-    writeln('<info>bin/app</info> ← go build');
+    cipi_build_run('{{cipi_go_env}} && cd {{release_path}} && nice -n 10 go build' . get('cipi_go_build_args', '') . ' -o bin/app ' . $main);
+    // A package that is a library and not a program builds too: into an
+    // archive, which go does not make executable.
+    if (!test('[ -f {{release_path}}/bin/app ] && [ -x {{release_path}}/bin/app ]')) {
+        throw new \RuntimeException($main === '.'
+            ? 'The build left no program in bin/app: the main package (main.go) has to be in the repository root, as in Laravel\'s skeleton — or named: as root, cipi app edit __CIPI_APP_USER__ --go-main=./cmd/server'
+            : 'The build left no program in bin/app: ' . $main . ' is not a main package');
+    }
+    writeln('<info>bin/app</info> ← go build' . ($main === '.' ? '' : ' ' . $main));
 });
 
 // Migrations are compiled into the binary; --force because APP_ENV is

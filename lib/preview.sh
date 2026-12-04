@@ -134,6 +134,9 @@ _preview_create_args() {   # <src> <name> <host> <branch> <db mode>
             v=$(app_get "$src" node_version); [[ -n "$v" ]] && PREVIEW_ARGS+=(--node-version="$v")
             [[ "$(app_get "$src" go_queue)" == "true" ]] || PREVIEW_ARGS+=(--no-queue)
             [[ "$(app_get "$src" go_scheduler)" == "true" ]] || PREVIEW_ARGS+=(--no-scheduler)
+            # Each Laravel Go app has an SSR port of its own: a preview renders as its app does.
+            [[ "$(app_get "$src" go_ssr)" == "true" ]] && PREVIEW_ARGS+=(--ssr)
+            v=$(app_get "$src" go_main); [[ -n "$v" ]] && PREVIEW_ARGS+=(--go-main="$v")
             if [[ "$db_mode" == "none" ]]; then PREVIEW_ARGS+=(--no-db); elif [[ -n "$engine" ]]; then PREVIEW_ARGS+=(--engine="$engine"); fi ;;
         node)
             PREVIEW_ARGS+=(--node="$(app_get "$src" node_mode)")

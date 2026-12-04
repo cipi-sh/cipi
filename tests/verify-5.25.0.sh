@@ -93,7 +93,11 @@ grep -q 'mysql.Driver (go.laravel.com/db/mysql)' <<< "$e" && ! grep -q '^SERVER_
 e=$(GSL 'go_env blog blog.test production base64:K')
 grep -qx 'SESSION_DRIVER=cookie' <<< "$e" && grep -qx 'CACHE_STORE=memory' <<< "$e" && grep -qx 'QUEUE_CONNECTION=sync' <<< "$e" && grep -qx '# DATABASE_URL=' <<< "$e" && ! grep -q '^DATABASE_URL=' <<< "$e" \
     && pass "--no-db: cookie sessions, memory cache, sync queue — nothing that needs a table" || fail "go env no db: ${e}"
-grep -qx 'INERTIA_SSR=true' <<< "$(GSL 'go_env blog blog.test production base64:K "" true')" && pass "--ssr: INERTIA_SSR=true in the first .env" || fail "ssr env"
+e=$(GSL 'go_env blog blog.test production base64:K "" true 13807')
+grep -qx 'INERTIA_SSR=true' <<< "$e" && grep -qx 'INERTIA_SSR_URL=http://127.0.0.1:13807' <<< "$e" && ! grep -vE '^(#.*|[A-Z_]+=.*|)$' <<< "$e" | grep -q . \
+    && pass "--ssr: INERTIA_SSR=true in the first .env, and INERTIA_SSR_URL — where the app's own SSR server is" || fail "ssr env: ${e}"
+! grep -q 'INERTIA_SSR_URL' <<< "$(GSL 'go_env blog blog.test production base64:K "" false 13807')" && ! grep -q 'INERTIA_SSR_URL' <<< "$(GSL 'go_env blog blog.test production base64:K "" true')" \
+    && pass "…no address without SSR, or without a port" || fail "ssr url without ssr"
 [[ "$(GSL 'go_bool on; go_bool OFF; go_bool yes; go_bool 0' | paste -sd' ' -)" == "true false true false" ]] && ! GSL 'go_bool maybe' >/dev/null && pass "on|off values" || fail "go_bool"
 echo '{"blog":{"go_scheduler":true,"node_framework":"laravel-go"}}' > "$F/apps.json"
 GSL 'go_crontab_write blog 8.4' >/dev/null
@@ -195,15 +199,15 @@ mk_list 1.27.5 1.26.11; o=$(GSL '_go_update_cmd')
 [[ "$o" == *"1.27.4 → 1.27.5"* && "$(readlink "${TMP}/go/bin")" == "${TMP}/go/go1.27.5/bin" && -d "${TMP}/go/go1.27.4" && ! -e "${TMP}/go/go1.26.11" ]] \
     && pass "…the next update: the one before the last is removed, the last one kept" || fail "go update 2: ${o} $(ls "${TMP}/go")"
 [[ "$(GSL '_go_update_cmd')" == *"Go 1.27.5 is the latest stable"* ]] && pass "…nothing newer: said, nothing downloaded again" || fail "go update noop"
-echo '{"blog":{"node_framework":"laravel-go","go_queue":true,"go_ssr":true,"reverb":"true","reverb_port":"9004"},"api":{"node_framework":"laravel-go"},"rusty":{"node_framework":"laravel-rust","rust_queue":true},"web":{"node_framework":"next"}}' > "$F/apps.json"
+echo '{"blog":{"node_framework":"laravel-go","go_queue":true,"go_ssr":true,"go_ssr_port":13801,"reverb":"true","reverb_port":"9004"},"api":{"node_framework":"laravel-go","go_main":"./cmd/api","go_ssr_port":13802},"rusty":{"node_framework":"laravel-rust","rust_queue":true},"web":{"node_framework":"next"}}' > "$F/apps.json"
 o=$(GSL '_go_remove_cmd'); rc=$?
 [[ $rc -ne 0 && "$o" == *"blog,api"* && "$o" != *"web"* && "$o" != *"rusty"* && -d "${TMP}/go" ]] && pass "cipi go remove: refused while an app builds with it (a Laravel Rust app does not)" || fail "go remove with apps: ${o}"
-o=$(GSL '_go_status_cmd'); [[ "$o" == *"1.27.5"*"blog api"* && "$o" != *rusty* ]] && pass "cipi go status: the version and the apps" || fail "go status: ${o}"
+o=$(GSL '_go_status_cmd'); [[ "$o" == *"1.27.5"*"App"*"blog"*"not deployed yet"*"App"*"api"*"not deployed yet"* && "$o" != *rusty* ]] && pass "cipi go status: the version, and each app (one with no release yet says so)" || fail "go status: ${o}"
 j=$(GSL '_go_status_cmd --json')
 jq -e --arg root "${TMP}/go" '.installed == true and .version == "1.27.5" and .channel == "stable" and .root == $root and .min_version == "1.27" and .meets_minimum == true
-       and (.apps | length) == 2 and (.apps | map(select(.app == "blog"))[0] == {"app":"blog","queue":true,"scheduler":false,"ssr":true,"reverb":true})
-       and (.apps | map(select(.app == "api"))[0] == {"app":"api","queue":false,"scheduler":false,"ssr":false,"reverb":false})' <<< "$j" >/dev/null \
-    && pass "cipi go status --json: the server's Go, each Laravel Go app with its options" || fail "go status json: ${j}"
+       and (.apps | length) == 2 and (.apps | map(select(.app == "blog"))[0] == {"app":"blog","queue":true,"scheduler":false,"ssr":true,"ssr_port":13801,"reverb":true,"main":".","built_with":null})
+       and (.apps | map(select(.app == "api"))[0] == {"app":"api","queue":false,"scheduler":false,"ssr":false,"ssr_port":null,"reverb":false,"main":"./cmd/api","built_with":null})' <<< "$j" >/dev/null \
+    && pass "cipi go status --json: the server's Go, each Laravel Go app with its options — its SSR port while SSR is on, its main package, the Go it runs on" || fail "go status json: ${j}"
 # cipi go clean: the app's caches, as the app.
 CH="${TMP}/gh"; mkdir -p "$CH/blog/.cache/cipi-go/mod/cache/download" "$CH/blog/.cache/cipi-go/build" "$CH/blog/shared"
 echo x > "$CH/blog/.cache/cipi-go/mod/cache/download/x.zip"; chmod -R a-w "$CH/blog/.cache/cipi-go/mod"; echo keep > "$CH/blog/shared/.env"
@@ -239,10 +243,11 @@ o=$(GSL 'node_default_major() { echo 24; }; ARG_node=spa; ARG_framework=laravel-
 [[ "$(GSL 'node_default_major() { echo 24; }; ARG_node=ssr; ARG_framework=laravel-go; ARG_health_path=/healthz; ARG_build="npm run build:ssr"; _node_resolve_create_opts && echo "$NODE_OPT_HEALTH|$NODE_OPT_BUILD"')" == "/healthz|npm run build:ssr" ]] \
     && pass "…--health-path and --build are the operator's" || fail "create health/build"
 o=$(GSL 'node_default_major() { echo 24; }; ARG_node=ssr; ARG_framework=laravel-rust; ARG_start="node x"; _node_resolve_create_opts'); [[ "$o" == *"--start and --output are not for Laravel Rust apps"* ]] && pass "a Laravel Rust app is refused under its own name, as before" || fail "rust label: ${o}"
-echo '{"blog":{"domain":"blog.test","node_mode":"ssr","node_version":"24","node_start":"bin/app","node_health":"/up","node_ports":[3100,3101],"node_framework":"laravel-go","go_queue":true,"go_ssr":true,"reverb":"true","reverb_port":"9004","rust_queue":false},"rusty":{"domain":"rusty.test","node_mode":"ssr","node_version":"24","node_start":"bin/app","node_health":"/up","node_ports":[3102,3103],"node_framework":"laravel-rust","rust_queue":true,"go_queue":false},"web":{"domain":"web.test","node_mode":"ssr","node_version":"24","node_start":"node build","node_health":"/","node_ports":[3104,3105],"node_framework":"sveltekit","go_queue":true}}' > "$F/apps.json"
+echo '{"blog":{"domain":"blog.test","node_mode":"ssr","node_version":"24","node_start":"bin/app","node_health":"/up","node_ports":[3100,3101],"node_framework":"laravel-go","go_queue":true,"go_ssr":true,"go_ssr_port":13805,"reverb":"true","reverb_port":"9004","rust_queue":false},"rusty":{"domain":"rusty.test","node_mode":"ssr","node_version":"24","node_start":"bin/app","node_health":"/up","node_ports":[3102,3103],"node_framework":"laravel-rust","rust_queue":true,"go_queue":false},"web":{"domain":"web.test","node_mode":"ssr","node_version":"24","node_start":"node build","node_health":"/","node_ports":[3104,3105],"node_framework":"sveltekit","go_queue":true}}' > "$F/apps.json"
 GSL '_node_state_write blog; _node_state_write rusty; _node_state_write web' >/dev/null
-jq -e '.framework == "laravel-go" and .queue == true and .ssr == true and .reverb == true and .reverb_port == "9004" and .start == "bin/app" and .health == "/up" and .ports == [3100,3101] and .domain == "blog.test"' "${TMP}/nstate/blog.json" >/dev/null \
-    && pass "state file: framework, queue, ssr, Reverb and its port for the Laravel Go app" || fail "state: $(cat "${TMP}/nstate/blog.json")"
+jq -e '.framework == "laravel-go" and .queue == true and .ssr == true and .ssr_port == "13805" and .reverb == true and .reverb_port == "9004" and .start == "bin/app" and .health == "/up" and .ports == [3100,3101] and .domain == "blog.test"' "${TMP}/nstate/blog.json" >/dev/null \
+    && pass "state file: framework, queue, ssr and its port, Reverb and its port for the Laravel Go app" || fail "state: $(cat "${TMP}/nstate/blog.json")"
+jq -e 'has("ssr_port") | not' "${TMP}/nstate/rusty.json" >/dev/null && pass "…a Laravel Rust app's has no SSR port: its server stays on Inertia's" || fail "rust ssr_port: $(cat "${TMP}/nstate/rusty.json")"
 jq -e '.framework == "laravel-rust" and .queue == true and .ssr == false' "${TMP}/nstate/rusty.json" >/dev/null && jq -e '(has("framework") | not) and (has("queue") | not)' "${TMP}/nstate/web.json" >/dev/null \
     && pass "…a Laravel Rust app's from its own settings, a Node app's as it was (a go_queue on it means nothing)" || fail "state others: $(cat "${TMP}/nstate/rusty.json" "${TMP}/nstate/web.json")"
 o=$(GSL '_node_desired_from_yml blog "{\"start\":\"node x\"}"'); rc=$?
@@ -337,6 +342,20 @@ STUB
         && pass "Inertia SSR on: node bootstrap/ssr/app.js of the release that serves, on the app's Node" || fail "ssr program: rc=${rc} ${o} ${q}"
     grep -q 'CIPI_NODE_START="bin/app reverb:start --host=127.0.0.1 --port=9004",CIPI_NODE_FRAMEWORK="laravel-go",CIPI_NODE_ROLE="worker"' <<< "$v" && grep -qx "stdout_logfile=${R}/log/blog/reverb.log" <<< "$v" \
         && [[ "$o" == *"queue worker, ssr, reverb on release 1"* ]] && pass "Reverb on: the binary's reverb:start on the port Cipi gave it, bound to localhost" || fail "reverb program: ${v} ${o}"
+    [[ "$(sw blog --status)" == *"ssr    ssr :13714"* ]] && pass "…a state file with no SSR port (a Laravel Rust app's, or one written before the port): Inertia's own, started plainly" || fail "status ssr default: $(sw blog --status)"
+    state blog bin/app ',"framework":"laravel-go","queue":true,"ssr":true,"ssr_port":"13807","reverb":true,"reverb_port":"9004"'; rm -f "$R/calls"
+    o=$(sw blog "$R/home/blog/releases/2"); rc=$?
+    q=$(sed -n '/^\[program:blog-ssr\]/,/^$/p' <<< "$(conf)"); w=$(sed -n '/^\[program:blog-queue\]/,/^$/p' <<< "$(conf)")
+    [[ $rc -eq 0 ]] && grep -q 'CIPI_NODE_START="node --require /usr/local/share/cipi/ssr-port.cjs bootstrap/ssr/app.js",CIPI_NODE_FRAMEWORK="laravel-go",CIPI_NODE_ROLE="worker",CIPI_SSR_PORT="13807"$' <<< "$q" \
+        && ! grep -q 'CIPI_SSR_PORT' <<< "$w" && ! grep -q 'CIPI_SSR_PORT' <<< "$(sed -n '/^\[program:blog-node-blue\]/,/^$/p' <<< "$(conf)")" \
+        && pass "a Laravel Go app's SSR server: started with the preload and the app's port — its own program alone gets it" || fail "ssr port program: rc=${rc} ${q}"
+    [[ "$(sw blog --status)" == *"ssr    ssr :13807"* ]] && pass "--status says the port it is on" || fail "status ssr port: $(sw blog --status)"
+    for bad in '"abc"' '"80"' '"138070"' '"13807; id"'; do
+        state blog bin/app ",\"framework\":\"laravel-go\",\"ssr\":true,\"ssr_port\":${bad}"; sw blog "$R/home/blog/releases/1" >/dev/null 2>&1
+        grep -q 'CIPI_SSR_PORT\|--require' "$R/sup/blog-node.conf" && fail "switch took ssr_port ${bad}"
+    done
+    pass "…a port in the state file that is not one is not written into a program"
+    state blog bin/app ',"framework":"laravel-go","queue":true,"ssr":true,"reverb":true,"reverb_port":"9004"'; sw blog "$R/home/blog/releases/1" >/dev/null 2>&1
     jq '.ssr = false | .reverb_port = "" | .queue = false' "$R/state/blog.json" > "$R/state/blog.json.n" && mv "$R/state/blog.json.n" "$R/state/blog.json"; rm -f "$R/calls"
     ln -sfn "$R/home/blog/releases/1" "$R/home/blog/current"; o=$(sw blog current); rc=$?
     [[ $rc -eq 0 ]] && ! grep -q 'blog-ssr\|blog-reverb\|blog-queue' "$R/sup/blog-node.conf" && grep -q '^supervisorctl update blog-ssr$' "$R/calls" && grep -q '^supervisorctl update blog-queue$' "$R/calls" \
@@ -373,7 +392,7 @@ ln_of() { grep -n "^    $1\$" <<< "$gr" | head -n 1 | cut -d: -f1; }
 grep -qx "after('go:config', 'go:driver');" <<< "$gr" && grep -qx "after('deploy:symlink', 'go:scheduler');" <<< "$gr" && grep -qx "after('rollback', 'go:switch-current');" <<< "$gr" && grep -qx "after('deploy:failed', 'deploy:unlock');" <<< "$gr" \
     && grep -q 'cipi:deploy-audit' <<< "$gr" && grep -q 'cipi:release-name' <<< "$gr" \
     && pass "…the driver checked before anything is built, schedule:interrupt after the switch, a rollback switches back, lock released on failure, audit and release numbering" || fail "go hooks"
-grep -q 'nice -n 10 go build -o bin/app \.' <<< "$gr" && grep -qF "GOMODCACHE={{cipi_go_cache}}/mod GOCACHE={{cipi_go_cache}}/build GOTOOLCHAIN=auto" <<< "$gr" && grep -qF "set('cipi_go_cache', '{{deploy_path}}/.cache/cipi-go');" <<< "$gr" \
+grep -qF "nice -n 10 go build' . get('cipi_go_build_args', '') . ' -o bin/app ' . \$main" <<< "$gr" && grep -qF "set('cipi_go_main', '.');" <<< "$gr" && grep -qF "GOMODCACHE={{cipi_go_cache}}/mod GOCACHE={{cipi_go_cache}}/build GOTOOLCHAIN=auto" <<< "$gr" && grep -qF "set('cipi_go_cache', '{{deploy_path}}/.cache/cipi-go');" <<< "$gr" \
     && pass "…a build at low priority, its two caches outside the releases and outside shared/ (what a backup takes), the toolchain go.mod asks for followed" || fail "go build line"
 grep -q 'sudo -n /usr/local/bin/cipi-node-switch blog {{release_path}}' <<< "$gr" && grep -q './bin/app migrate --force' <<< "$gr" && grep -q './bin/app schedule:interrupt' <<< "$gr" && pass "…the switch, migrate --force and schedule:interrupt are the binary's" || fail "go commands"
 ! grep -q 'cargo\|rust' <<< "$gr" && pass "…nothing of a Laravel Rust app's in it" || fail "rust in the go recipe: $(grep -n 'cargo\|rust' <<< "$gr" | head -3)"
@@ -381,6 +400,12 @@ gn=$(recipe_t go blog "{${GJ},\"deploy_migrate\":\"false\",\"go_ssr\":true,\"dep
 grep -q '    // migrations disabled (cipi app deploy-config blog --migrate)' <<< "$gn" && ! grep -q "^    'go:migrate',$" <<< "$gn" && grep -q '^// scheduler off' <<< "$gn" && ! grep -q "^after('deploy:symlink', 'go:scheduler');" <<< "$gn" \
     && grep -qF "set('cipi_go_ssr', true);" <<< "$gn" && grep -qF "set('cipi_go_ssr', false);" <<< "$gr" && grep -qF "set('cipi_build_timeout', 900);" <<< "$gn" && grep -qF "set('keep_releases', 3);" <<< "$gn" \
     && pass "--no-migrate, scheduler off, --ssr and the deploy-config clocks: in the recipe" || fail "go recipe options: $(grep -n 'cipi_go_ssr\|migrat\|scheduler\|keep_releases' <<< "$gn" | head)"
+gm=$(recipe_t go blog "{${GJ},\"go_main\":\"./cmd/server\"}")
+grep -qF "set('cipi_go_main', './cmd/server');" <<< "$gm" && pass "cipi app edit --go-main=./cmd/server: the package the recipe builds, and asks the go command about" || fail "recipe go-main: $(grep -n cipi_go_main <<< "$gm" | head -3)"
+for bad in '../../etc' './a/../b' '/abs' './x");system("id' './a|b' './a b'; do
+    grep -qF "set('cipi_go_main', '.');" <<< "$(recipe_t go blog "{${GJ},\"go_main\":$(jq -n --arg v "$bad" '$v')}")" || fail "recipe took go_main ${bad}"
+done
+pass "…a main package in apps.json that is not a directory of the repository is not written into the recipe: the root is built"
 if command -v php >/dev/null 2>&1; then
     for r in gr gn; do printf '%s\n' "${!r}" > "${TMP}/${r}.php"; php -n -l "${TMP}/${r}.php" >/dev/null 2>&1 || fail "${r} recipe: php -l"; done
     pass "both recipes: php -l"
@@ -524,6 +549,117 @@ GOEOF
     envf ''; o=$(dep "$GX/deploy.php" "$H/releases/1" go:driver)
     [[ "$o" == "TASK-OK go:driver" ]] && pass "no DATABASE_URL (--no-db): nothing to check" || fail "go:driver no url: ${o}"
     envf 'DATABASE_URL=mongodb://x'; [[ "$(dep "$GX/deploy.php" "$H/releases/1" go:driver)" == "TASK-OK go:driver" ]] && pass "a URL of an engine Laravel has no driver for is the app's own business" || fail "go:driver other scheme"
+    envf 'DATABASE_URL=mariadb://blog:P@127.0.0.1:3306/blog'
+    [[ "$(dep "$GX/deploy.php" "$H/releases/1" go:driver)" == *"Cipi could not add it to this build (there is no bootstrap/app.go in the repository)"* ]] \
+        && pass "…and says why it did not add the driver itself: no bootstrap/app.go in this repository" || fail "go:driver why"
+    # The driver added to the build. A repository laid out as Laravel's
+    # skeleton — bootstrap/app.go with the Drivers list — whose modules come
+    # from a proxy that is a folder: go.laravel.com v0.2.0, with its three
+    # drivers, the mysql one built from another module (as the real one is
+    # built from github.com/go-sql-driver/mysql), which the app's go.mod and
+    # go.sum do not have. What the go command does with it is the go command's.
+    GP="$GX/proxy"; mkdir -p "$GP" "$GX/psrc"
+    gomod() {   # <module> <version> <source dir> [proxy dir]
+        local m="$1" v="$2" d="$3" out="${4:-$GP}/$1/@v" stage
+        mkdir -p "$out"; echo "$v" >> "$out/list"
+        printf '{"Version":"%s","Time":"2026-01-01T00:00:00Z"}\n' "$v" > "$out/$v.info"
+        cp "$d/go.mod" "$out/$v.mod"
+        stage=$(mktemp -d "${TMP}/stage.XXXXXX"); mkdir -p "$stage/$m@$v"; cp -r "$d/." "$stage/$m@$v/"
+        (cd "$stage" && zip -qr "$out/$v.zip" "$m@$v")
+    }
+    if command -v zip >/dev/null 2>&1; then
+        d="$GX/psrc/mysqldrv"; mkdir -p "$d"
+        printf 'module example.org/mysqldrv\n\ngo 1.21\n' > "$d/go.mod"; printf 'package mysqldrv\n\nconst Name = "mysqldrv"\n' > "$d/drv.go"
+        gomod example.org/mysqldrv v1.0.0 "$d"
+        d="$GX/psrc/laravel"; mkdir -p "$d/db/postgres" "$d/db/mysql" "$d/db/sqlite"
+        printf 'module go.laravel.com\n\ngo 1.21\n\nrequire example.org/mysqldrv v1.0.0\n' > "$d/go.mod"
+        printf 'package laravel\n\nimport "go.laravel.com/db"\n\ntype Options struct {\n\tDrivers []db.Driver\n\tHealth  string\n}\n' > "$d/laravel.go"
+        printf 'package db\n\ntype Driver struct{ Name string }\n' > "$d/db/db.go"
+        printf 'package postgres\n\nimport "go.laravel.com/db"\n\nvar Driver = db.Driver{Name: "postgres"}\n' > "$d/db/postgres/postgres.go"
+        printf 'package mysql\n\nimport (\n\t"example.org/mysqldrv"\n\t"go.laravel.com/db"\n)\n\nvar Driver = db.Driver{Name: "mysql+" + mysqldrv.Name}\n' > "$d/db/mysql/mysql.go"
+        printf 'package sqlite\n\nimport "go.laravel.com/db"\n\nvar Driver = db.Driver{Name: "sqlite"}\n' > "$d/db/sqlite/sqlite.go"
+        gomod go.laravel.com v0.2.0 "$d"
+        # A second proxy with Laravel's module alone: the mysql driver cannot be built from it.
+        gomod go.laravel.com v0.2.0 "$d" "$GX/proxy-short"
+        PX() { GOPROXY="file://${1}" GOSUMDB=off GOFLAGS= GONOSUMDB= GOPRIVATE= "${@:2}"; }
+        # <release> <the Drivers line(s)> [imports of the drivers] [main package dir]
+        skel() {
+            local d="$H/releases/$1" list="$2" imp="${3:-postgres}" main="${4:-.}" drv
+            mkdir -p "$d/bootstrap" "$d/$main"
+            printf 'module app\n\ngo 1.21\n' > "$d/go.mod"
+            {
+                printf 'package bootstrap\n\nimport (\n\tlaravel "go.laravel.com"\n\t"go.laravel.com/db"\n'
+                for drv in $imp; do printf '\t"go.laravel.com/db/%s"\n' "$drv"; done
+                printf ')\n\nfunc Options() laravel.Options {\n\treturn laravel.Options{\n\t\tHealth: "/up",\n\n%s\n\t}\n}\n' "$list"
+            } > "$d/bootstrap/app.go"
+            printf 'package main\n\nimport (\n\t"fmt"\n\t"os"\n\n\t"app/bootstrap"\n)\n\nfunc main() {\n\tif len(os.Args) > 1 && os.Args[1] == "drivers" {\n\t\tfor _, d := range bootstrap.Options().Drivers {\n\t\t\tfmt.Println(d.Name)\n\t\t}\n\t}\n}\n' > "$d/$main/main.go"
+            # go.mod and go.sum as `go mod tidy` leaves them in the repository.
+            (cd "$d" && PX "$GP" env GOMODCACHE="$GX/tidycache" GOCACHE="$GX/tidybuild" GOTOOLCHAIN=local go mod tidy >/dev/null 2>&1) || return 1
+            cp "$d/bootstrap/app.go" "$d/../app.go.$1"
+            ln -sfn "$H/shared/.env" "$d/.env"; ln -sfn "$H/shared/storage" "$d/storage"
+        }
+        skel 20 $'\t\tDrivers:    []db.Driver{postgres.Driver},'; envf 'DATABASE_URL=mariadb://blog:P@127.0.0.1:3306/blog'
+        ! grep -q mysqldrv "$H/releases/20/go.mod" "$H/releases/20/go.sum" && pass "Laravel's skeleton as a repository has it: postgres.Driver, and nothing of the mysql driver's module in go.mod or go.sum" || fail "skeleton fixture: $(cat "$H/releases/20/go.mod")"
+        o=$(PX "$GP" dep "$GX/deploy.php" "$H/releases/20" go:config go:driver); rc=$?
+        [[ $rc -eq 0 && "$o" == *"Database driver mysql — added to this build by Cipi (cipimysql.Driver in the Drivers list of this release's bootstrap/app.go): the repository lists postgres, and the database of this app is MariaDB."*'import "go.laravel.com/db/mysql" and list mysql.Driver in Drivers'*"TASK-OK go:driver"* ]] \
+            && pass "a mariadb:// URL with Laravel's skeleton: the mysql driver is added to this build, and the deploy log says so — and how to make it the repository's" || fail "go:driver add: rc=${rc} ${o} $(tail -n 5 "$GX/err" 2>/dev/null)"
+        grep -qxF 'import cipimysql "go.laravel.com/db/mysql" // added by Cipi to this release: the database of this server' "$H/releases/20/bootstrap/app.go" \
+            && grep -qF $'\t\tDrivers:    []db.Driver{cipimysql.Driver, postgres.Driver},' "$H/releases/20/bootstrap/app.go" \
+            && [[ "$(diff "$H/releases/app.go.20" "$H/releases/20/bootstrap/app.go" | grep -c '^[<>]')" == 4 ]] \
+            && pass "…in the release's bootstrap/app.go: one import under Cipi's name, the driver first in the list, nothing else touched" || fail "patched file: $(diff "$H/releases/app.go.20" "$H/releases/20/bootstrap/app.go")"
+        grep -q 'example.org/mysqldrv v1.0.0 // indirect' "$H/releases/20/go.mod" && grep -q '^example.org/mysqldrv v1.0.0 h1:' "$H/releases/20/go.sum" \
+            && pass "…go.mod and go.sum of the release have the module that driver is built from (go list -mod=mod: the go command's own bookkeeping)" || fail "go.mod after: $(cat "$H/releases/20/go.mod")"
+        o=$(PX "$GP" dep "$GX/deploy.php" "$H/releases/20" go:driver go:build); rc=$?
+        [[ $rc -eq 0 && "$o" == *"Database driver mysql"*"TASK-OK go:build"* && "$(cd "$H/releases/20" && ./bin/app drivers | paste -sd' ' -)" == "mysql+mysqldrv postgres" ]] \
+            && pass "…go:build: the binary has both drivers — the one for this server's database, and the repository's" || fail "build with added driver: rc=${rc} ${o} $(tail -n 5 "$GX/err")"
+        # In one run, as a deploy does it: the build gets -mod=mod from the step that added the driver.
+        skel 21 $'\t\tDrivers: []db.Driver{\n\t\t\tpostgres.Driver,\n\t\t},'
+        o=$(PX "$GP" dep "$GX/deploy.php" "$H/releases/21" go:config go:driver go:assets go:build); rc=$?
+        [[ $rc -eq 0 && "$o" == *"added to this build by Cipi"*"TASK-OK go:build"* && "$(cd "$H/releases/21" && ./bin/app drivers | paste -sd' ' -)" == "mysql+mysqldrv postgres" ]] \
+            && pass "a Drivers list written over several lines: added the same way, and the deploy builds in the one run" || fail "multi-line list: rc=${rc} ${o} $(tail -n 5 "$GX/err")"
+        skel 22 $'\t\tDrivers:    []db.Driver{postgres.Driver},'; envf 'DATABASE_URL=sqlite:storage/app/database.sqlite'
+        o=$(PX "$GP" dep "$GX/deploy.php" "$H/releases/22" go:driver go:build); rc=$?
+        [[ $rc -eq 0 && "$o" == *"Database driver sqlite — added to this build by Cipi (cipisqlite.Driver"*"the database of this app is SQLite"* && "$(cd "$H/releases/22" && ./bin/app drivers | paste -sd' ' -)" == "sqlite postgres" ]] \
+            && pass "a sqlite: URL: sqlite.Driver added the same way" || fail "sqlite add: rc=${rc} ${o}"
+        skel 23 $'\t\tDrivers:    []db.Driver{mysql.Driver},' mysql; envf 'DATABASE_URL=postgres://blog:P@127.0.0.1:5432/blog'
+        o=$(PX "$GP" dep "$GX/deploy.php" "$H/releases/23" go:driver go:build); rc=$?
+        [[ $rc -eq 0 && "$o" == *"Database driver postgres — added to this build by Cipi"*"the repository lists mysql, and the database of this app is PostgreSQL"* && "$(cd "$H/releases/23" && ./bin/app drivers | paste -sd' ' -)" == "postgres mysql+mysqldrv" ]] \
+            && pass "…and the other way round: a repository written for MySQL on a PostgreSQL database" || fail "postgres add: rc=${rc} ${o}"
+        # Where it cannot: the file as the repository has it, and the deploy stopped.
+        envf 'DATABASE_URL=mariadb://blog:P@127.0.0.1:3306/blog'
+        skel 24 $'\t\tDrivers:    drivers(),'; printf '\nfunc drivers() []db.Driver { return []db.Driver{postgres.Driver} }\n' >> "$H/releases/24/bootstrap/app.go"; cp "$H/releases/24/bootstrap/app.go" "$H/releases/app.go.24"
+        o=$(PX "$GP" dep "$GX/deploy.php" "$H/releases/24" go:driver); rc=$?
+        [[ $rc -ne 0 && "$o" == *"TASK-FAIL go:driver: The database of this app is MariaDB"*'Cipi could not add it to this build (bootstrap/app.go has no "Drivers: []db.Driver{…}" list)'*'import "go.laravel.com/db/mysql" and list mysql.Driver in Drivers'* ]] \
+            && cmp -s "$H/releases/app.go.24" "$H/releases/24/bootstrap/app.go" && pass "a Drivers list that is not written out in bootstrap/app.go (a function's result): not guessed at — the deploy stops, saying why and what to write, the file untouched" || fail "no literal list: rc=${rc} ${o}"
+        skel 25 $'\t\tDrivers:    []db.Driver{postgres.Driver},'; printf '\nvar other = laravel.Options{\n\tDrivers: []db.Driver{postgres.Driver},\n}\n' >> "$H/releases/25/bootstrap/app.go"; cp "$H/releases/25/bootstrap/app.go" "$H/releases/app.go.25"
+        o=$(PX "$GP" dep "$GX/deploy.php" "$H/releases/25" go:driver); rc=$?
+        [[ $rc -ne 0 && "$o" == *"Cipi could not add it to this build (bootstrap/app.go has more than one Drivers list)"* ]] && cmp -s "$H/releases/app.go.25" "$H/releases/25/bootstrap/app.go" \
+            && pass "…two Drivers lists in the file: which one is not Cipi's to choose" || fail "two lists: rc=${rc} ${o}"
+        skel 26 $'\t\tDrivers:    []db.Driver{postgres.Driver},'
+        sed "s#{{deploy_path}}/.cache/cipi-go#${GX}/cache-short#" "$GX/deploy.php" > "$GX/deploy-short.php"
+        o=$(PX "$GX/proxy-short" dep "$GX/deploy-short.php" "$H/releases/26" go:driver); rc=$?
+        [[ $rc -ne 0 && "$o" == *"Cipi could not add it to this build (the go command did not build with it"*"mysqldrv"* ]] && cmp -s "$H/releases/app.go.26" "$H/releases/26/bootstrap/app.go" \
+            && pass "the go command does not take it (the module the driver is built from cannot be had): bootstrap/app.go is put back as the repository has it, the deploy stops with go's own words" || fail "go refuses: rc=${rc} ${o}"
+        ! ls "$H/releases/26/bootstrap/" | grep -qv '^app\.go$' && pass "…and nothing of Cipi's is left beside it" || fail "left: $(ls "$H/releases/26/bootstrap/")"
+        # The main package somewhere else than the root.
+        printf '%s\n' "$gm" | sed "s#/opt/cipi/go/bin#${GX}/tc#g" > "$GX/deploy-main.php"
+        skel 27 $'\t\tDrivers:    []db.Driver{postgres.Driver},' postgres cmd/server; envf 'DATABASE_URL=mariadb://blog:P@127.0.0.1:3306/blog'
+        o=$(PX "$GP" dep "$GX/deploy-main.php" "$H/releases/27" go:config go:driver go:build); rc=$?
+        [[ $rc -eq 0 && "$o" == *"added to this build by Cipi"*"bin/app ← go build ./cmd/server"*"TASK-OK go:build"* && "$(cd "$H/releases/27" && ./bin/app drivers | paste -sd' ' -)" == "mysql+mysqldrv postgres" ]] \
+            && pass "--go-main=./cmd/server: that package is the one asked about and built — bin/app, started from the release as ever" || fail "go-main build: rc=${rc} ${o} $(tail -n 5 "$GX/err")"
+        o=$(PX "$GP" dep "$GX/deploy.php" "$H/releases/27" go:build 2>&1); rc=$?
+        [[ $rc -ne 0 ]] && pass "…the same repository without --go-main does not build: there is no program in its root" || fail "root build of a cmd/ repository: ${o}"
+        skel 28 $'\t\tDrivers:    []db.Driver{postgres.Driver},'; envf ''
+        o=$(PX "$GP" dep "$GX/deploy-main.php" "$H/releases/28" go:build); rc=$?
+        [[ $rc -ne 0 && "$o" == *"TASK-FAIL go:build: The main package of this app is ./cmd/server and the repository has no such directory"*"cipi app edit blog --go-main=<directory>"* ]] \
+            && pass "--go-main names a directory the repository does not have: said, with the command" || fail "go-main missing: ${o}"
+        mkdir -p "$H/releases/28/cmd/server"; printf 'package server\n\nfunc X() int { return 1 }\n' > "$H/releases/28/cmd/server/x.go"
+        o=$(PX "$GP" dep "$GX/deploy-main.php" "$H/releases/28" go:build); rc=$?
+        [[ $rc -ne 0 && "$o" == *"TASK-FAIL go:build: The build left no program in bin/app: ./cmd/server is not a main package"* ]] && pass "…or one that is a library: said" || fail "go-main library: ${o}"
+        envf 'DATABASE_URL=postgres://blog:P@127.0.0.1:5432/blog'
+    else
+        pass "(no zip here: the driver added to the build not run)"
+    fi
     # The build.
     envf 'DATABASE_URL=postgres://blog:P@127.0.0.1:5432/blog'
     o=$(dep "$GX/deploy.php" "$H/releases/1" go:build go:migrate)
@@ -532,6 +668,14 @@ GOEOF
     [[ "$(cat "$H/shared/storage/ran" 2>/dev/null)" == "migrate --force" ]] && pass "go:migrate: bin/app migrate --force, from the release (storage/ and .env are next to it)" || fail "go:migrate: $(cat "$H/shared/storage/ran" 2>/dev/null)"
     o=$(dep "$GX/deploy.php" "$H/releases/2" go:build)
     [[ "$o" == *"TASK-OK go:build"* ]] && ! cmp -s "$H/releases/1/bin/app" "$H/releases/2/bin/app" && pass "the next release: its own binary — a rollback has the old one" || fail "second build: ${o}"
+    mkdir -p "$GX/goroot/bin"; ln -sfn "$(command -v go)" "$GX/goroot/bin/go"; ln -sfn "$H/releases/1" "$H/current"
+    WANT=$(GOTOOLCHAIN=local go env GOVERSION | sed 's/^go//')
+    bw() { GOR="$GX/goroot" GSL 'eval "$(declare -f go_app_built_with | sed "s|/home/|'"${AH}"'/|g")"; '"$1"; }
+    [[ -n "$WANT" && "$(bw 'go_app_built_with blog')" == "$WANT" ]] && pass "the Go an app is running on: read from the binary being served (go version <file>), as the app user" || fail "built with: $(bw 'go_app_built_with blog') want ${WANT}"
+    [[ -z "$(bw 'go_app_built_with nobody')" ]] && pass "…an app with no release yet: nothing" || fail "built with, no release"
+    echo '{"blog":{"node_framework":"laravel-go","go_queue":true}}' > "$F/apps.json"
+    j=$(bw '_go_status_cmd --json'); o=$(bw '_go_status_cmd')
+    [[ "$(jq -r '.apps[0].built_with' <<< "$j")" == "$WANT" && "$o" == *"blog"*"running on Go ${WANT}"* ]] && pass "…cipi go status says it for each app, and --json has it as built_with" || fail "status built_with: ${j} ${o}"
     mkdir -p "$H/releases/5"; printf 'module app\n\ngo 1.21\n' > "$H/releases/5/go.mod"; printf 'package thing\n\nfunc X() int { return 1 }\n' > "$H/releases/5/x.go"
     o=$(dep "$GX/deploy.php" "$H/releases/5" go:build); rc=$?
     [[ $rc -ne 0 && "$o" == *"TASK-FAIL go:build: The build left no program in bin/app: the main package (main.go) has to be in the repository root"* ]] \
@@ -576,18 +720,22 @@ c=$(cat "$A")
 grep -q '\[\[ "${ARG_go:-}" == "true" || "${ARG_framework:-}" == "laravel-go" \]\] && is_go=true' <<< "$c" && grep -q 'ARG_node="ssr"; ARG_framework="laravel-go"' <<< "$c" && grep -q '"go|Laravel Go (beta)' <<< "$c" \
     && grep -q -- '--go cannot be combined with --custom, --octane, --wordpress or --symfony' <<< "$c" && grep -q -- '--go cannot be combined with --rust' <<< "$c" \
     && pass "cipi app create --go (or --framework=laravel-go): the Node SSR family with the laravel-go framework; in the wizard; not with another type" || fail "app create --go"
-grep -q 'go_install || exit 1' "$A" && grep -q 'go_env "$app_user" "$url_host" "$env_label" "$app_key" "$go_db_url" "$go_ssr"' "$A" && grep -q 'shared/storage/{app/{public,private},framework/sessions,logs}' "$A" \
+grep -q 'go_install || exit 1' "$A" && grep -q 'go_env "$app_user" "$url_host" "$env_label" "$app_key" "$go_db_url" "$go_ssr" "$go_ssr_port"' "$A" && grep -q 'shared/storage/{app/{public,private},framework/sessions,logs}' "$A" \
     && grep -q '_create_deployer_config_from_template "go"' "$A" && grep -q 'go_crontab_write "$app_user" "$php_ver"' "$A" && grep -q 'go_bashrc "$app_user" "$NODE_OPT_VERSION" "$php_ver"' "$A" \
-    && grep -q 'app_set_json "$app_user" go_queue "$go_queue"' "$A" && grep -q 'app_set_json "$app_user" go_scheduler "$go_scheduler"' "$A" && grep -q '\[\[ "$go_ssr" == true \]\] && app_set_json "$app_user" go_ssr true' "$A" \
-    && pass "…toolchain first, then .env (written as the app user), the storage/ of Laravel's skeleton, the go recipe, the crontab, the shell, the worker and scheduler in the entry" || fail "app create go steps"
+    && grep -q 'app_set_json "$app_user" go_queue "$go_queue"' "$A" && grep -q 'app_set_json "$app_user" go_scheduler "$go_scheduler"' "$A" && grep -q 'app_set_json "$app_user" go_ssr_port "$go_ssr_port"' "$A" && grep -q '\[\[ -n "$go_main" \]\] && app_set "$app_user" go_main "$go_main"' "$A" \
+    && pass "…toolchain first, then .env (written as the app user), the storage/ of Laravel's skeleton, the go recipe, the crontab, the shell, the worker, the scheduler, the SSR port and the main package in the entry" || fail "app create go steps"
+grep -q 'go_ssr_port=$(go_ssr_allocate_port) || { error "No free port for Inertia SSR' "$A" && grep -q 'NODE_OPT_BUILD="$GO_SSR_BUILD"' "$A" && ! grep -q 'go_ssr_holder' "$A" \
+    && pass "cipi app create --go --ssr: a port of the app's own (no other app is asked to give SSR up), and the build that writes the bundle" || fail "create ssr"
+grep -q 'go_main_valid "${ARG_go_main}" || { error "--go-main is a directory of the repository, as go build takes it: ./cmd/server"; exit 1; }' "$A" \
+    && grep -q 'error "--go-main is for Laravel Go apps (--go)"; exit 1' "$A" && pass "cipi app create --go --go-main=./cmd/server: checked, and refused on another type" || fail "create go-main"
 [[ "$(grep -c 'deploy_timeout_set "$app_user" build 3600' "$A")" == 1 && "$(grep -c 'cipi-rust-toolchain ${app_user} \*' "$A")" == 1 ]] \
     && grep -q 'app_set "$app_user" deploy_migrate "false"' <<< "$(sed -n '/^        if \[\[ "$is_go" == true \]\]; then$/,/^        fi$/p' "$A")" \
     && pass "…no hour-long build clock and no toolchain helper in sudoers: those are a Laravel Rust app's; migrations off without a database, as for it" || fail "go create extras"
 grep -q 'elif \[\[ "$app_type" == "wordpress" || "$app_type" == "symfony" || "$is_rust" == true || "$is_go" == true \]\]; then' <<< "$c" && grep -q 'Git repository is required for Laravel Go apps' <<< "$c" \
     && grep -q '\[\[ "$is_rust" == true || "$is_go" == true \]\] && app_key=$(generate_app_key)' <<< "$c" \
     && pass "…a database named after the app by default, a repository required, an APP_KEY of the kind Laravel reads" || fail "go create defaults"
-grep -q 'm.Proxies = \[\]string{\\"127.0.0.1\\"} in bootstrap/app.go' "$A" && grep -q "Laravel's skeleton lists postgres.Driver only: in bootstrap/app.go import" "$A" \
-    && pass "the create summary: the proxy to trust, and on MariaDB the driver the repository has to list" || fail "create summary"
+grep -q 'm.Proxies = \[\]string{\\"127.0.0.1\\"} in bootstrap/app.go' "$A" && grep -q "Laravel's skeleton lists postgres.Driver only: a deploy adds \${go_drv}.Driver to the build" "$A" \
+    && pass "the create summary: the proxy to trust, and on MariaDB the driver a deploy adds to the build" || fail "create summary"
 grep -q -- '--no-queue, --no-scheduler and --ssr are for Laravel Rust and Laravel Go apps (--rust, --go)' "$A" && pass "--no-queue, --no-scheduler and --ssr on another type: refused, naming the two" || fail "flags refused"
 # The engine of the database made with it.
 ENG() {   # <pgsql installed: yes|no> <server default> <is_go> [--engine value] → the engine chosen
@@ -642,22 +790,45 @@ o=$(G 'app_edit gopher --scheduler=on --queue=off')
     && pass "cipi app edit --queue=off --scheduler=on: go_queue and go_scheduler in the entry, the recipe written again" || fail "edit queue/scheduler: ${o} $(J '.gopher')"
 grep -q '# Laravel Go scheduler' "$F/crontab" && grep -qx '\* \* \* \* \* cd /home/gopher/current && ./bin/app schedule:run >> /dev/null 2>&1' "$F/crontab" && pass "…the crontab has schedule:run" || fail "edit crontab: $(cat "$F/crontab")"
 jq -e '.framework == "laravel-go" and .queue == false' "${TMP}/nstate/gopher.json" >/dev/null && pass "…the state file the switch reads follows" || fail "edit state: $(cat "${TMP}/nstate/gopher.json")"
-o=$(G 'app_edit gopher --ssr=on'); rc=$?
-[[ $rc -ne 0 && "$o" == *"Inertia SSR is on for 'rusty'"*"port 13714"*"cipi app edit rusty --ssr=off"* && "$(J '.gopher.go_ssr // "unset"')" == "unset" ]] \
-    && pass "cipi app edit --ssr=on while a Laravel Rust app has Inertia SSR: refused — one port, one app, of the two kinds" || fail "ssr held by rust: rc=${rc} ${o}"
-G 'app_edit rusty --ssr=off' >/dev/null
-o=$(G 'app_edit gopher --ssr=on')
-[[ "$o" == *"Inertia SSR → on"* && "$(J '.gopher | "\(.go_ssr) \(.node_build)"')" == "true npm run build:ssr" && "$(J '.rusty | "\(.rust_ssr) \(.node_build)"')" == "false npm run build" ]] \
-    && pass "…once that one gives it up: on, and the frontend build becomes the one that writes the bundle (the Laravel Rust app's went back to the plain one)" || fail "ssr on: ${o} $(J '.gopher.node_build') $(J '.rusty.node_build')"
-o=$(G 'app_edit rusty --ssr=on'); rc=$?
-[[ $rc -ne 0 && "$o" == *"Inertia SSR is on for 'gopher'"* ]] && pass "…and now the Laravel Rust app is the one refused" || fail "ssr held by go: ${o}"
-o=$(G 'app_edit gopher --ssr=off'); [[ "$(J '.gopher | "\(.go_ssr) \(.node_build)"')" == "false npm run build" ]] && pass "--ssr=off: off, the plain build again" || fail "ssr off: ${o}"
+mkdir -p "${TMP}/eh/gopher/shared"; printf 'APP_NAME=gopher\nINERTIA_SSR=false\n' > "${TMP}/eh/gopher/shared/.env"
+GE_() { G 'eval "$(declare -f app_edit | sed "s|/home/|'"${TMP}"'/eh/|g")"; '"$1"; }
+o=$(GE_ 'app_edit gopher --ssr=on'); rc=$?
+[[ $rc -eq 0 && "$o" == *"Inertia SSR → on (node bootstrap/ssr/app.js, INERTIA_SSR=true, INERTIA_SSR_URL=http://127.0.0.1:13800)"* && "$(J '.gopher | "\(.go_ssr) \(.go_ssr_port) \(.node_build)"')" == "true 13800 npm run build:ssr" \
+    && "$(J '.rusty | "\(.rust_ssr) \(.node_build)"')" == "true npm run build:ssr" ]] \
+    && pass "cipi app edit --ssr=on while a Laravel Rust app has Inertia SSR: on, with a port of its own — the Laravel Rust app keeps Inertia's, and its SSR" || fail "ssr beside rust: rc=${rc} ${o} $(J '.gopher')"
+grep -qx 'INERTIA_SSR=true' "${TMP}/eh/gopher/shared/.env" && grep -qx 'INERTIA_SSR_URL=http://127.0.0.1:13800' "${TMP}/eh/gopher/shared/.env" && grep -qx 'APP_NAME=gopher' "${TMP}/eh/gopher/shared/.env" \
+    && pass "…the app's .env says where its SSR server is (INERTIA_SSR_URL), and nothing else of it changed" || fail "ssr env file: $(cat "${TMP}/eh/gopher/shared/.env")"
+jq -e '.ssr == true and .ssr_port == "13800"' "${TMP}/nstate/gopher.json" >/dev/null && pass "…the state file the switch reads has the port" || fail "ssr state: $(cat "${TMP}/nstate/gopher.json")"
+jq '.gopher2 = (.gopher | .user = "gopher2" | del(.go_ssr, .go_ssr_port) | .node_ports = [3110,3111] | .node_build = "npm run build")' "${TMP}/cfg/apps.json" > "${TMP}/cfg/apps.n" && mv "${TMP}/cfg/apps.n" "${TMP}/cfg/apps.json"
+o=$(GE_ 'app_edit gopher2 --ssr=on'); rc=$?
+[[ $rc -eq 0 && "$(J '.gopher2 | "\(.go_ssr) \(.go_ssr_port)"')" == "true 13801" && "$(J '.gopher.go_ssr_port')" == "13800" ]] \
+    && pass "a second Laravel Go app with SSR on: the next port — any number of them, none in another's way" || fail "second go ssr: rc=${rc} ${o} $(J '.gopher2')"
+o=$(GE_ 'app_edit gopher --ssr=off'); [[ "$(J '.gopher | "\(.go_ssr) \(.node_build) \(.go_ssr_port)"')" == "false npm run build 13800" ]] && grep -qx 'INERTIA_SSR=false' "${TMP}/eh/gopher/shared/.env" \
+    && pass "--ssr=off: off, the plain build again; the port stays the app's for the next time" || fail "ssr off: ${o} $(J '.gopher')"
+o=$(GE_ 'app_edit gopher --ssr=on'); [[ "$(J '.gopher.go_ssr_port')" == "13800" ]] && pass "…on again: the same port" || fail "ssr on again: $(J '.gopher.go_ssr_port')"
+jq '.rusty2 = (.rusty | .user = "rusty2" | del(.rust_ssr) | .node_ports = [3120,3121])' "${TMP}/cfg/apps.json" > "${TMP}/cfg/apps.n" && mv "${TMP}/cfg/apps.n" "${TMP}/cfg/apps.json"
+o=$(GE_ 'app_edit rusty2 --ssr=on'); rc=$?
+[[ $rc -ne 0 && "$o" == *"Inertia SSR is on for 'rusty'"*"127.0.0.1:13714"*"cipi app edit rusty --ssr=off"* ]] && pass "a second Laravel Rust app is still refused, as before: that framework has no setting for another address" || fail "second rust ssr: rc=${rc} ${o}"
+GE_ 'app_edit rusty --ssr=off' >/dev/null; o=$(GE_ 'app_edit rusty2 --ssr=on'); rc=$?
+[[ $rc -eq 0 && "$(J '.rusty2.rust_ssr')" == "true" && "$(J '.rusty2 | has("go_ssr_port")')" == "false" ]] && pass "…and takes it once the first gives it up — with two Laravel Go apps rendering on the server: they are not in its way" || fail "rust ssr beside go: rc=${rc} ${o}"
+apps_reset
+# --go-main
+o=$(G 'app_edit gopher --go-main=./cmd/server')
+[[ "$o" == *"Main package → ./cmd/server"*"RECIPE gopher"*"Takes effect on the next deploy"* && "$(J '.gopher.go_main')" == "./cmd/server" ]] && pass "cipi app edit --go-main=./cmd/server: in the entry, the recipe written again" || fail "go-main: ${o}"
+for bad in '../x' './a/../b' '/etc' 'cmd/server' './cmd/server/' './a b' './a;b' './a//b' './$x'; do
+    o=$(G 'app_edit gopher "--go-main=$1"' "$bad"); rc=$?
+    [[ $rc -ne 0 && "$o" == *"--go-main is a directory of the repository"* && "$(J '.gopher.go_main')" == "./cmd/server" ]] || fail "go-main accepted: ${bad} → ${o}"
+done
+pass "…a path that leaves the repository, is absolute, or has anything a shell would read: refused"
+o=$(G 'app_edit gopher --go-main=.'); [[ "$o" == *"Main package → . (the repository root)"* && "$(J '.gopher | has("go_main")')" == "false" ]] && pass "--go-main=. : the repository root again" || fail "go-main root: ${o}"
+o=$(G 'app_edit rusty --go-main=./cmd/x'); rc=$?
+[[ $rc -ne 0 && "$o" == *"--go-main is for Laravel Go apps: 'rusty' is a Laravel Rust app"* ]] && pass "--go-main on a Laravel Rust app: refused (its binary is a target of Cargo.toml)" || fail "go-main on rust: ${o}"
 o=$(G 'app_edit gopher --rust-bin=server'); rc=$?
-[[ $rc -ne 0 && "$o" == *"--rust-bin is for Laravel Rust apps: 'gopher' is a Laravel Go app"* && "$(J '.gopher.rust_bin // "unset"')" == "unset" ]] && pass "--rust-bin on a Laravel Go app: refused (its binary is the main package of the repository)" || fail "rust-bin on go: ${o}"
+[[ $rc -ne 0 && "$o" == *"--rust-bin is for Laravel Rust apps: 'gopher' is a Laravel Go app"*"--go-main"* && "$(J '.gopher.rust_bin // "unset"')" == "unset" ]] && pass "--rust-bin on a Laravel Go app: refused (its binary is a main package of the repository: --go-main)" || fail "rust-bin on go: ${o}"
 o=$(G 'app_edit front --queue=on'); rc=$?
 [[ $rc -ne 0 && "$o" == *"--queue, --scheduler and --ssr are for Laravel Rust and Laravel Go apps"* ]] && pass "--queue on a Node app: refused" || fail "queue on node: ${o}"
 o=$(G 'app_edit gopher --start="node x"'); rc=$?
-[[ $rc -ne 0 && "$o" == *"'gopher' is a Laravel Go app: --node, --start and --output do not apply"*"--queue, --scheduler and --ssr"* ]] && pass "--start on a Laravel Go app: refused, with what it takes" || fail "start on go: ${o}"
+[[ $rc -ne 0 && "$o" == *"'gopher' is a Laravel Go app: --node, --start and --output do not apply"*"--queue, --scheduler, --ssr and --go-main"* ]] && pass "--start on a Laravel Go app: refused, with what it takes" || fail "start on go: ${o}"
 o=$(G 'app_edit rusty --rust-bin=server'); [[ "$o" == *"Binary → server"* && "$(J '.rusty.rust_bin')" == "server" ]] && pass "a Laravel Rust app still takes --rust-bin" || fail "rust-bin on rust: ${o}"
 apps_reset
 o=$(G 'app_show gopher')
@@ -695,14 +866,50 @@ grep -q 'Reverb is only for Laravel, Laravel Rust and Laravel Go apps' <<< "$r" 
 grep -q 'if \[\[ -n "$(app_binary_kind "$app")" \]\] && declare -f _nginx_reverb_location_block' "${LIB}/node.sh" && pass "…its vhost sends /app and /apps to the Reverb port, as a Laravel Rust app's does" || fail "reverb vhost"
 grep -q 'if \[\[ -n "$(app_binary_kind "$app")" && -e "/home/${app}/current" \]\]; then' <<< "$(fn app.sh app_edit)" && pass "a new domain restarts it on the idle slot: it answers for the host of APP_URL only" || fail "domain restart"
 
-echo "--- Inertia SSR: one app of the server, of the two kinds"
-echo '{"blog":{"node_framework":"laravel-go","go_ssr":true},"rusty":{"node_framework":"laravel-rust"},"api":{"node_framework":"laravel-go"}}' > "$F/apps.json"
-[[ "$(GSL 'go_ssr_holder')" == "blog" && -z "$(GSL 'go_ssr_holder blog')" && "$(GSL 'rust_ssr_holder')" == "blog" && "$(GSL 'rust_ssr_holder rusty')" == "blog" ]] \
-    && pass "a Laravel Go app has it: a second Laravel Go app and a Laravel Rust app both find it taken" || fail "holder go: $(GSL 'go_ssr_holder') $(GSL 'rust_ssr_holder')"
-echo '{"blog":{"node_framework":"laravel-go"},"rusty":{"node_framework":"laravel-rust","rust_ssr":true}}' > "$F/apps.json"
-[[ "$(GSL 'go_ssr_holder blog')" == "rusty" && -z "$(GSL 'rust_ssr_holder rusty')" ]] && pass "a Laravel Rust app has it: a Laravel Go app finds it taken" || fail "holder rust: $(GSL 'go_ssr_holder blog')"
-[[ "$(GSL 'go_ssr_taken_msg rusty')" == *"Inertia SSR is on for 'rusty'"*"port 13714"*"cipi app edit rusty --ssr=off"* ]] && pass "…and is told which app, which port, and the command that frees it" || fail "taken msg"
-grep -q 'go_ssr_app=$(go_ssr_holder)' "$A" && grep -q 'NODE_OPT_BUILD="$GO_SSR_BUILD"' "$A" && pass "cipi app create --go --ssr asks the same, and builds with npm run build:ssr" || fail "create ssr"
+echo "--- Inertia SSR: a port for each Laravel Go app; Inertia's own for the one Laravel Rust app"
+echo '{"blog":{"node_framework":"laravel-go","go_ssr":true,"go_ssr_port":13800},"rusty":{"node_framework":"laravel-rust"},"api":{"node_framework":"laravel-go","go_ssr_port":13802},"old":{"node_framework":"laravel-go","go_ssr":true}}' > "$F/apps.json"
+[[ "$(GSL 'go_ssr_allocate_port')" == "13801" ]] && pass "the port of a new SSR server: the first one free in 13800–13899 (an app's port stays its own while SSR is off)" || fail "allocate: $(GSL 'go_ssr_allocate_port')"
+[[ "$(GSL 'go_ssr_url 13801')" == "http://127.0.0.1:13801" ]] && pass "…its address, as INERTIA_SSR_URL takes it" || fail "ssr url"
+[[ -z "$(GSL 'rust_ssr_holder')" && -z "$(GSL 'rust_ssr_holder rusty')" ]] && pass "Laravel Go apps with SSR on do not hold the port a Laravel Rust app needs" || fail "rust holder sees go: $(GSL 'rust_ssr_holder')"
+echo '{"blog":{"node_framework":"laravel-go","go_ssr":true,"go_ssr_port":13800},"rusty":{"node_framework":"laravel-rust","rust_ssr":true},"crab":{"node_framework":"laravel-rust"}}' > "$F/apps.json"
+[[ "$(GSL 'rust_ssr_holder crab')" == "rusty" && -z "$(GSL 'rust_ssr_holder rusty')" ]] && pass "…a Laravel Rust app with SSR on still does, for another Laravel Rust app" || fail "rust holder: $(GSL 'rust_ssr_holder crab')"
+! grep -q 'go_ssr' "${LIB}/rust.sh" && cmp -s "${LIB}/rust.sh" <(git -C "$ROOT" show f3027fe:lib/rust.sh 2>/dev/null) 2>/dev/null \
+    && pass "lib/rust.sh is the file the previous version shipped: nothing of a Laravel Rust app changed" \
+    || { ! grep -q 'go_ssr' "${LIB}/rust.sh" && pass "lib/rust.sh knows nothing of Laravel Go's SSR (not a git checkout: not compared with the previous version)" || fail "rust.sh changed"; }
+! grep -q 'go_ssr_holder\|go_ssr_taken_msg' "${LIB}"/*.sh "${ROOT}/cipi" && pass "the one-app-of-the-two-kinds rule is gone from the code" || fail "holder left: $(grep -ln 'go_ssr_holder' "${LIB}"/*.sh)"
+# The preload: Node, a server that listens the way Inertia's does.
+if command -v node >/dev/null 2>&1; then
+    PL="${LIB}/cipi-ssr-port.cjs"; ST="${TMP}/ssrt"; mkdir -p "$ST"
+    cat > "$ST/obj.mjs" <<'JS'
+import { createServer } from 'node:http';
+const server = createServer((req, res) => res.end('ok'));
+server.listen({ port: 13714, host: '0.0.0.0' }, () => { const a = server.address(); console.log(a.address + ':' + a.port); server.close(); });
+JS
+    cat > "$ST/num.cjs" <<'JS'
+const server = require('http').createServer((req, res) => res.end('ok'));
+server.listen(13714, () => { const a = server.address(); console.log(a.address + ':' + a.port); server.close(); });
+JS
+    cat > "$ST/numhost.cjs" <<'JS'
+const server = require('http').createServer((req, res) => res.end('ok'));
+server.listen('13714', '0.0.0.0', 511, () => { const a = server.address(); console.log(a.address + ':' + a.port); server.close(); });
+JS
+    cat > "$ST/sock.cjs" <<'JS'
+const server = require('net').createServer();
+server.listen({ path: process.argv[2] }, () => { console.log(server.address()); server.close(); });
+JS
+    SP=$(( 13800 + RANDOM % 90 ))
+    [[ "$(CIPI_SSR_PORT=$SP node --require "$PL" "$ST/obj.mjs" 2>&1)" == "127.0.0.1:${SP}" ]] \
+        && pass "the preload: a server that listens as Inertia's does — { port: 13714, host: '0.0.0.0' } — is on 127.0.0.1 and the app's port" || fail "preload obj: $(CIPI_SSR_PORT=$SP node --require "$PL" "$ST/obj.mjs" 2>&1)"
+    [[ "$(CIPI_SSR_PORT=$SP node --require "$PL" "$ST/num.cjs" 2>&1)" == "127.0.0.1:${SP}" && "$(CIPI_SSR_PORT=$SP node --require "$PL" "$ST/numhost.cjs" 2>&1)" == "127.0.0.1:${SP}" ]] \
+        && pass "…listen(port) and listen(port, host, backlog) the same" || fail "preload num: $(CIPI_SSR_PORT=$SP node --require "$PL" "$ST/num.cjs" 2>&1) $(CIPI_SSR_PORT=$SP node --require "$PL" "$ST/numhost.cjs" 2>&1)"
+    [[ "$(CIPI_SSR_PORT=$SP node --require "$PL" "$ST/sock.cjs" "$ST/s.sock" 2>&1)" == "$ST/s.sock" ]] && pass "…a Unix socket is left where it is" || fail "preload sock: $(CIPI_SSR_PORT=$SP node --require "$PL" "$ST/sock.cjs" "$ST/s.sock" 2>&1)"
+    o=$(sed 's/13714/0/' "$ST/obj.mjs" > "$ST/free.mjs"; for v in "" abc 80 70000 13800.5; do CIPI_SSR_PORT="$v" node --require "$PL" "$ST/free.mjs" 2>&1 | cut -d: -f1; done | paste -sd' ' -)
+    [[ "$o" == "0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0" ]] && pass "…without a port, or with something that is not one (abc, 80, 70000): nothing is changed" || fail "preload no-op: ${o}"
+else
+    pass "(no node here: the preload not run)"
+fi
+grep -q 'install -m 644 cipi-install/lib/cipi-ssr-port.cjs /usr/local/share/cipi/ssr-port.cjs' "${ROOT}/setup.sh" && grep -q 'install -o root -g root -m 644 "${tmp}/lib/cipi-ssr-port.cjs" /usr/local/share/cipi/ssr-port.cjs' "${LIB}/self-update.sh" \
+    && grep -q '^SSR_PRELOAD="/usr/local/share/cipi/ssr-port.cjs"$' "${LIB}/cipi-node-switch.sh" && pass "the preload is installed by the installer and by an update, root's, where the switch looks for it" || fail "preload install"
 
 # ══ sync, previews ═══════════════════════════════════════════
 echo "--- cipi sync and cipi preview"
@@ -711,12 +918,16 @@ GE='{"user":"gopher","domain":"g.test","php":"8.5","custom":true,"runtime":"node
 [[ "$(SY '_sync_typed_kind "$1"' "$GE")" == "go" && "$(SY '_sync_typed_kind "$1"' '{"node_framework":"laravel-rust"}')" == "rust" && -z "$(SY '_sync_typed_kind "$1"' '{"runtime":"node","node_framework":"next"}')" ]] \
     && pass "cipi sync: a Laravel Go app is one of the typed apps (a plain Node app is still left out)" || fail "sync kind: $(SY '_sync_typed_kind "$1"' "$GE")"
 o=$(SY '_sync_typed_create_args "$1" go g.test https://github.com/a/b.git main 8.5' "$GE")
-ok=1; for want in --user=gopher --domain=g.test --repository=https://github.com/a/b.git --branch=main --php=8.5 --env=staging --db=gopher --engine=pgsql --go --no-scheduler --node-version=24 '--build=npm run build:ssr' --health-path=/healthz; do grep -qxF -- "$want" <<< "$o" || { ok=0; fail "sync create lacks ${want}"; }; done
+ok=1; for want in --user=gopher --domain=g.test --repository=https://github.com/a/b.git --branch=main --php=8.5 --env=staging --db=gopher --engine=pgsql --go --no-scheduler --ssr --node-version=24 '--build=npm run build:ssr' --health-path=/healthz; do grep -qxF -- "$want" <<< "$o" || { ok=0; fail "sync create lacks ${want}"; }; done
 [[ $ok -eq 1 ]] && ! grep -qxF -- '--no-queue' <<< "$o" && ! grep -q -- '--rust\|--docroot' <<< "$o" && pass "…imported with the same create: --go, its database and engine, worker and scheduler as they were, Node, build, health path" || fail "sync create args: ${o}"
 grep -qxF -- '--no-db' <<< "$(SY '_sync_typed_create_args "$1" go g.test r main 8.5' '{"user":"gopher","node_framework":"laravel-go","go_queue":true,"go_scheduler":true}')" && pass "…an app without a database: --no-db" || fail "sync no db"
 [[ "$(SY '_sync_typed_env_keys go')" == "DATABASE_URL" ]] && pass "…the .env keeps this server's DATABASE_URL" || fail "sync env keys"
-grep -q 'go_crontab_write "$app" "$php_ver" ;;' "${LIB}/sync.sh" && grep -q 'source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/go.sh"' "${LIB}/sync.sh" && grep -q "merged=\$(jq -c '.go_ssr = false' <<< \"\$merged\")" "${LIB}/sync.sh" \
-    && grep -q '( "$kind" == "rust" || "$kind" == "go" )' "${LIB}/sync.sh" && pass "…its state file, webhook, crontab and storage put back; Inertia SSR arrives off where an app here has it" || fail "sync overlay"
+grep -q 'go_crontab_write "$app" "$php_ver" ;;' "${LIB}/sync.sh" && grep -q 'source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/go.sh"' "${LIB}/sync.sh" && grep -q 'if go_port=$(go_ssr_port_ensure "$app"); then' "${LIB}/sync.sh" && grep -q '_env_set_or_add "${home}/shared/.env" INERTIA_SSR_URL "$(go_ssr_url "$go_port")"' "${LIB}/sync.sh" \
+    && grep -q '"node_ports", "go_ssr_port", "valkey_port"' "${LIB}/sync.sh" && grep -q 'if ($cur | has("go_ssr_port")) then . else del(.go_ssr_port) end' "${LIB}/sync.sh" \
+    && grep -q '( "$kind" == "rust" || "$kind" == "go" )' "${LIB}/sync.sh" && pass "…its state file, webhook, crontab and storage put back; Inertia SSR arrives on, on a port of this server (the source's is not carried), with its address in .env" || fail "sync overlay"
+o=$(SY '_sync_typed_create_args "$1" go g.test r main 8.5' '{"user":"gopher","node_framework":"laravel-go","go_queue":true,"go_scheduler":true,"go_main":"./cmd/server"}')
+grep -qxF -- '--go-main=./cmd/server' <<< "$o" && ! grep -qxF -- '--ssr' <<< "$o" && pass "…its main package comes with it; no --ssr for an app that had it off" || fail "sync go-main: ${o}"
+! grep -q -- '--go-main' <<< "$(SY '_sync_typed_create_args "$1" go g.test r main 8.5' '{"user":"gopher","node_framework":"laravel-go","go_main":"../../etc"}')" && pass "…a main package that is not a directory of the repository is not passed on" || fail "sync bad go-main"
 RUNP="${RUNA}"$'\nsource "$CIPI_LIB/git.sh"\nsource "$CIPI_LIB/server-domain.sh"\nsource "$CIPI_LIB/preview.sh"\n'
 P() { PATH="${B}:${PATH}" bash -c "${RUNP}"$'\n'"$1" P "${@:2}" 2>&1; }
 echo '{"server_domain":"cipi.example.com"}' > "${TMP}/cfg/server.json"
@@ -724,6 +935,10 @@ pa() { P '_preview_create_args "$1" pv123 "$1-x-ab12c.cipi.example.com" feature/
 o=$(pa gopher); ok=1
 for want in --go --user=pv123 --domain=gopher-x-ab12c.cipi.example.com --repository=https://github.com/laravel/go.git --branch=feature/x --public --health-path=/up --node-version=24 '--build=npm run build' --no-scheduler --engine=pgsql; do grep -qxF -- "$want" <<< "$o" || { ok=0; fail "go preview lacks ${want}"; }; done
 [[ $ok -eq 1 ]] && ! grep -qxF -- '--no-queue' <<< "$o" && ! grep -qxF -- '--rust' <<< "$o" && pass "cipi preview: a Laravel Go app's preview is a Laravel Go app — queue and scheduler as the app has them, its engine, its Node" || fail "go preview args: ${o}"
+! grep -qxF -- '--ssr' <<< "$o" && ! grep -q -- '--go-main' <<< "$o" && pass "…no --ssr and no --go-main for an app that has neither" || fail "preview extras: ${o}"
+jq '.gopher.go_ssr = true | .gopher.go_ssr_port = 13800 | .gopher.go_main = "./cmd/server"' "${TMP}/cfg/apps.json" > "${TMP}/cfg/apps.n" && mv "${TMP}/cfg/apps.n" "${TMP}/cfg/apps.json"
+o=$(pa gopher); grep -qxF -- '--ssr' <<< "$o" && grep -qxF -- '--go-main=./cmd/server' <<< "$o" && pass "…an app that renders on the server, from ./cmd/server: so does its preview, on a port of its own" || fail "preview ssr/main: ${o}"
+apps_reset
 grep -qxF -- '--no-db' <<< "$(pa gopher none)" && pass "…--db=none: no database is made" || fail "preview db none"
 grep -qxF -- '--rust' <<< "$(pa rusty)" && ! grep -qxF -- '--go' <<< "$(pa rusty)" && pass "…a Laravel Rust app's is still a Laravel Rust app" || fail "rust preview: $(pa rusty)"
 
@@ -749,7 +964,7 @@ o=$(PATH="${B}:${PATH}" bash "${C}/cipi" help 2>&1 | plain)
 grep -qE '^ +go status +The server' <<< "$o" && grep -qE '^ +go clean ' <<< "$o" && grep -qE '^ +app create --go +Laravel Go \(beta\)' <<< "$o" && pass "cipi help — the list of commands — has them" || fail "help index: $(grep -n ' go ' <<< "$o" | head -3)"
 grep -q 'go)         _maybe_cmd_help go "$@";         require_root; source "${CIPI_LIB}/go.sh";          go_command "$@" ;;' "${ROOT}/cipi" && pass "cipi go is a command, root's" || fail "dispatch"
 cp=$(cat "${LIB}/completion.sh")
-grep -q 'use node rust go alias' <<< "$cp" && grep -q -- '--go --rust --no-queue --no-scheduler --ssr' <<< "$cp" && grep -q 'sub="status install update remove clean"' <<< "$(grep -A3 '^        go)$' <<< "$cp")" \
+grep -q 'use node rust go alias' <<< "$cp" && grep -q -- '--go --go-main= --rust --no-queue --no-scheduler --ssr' <<< "$cp" && grep -q 'sub="status install update remove clean"' <<< "$(grep -A3 '^        go)$' <<< "$cp")" \
     && pass "completion: the command, its subcommands, --go on app create" || fail "completion"
 su=$(cat "${LIB}/cipi-api-sudoers.sh")
 grep -q '/usr/local/bin/cipi go status --json, \\' <<< "$su" && grep -q '/usr/local/bin/cipi go install, \\' <<< "$su" && grep -q '/usr/local/bin/cipi go update, \\' <<< "$su" && grep -q '/usr/local/bin/cipi go clean \*, \\' <<< "$su" \

@@ -82,6 +82,12 @@ case "$FRAMEWORK" in laravel-rust|laravel-go) BINARY=true ;; esac
 # app has on.
 ALL_SIDES=(queue ssr reverb); SIDES=()
 REVERB_PORT=$(st '.reverb_port // ""')
+# The port of the app's own Inertia SSR server (Laravel Go: lib/go.sh), and
+# the preload that makes the Node process listen on it. Without one — Laravel
+# Rust — the server listens where its bundle says, Inertia's 13714.
+SSR_PORT=$(st '.ssr_port // ""')
+[[ "$SSR_PORT" =~ ^[0-9]{4,5}$ ]] || SSR_PORT=""
+SSR_PRELOAD="/usr/local/share/cipi/ssr-port.cjs"
 if [[ "$BINARY" == true ]]; then
     EXTRA_ENV=",CIPI_NODE_FRAMEWORK=\"${FRAMEWORK}\""
     [[ "$(st '.queue // false')" == "true" ]] && SIDES+=(queue)
@@ -96,7 +102,8 @@ side_on() { local s; for s in ${SIDES[@]+"${SIDES[@]}"}; do [[ "$s" == "$1" ]] &
 side_start() {
     case "$1" in
         queue)  printf '%s queue:work' "$START" ;;
-        ssr)    printf 'node bootstrap/ssr/app.js' ;;
+        ssr)    if [[ -n "$SSR_PORT" ]]; then printf 'node --require %s bootstrap/ssr/app.js' "$SSR_PRELOAD"
+                else printf 'node bootstrap/ssr/app.js'; fi ;;
         reverb) printf '%s reverb:start --host=127.0.0.1 --port=%s' "$START" "$REVERB_PORT" ;;
     esac
 }
@@ -107,10 +114,15 @@ side_wait() {
 }
 side_label() {
     case "$1" in
-        queue) echo "queue:work" ;; ssr) echo "ssr :13714" ;; reverb) echo "port ${REVERB_PORT}" ;;
+        queue) echo "queue:work" ;; ssr) echo "ssr :${SSR_PORT:-13714}" ;; reverb) echo "port ${REVERB_PORT}" ;;
     esac
 }
 side_state() { supervisorctl status "${APP}-${1}" 2>/dev/null | awk '{print $2}' | grep . || echo -; }
+# What a program beside the slots gets in its environment besides the rest.
+side_env() {
+    [[ "$1" == ssr && -n "$SSR_PORT" ]] && printf ',CIPI_SSR_PORT="%s"' "$SSR_PORT"
+    return 0
+}
 
 exec 9>"/run/lock/cipi-node-${APP}.lock"
 flock -w 900 9 || { echo "cipi-node-switch: another switch is still running" >&2; exit 1; }
@@ -155,7 +167,7 @@ EOF
 command=/usr/local/bin/cipi-node-run ${APP}
 directory=${5}
 user=${APP}
-environment=HOME="${HOME_DIR}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="$(side_start "$s")",CIPI_NODE_FRAMEWORK="${FRAMEWORK}",CIPI_NODE_ROLE="worker"
+environment=HOME="${HOME_DIR}",NODE_ENV="production",PATH="${NODE_BIN}:/usr/local/bin:/usr/bin:/bin",CIPI_NODE_START="$(side_start "$s")",CIPI_NODE_FRAMEWORK="${FRAMEWORK}",CIPI_NODE_ROLE="worker"$(side_env "$s")
 autostart=true
 autorestart=true
 startsecs=2

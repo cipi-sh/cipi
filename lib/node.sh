@@ -461,6 +461,7 @@ _node_state_write() {
          elif .node_framework == "laravel-go"
          then {framework: "laravel-go", queue: ((.go_queue // false) == true),
                ssr: ((.go_ssr // false) == true),
+               ssr_port: ((.go_ssr_port // "") | tostring),
                reverb: ((.reverb // "") | tostring == "true"),
                reverb_port: ((.reverb_port // "") | tostring)}
          else {} end)')

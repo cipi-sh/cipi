@@ -442,7 +442,7 @@ app_create() {
         fi
     fi
     # Laravel Go: the same three, on by default and turned off the same way.
-    local go_queue=false go_scheduler=false go_ssr=false
+    local go_queue=false go_scheduler=false go_ssr=false go_ssr_port="" go_main=""
     if [[ "$is_go" == true ]]; then
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/go.sh"
@@ -453,10 +453,18 @@ app_create() {
             go_ssr=$(go_bool "${ARG_ssr}") || { error "--ssr, --ssr=on or --ssr=off"; exit 1; }
         fi
         if [[ "$go_ssr" == true ]]; then
-            local go_ssr_app; go_ssr_app=$(go_ssr_holder)
-            [[ -z "$go_ssr_app" ]] || { error "$(go_ssr_taken_msg "$go_ssr_app")"; exit 1; }
+            # Each Laravel Go app's SSR server has a port of its own (lib/go.sh).
+            go_ssr_port=$(go_ssr_allocate_port) || { error "No free port for Inertia SSR in ${GO_SSR_PORT_MIN}–${GO_SSR_PORT_MAX}"; exit 1; }
             [[ -n "${ARG_build:-}" ]] || NODE_OPT_BUILD="$GO_SSR_BUILD"
         fi
+        # --go-main: the main package, when it is not the repository's root.
+        if [[ -n "${ARG_go_main:-}" && "${ARG_go_main}" != "true" ]]; then
+            go_main_valid "${ARG_go_main}" || { error "--go-main is a directory of the repository, as go build takes it: ./cmd/server"; exit 1; }
+            [[ "${ARG_go_main}" == "." ]] || go_main="${ARG_go_main}"
+        fi
+    fi
+    if [[ "$is_go" != true && -n "${ARG_go_main+x}" ]]; then
+        error "--go-main is for Laravel Go apps (--go)"; exit 1
     fi
     if [[ "$is_rust" != true && "$is_go" != true ]] \
        && [[ "${ARG_no_queue:-}" == "true" || "${ARG_no_scheduler:-}" == "true" || -n "${ARG_ssr+x}" ]]; then
@@ -997,7 +1005,7 @@ ENV
         step ".env..."
         local go_db_url=""
         [[ -n "$db_new" ]] && go_db_url=$(go_database_url "$db_new_engine" "$db_new" "$db_new" "$db_new_pass")
-        go_env "$app_user" "$url_host" "$env_label" "$app_key" "$go_db_url" "$go_ssr" \
+        go_env "$app_user" "$url_host" "$env_label" "$app_key" "$go_db_url" "$go_ssr" "$go_ssr_port" \
             | app_write "$app_user" "${home}/shared/.env" 640
         success ".env$([[ -n "$go_db_url" ]] && echo " with DATABASE_URL ($(go_database_driver "$go_db_url") driver)")"
     fi
@@ -1064,7 +1072,11 @@ ENV
             # in a minute or two what cargo takes ten for.
             app_set_json "$app_user" go_queue "$go_queue"
             app_set_json "$app_user" go_scheduler "$go_scheduler"
-            [[ "$go_ssr" == true ]] && app_set_json "$app_user" go_ssr true
+            if [[ "$go_ssr" == true ]]; then
+                app_set_json "$app_user" go_ssr true
+                app_set_json "$app_user" go_ssr_port "$go_ssr_port"
+            fi
+            [[ -n "$go_main" ]] && app_set "$app_user" go_main "$go_main"
             [[ -n "$db_new" ]] || app_set "$app_user" deploy_migrate "false"
         fi
         _node_state_write "$app_user"
@@ -1204,7 +1216,7 @@ JSON
         success "Blue/green slots on 127.0.0.1:${node_ports/ /, }$([[ "$rust_queue" == true ]] && echo " + queue worker")$([[ "$rust_ssr" == true ]] && echo " + Inertia SSR") — started by the first deploy"
     elif [[ "$is_go" == true ]]; then
         reload_supervisor
-        success "Blue/green slots on 127.0.0.1:${node_ports/ /, }$([[ "$go_queue" == true ]] && echo " + queue worker")$([[ "$go_ssr" == true ]] && echo " + Inertia SSR") — started by the first deploy"
+        success "Blue/green slots on 127.0.0.1:${node_ports/ /, }$([[ "$go_queue" == true ]] && echo " + queue worker")$([[ "$go_ssr" == true ]] && echo " + Inertia SSR on 127.0.0.1:${go_ssr_port}") — started by the first deploy"
     elif [[ "$app_type" == "node" && "$NODE_OPT_MODE" == "ssr" ]]; then
         reload_supervisor
         success "Blue/green slots on 127.0.0.1:${node_ports/ /, } — started by the first deploy"
@@ -1431,11 +1443,11 @@ SUDO
                 if [[ "$go_drv" == "postgres" ]]; then
                     echo -e "  ${BOLD}Driver${NC}      ${DIM}the binary needs ${NC}${CYAN}${go_drv}.Driver${NC}${DIM} in Options.Drivers (bootstrap/app.go) — Laravel's skeleton has it${NC}"
                 else
-                    # The skeleton lists PostgreSQL's driver alone, and a driver is Go code: nothing at build time can add it.
+                    # The skeleton lists PostgreSQL's driver alone, and a driver is Go code: a deploy adds this one to the build.
                     echo -e "  ${BOLD}Driver${NC}      ${DIM}the database is $(db_engine_label "$db_new_engine"): the binary needs ${NC}${CYAN}${go_drv}.Driver${NC}${DIM} in Options.Drivers.${NC}"
-                    echo -e "              ${DIM}Laravel's skeleton lists postgres.Driver only: in bootstrap/app.go import${NC}"
-                    echo -e "              ${DIM}\"go.laravel.com/db/${go_drv}\" and list ${go_drv}.Driver, then go mod tidy and commit —${NC}"
-                    echo -e "              ${DIM}a deploy stops before the build until it is there.${NC}"
+                    echo -e "              ${DIM}Laravel's skeleton lists postgres.Driver only: a deploy adds ${go_drv}.Driver to the build${NC}"
+                    echo -e "              ${DIM}(in the release, not in the repository) and says so in its log. To make it the${NC}"
+                    echo -e "              ${DIM}repository's: import \"go.laravel.com/db/${go_drv}\" in bootstrap/app.go and list ${go_drv}.Driver.${NC}"
                 fi
             fi
             echo -e "  ${BOLD}Proxy${NC}       ${DIM}nginx is in front, on this server: m.Proxies = []string{\"127.0.0.1\"} in bootstrap/app.go, for https:// URLs and the client's IP${NC}"
@@ -1656,7 +1668,8 @@ app_show() {
         printf "  %-14s ${CYAN}%s${NC} ${DIM}(compiled on deploy, blue/green; experimental)${NC}\n" "Type" "Laravel Go"
         printf "  %-14s ${CYAN}%s${NC}\n" "Queue worker" "$([[ "$(app_get "$app" go_queue)" == "true" ]] && echo "on (queue:work)" || echo off)"
         printf "  %-14s ${CYAN}%s${NC}\n" "Scheduler" "$([[ "$(app_get "$app" go_scheduler)" == "true" ]] && echo "on (schedule:run every minute)" || echo off)"
-        printf "  %-14s ${CYAN}%s${NC}\n" "Inertia SSR" "$([[ "$(app_get "$app" go_ssr)" == "true" ]] && echo "on (node bootstrap/ssr/app.js)" || echo off)"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Main package" "$(m=$(app_get "$app" go_main); echo "${m:-. (the repository root)}")"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Inertia SSR" "$([[ "$(app_get "$app" go_ssr)" == "true" ]] && echo "on (node bootstrap/ssr/app.js, 127.0.0.1:$(app_get "$app" go_ssr_port))" || echo off)"
         printf "  %-14s ${CYAN}%s${NC}\n" "Reverb" "$([[ -n "$(app_get "$app" reverb)" ]] && echo "on (127.0.0.1:$(app_get "$app" reverb_port))" || echo off)"
     elif [[ "$runtime_show" == "node" ]]; then
         printf "  %-14s ${CYAN}%s${NC}\n" "Type" "Node — $(app_get "$app" node_mode)$(f=$(app_get "$app" node_framework); [[ -n "$f" ]] && echo " (${f})")"
@@ -2208,12 +2221,14 @@ app_edit() {
     # more than one — the binary to serve with (lib/rust.sh). Laravel Go: the
     # same worker, scheduler and SSR (lib/go.sh); its binary is the main
     # package of the repository, and takes no name.
-    if [[ -n "${ARG_queue+x}${ARG_scheduler+x}${ARG_rust_bin+x}${ARG_ssr+x}" ]]; then
+    if [[ -n "${ARG_queue+x}${ARG_scheduler+x}${ARG_rust_bin+x}${ARG_ssr+x}${ARG_go_main+x}" ]]; then
         local bk; bk=$(app_binary_kind "$app")
         [[ -n "$bk" ]] \
-            || { error "--queue, --scheduler and --ssr are for Laravel Rust and Laravel Go apps (and --rust-bin for Laravel Rust)"; exit 1; }
+            || { error "--queue, --scheduler and --ssr are for Laravel Rust and Laravel Go apps (--rust-bin for Laravel Rust, --go-main for Laravel Go)"; exit 1; }
         [[ -z "${ARG_rust_bin+x}" || "$bk" == "rust" ]] \
-            || { error "--rust-bin is for Laravel Rust apps: '${app}' is a $(binary_label "$bk") app, and its binary is the main package of the repository"; exit 1; }
+            || { error "--rust-bin is for Laravel Rust apps: '${app}' is a $(binary_label "$bk") app, and its binary is a main package of the repository (--go-main)"; exit 1; }
+        [[ -z "${ARG_go_main+x}" || "$bk" == "go" ]] \
+            || { error "--go-main is for Laravel Go apps: '${app}' is a $(binary_label "$bk") app, and its binary is a target of Cargo.toml (--rust-bin)"; exit 1; }
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/${bk}.sh"
         # The frontend build that also writes the SSR bundle, by kind.
@@ -2238,12 +2253,21 @@ app_edit() {
         fi
         if [[ -n "${ARG_ssr+x}" ]]; then
             rv=$("${bk}_bool" "${ARG_ssr}") || { error "--ssr=on or --ssr=off"; exit 1; }
-            if [[ "$rv" == true ]]; then
-                local ssr_holder; ssr_holder=$("${bk}_ssr_holder" "$app")
-                [[ -z "$ssr_holder" ]] || { error "$("${bk}_ssr_taken_msg" "$ssr_holder")"; exit 1; }
+            local ssr_port=""
+            if [[ "$rv" == true && "$bk" == "rust" ]]; then
+                # Laravel Rust has no setting for the address of its SSR
+                # server: one app of the server can have it.
+                local ssr_holder; ssr_holder=$(rust_ssr_holder "$app")
+                [[ -z "$ssr_holder" ]] || { error "$(rust_ssr_taken_msg "$ssr_holder")"; exit 1; }
+            elif [[ "$rv" == true ]]; then
+                # Laravel Go: a port of the app's own, and its address in .env.
+                ssr_port=$(go_ssr_port_ensure "$app") || { error "No free port for Inertia SSR in ${GO_SSR_PORT_MIN}–${GO_SSR_PORT_MAX}"; exit 1; }
             fi
             app_set_json "$app" "${bk}_ssr" "$rv"
-            [[ -f "/home/${app}/shared/.env" ]] && _env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR "$rv"
+            if [[ -f "/home/${app}/shared/.env" ]]; then
+                _env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR "$rv"
+                [[ -n "$ssr_port" ]] && _env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR_URL "$(go_ssr_url "$ssr_port")"
+            fi
             # The default frontend build follows: the one that writes
             # bootstrap/ssr/ with it on, the plain one with it off. A build
             # command of the operator's own is left as it is.
@@ -2255,7 +2279,17 @@ app_edit() {
             elif [[ "$rv" == true && "$nb" != "$ssr_build" ]]; then
                 warn "The frontend build is '${nb}': it has to write bootstrap/ssr/app.js (${ssr_build})"
             fi
-            success "Inertia SSR → $([[ "$rv" == true ]] && echo "on (node bootstrap/ssr/app.js, INERTIA_SSR=true)" || echo off)"
+            success "Inertia SSR → $([[ "$rv" == true ]] && echo "on (node bootstrap/ssr/app.js, INERTIA_SSR=true$([[ -n "$ssr_port" ]] && echo ", INERTIA_SSR_URL=$(go_ssr_url "$ssr_port")"))" || echo off)"
+        fi
+        if [[ -n "${ARG_go_main+x}" ]]; then
+            if [[ -z "${ARG_go_main}" || "${ARG_go_main}" == "true" || "${ARG_go_main}" == "." ]]; then
+                app_unset "$app" go_main
+                success "Main package → . (the repository root)"
+            else
+                go_main_valid "${ARG_go_main}" || { error "--go-main is a directory of the repository, as go build takes it: ./cmd/server"; exit 1; }
+                app_set "$app" go_main "${ARG_go_main}"
+                success "Main package → ${ARG_go_main}"
+            fi
         fi
         if [[ -n "${ARG_rust_bin+x}" ]]; then
             if [[ -z "${ARG_rust_bin}" || "${ARG_rust_bin}" == "true" || "${ARG_rust_bin}" == "auto" ]]; then
@@ -2271,7 +2305,7 @@ app_edit() {
         _node_state_write "$app"
         _create_deployer_config_for_app "$app"
         [[ -n "${ARG_queue+x}" ]] && info "The worker follows on the next deploy, or now: cipi node restart ${app}"
-        [[ -n "${ARG_rust_bin+x}${ARG_ssr+x}" ]] && info "Takes effect on the next deploy: cipi deploy ${app}"
+        [[ -n "${ARG_rust_bin+x}${ARG_ssr+x}${ARG_go_main+x}" ]] && info "Takes effect on the next deploy: cipi deploy ${app}"
         changed=true
     fi
 
@@ -2285,7 +2319,7 @@ app_edit() {
         fi
         if [[ "$(app_get "$app" node_framework)" == "laravel-go" && ( -n "${ARG_start:-}${ARG_output:-}" || -n "${ARG_node:-}" ) ]]; then
             error "'${app}' is a Laravel Go app: --node, --start and --output do not apply (it starts the binary Cipi builds)."
-            echo "  It takes --build, --health-path, --node-version, --queue, --scheduler and --ssr."
+            echo "  It takes --build, --health-path, --node-version, --queue, --scheduler, --ssr and --go-main."
             exit 1
         fi
         # shellcheck source=/dev/null
@@ -4744,6 +4778,10 @@ _create_deployer_config_from_template() {
             go_sched="// scheduler off (cipi app edit $an --scheduler=on)"
         fi
         [[ "$(app_get "$an" go_ssr)" == "true" ]] && go_ssr=true
+        # The main package: the repository's root, or the directory of
+        # cipi app edit <app> --go-main=./cmd/server.
+        local go_main; go_main=$(app_get "$an" go_main)
+        [[ "$go_main" =~ ^\./[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$ && "$go_main" != *..* && "$go_main" != *//* ]] || go_main="."
         sed -e "s|__CIPI_APP_USER__|$an|g" \
             -e "s|__CIPI_DEPLOY_PATH__|$dh|g" \
             -e "s|__CIPI_PHP_VERSION__|$v|g" \
@@ -4754,6 +4792,7 @@ _create_deployer_config_from_template() {
             -e "s|__CIPI_STEP_TIMEOUT__|$(deploy_timeout_get "$an" step)|g" \
             -e "s|__CIPI_NODE_VERSION__|$(app_get "$an" node_version)|g" \
             -e "s|__CIPI_GO_SSR__|$go_ssr|g" \
+            -e "s|__CIPI_GO_MAIN__|$go_main|g" \
             -e "s|__CIPI_GO_MIGRATE__|$go_migrate|g" \
             -e "s|__CIPI_GO_SCHEDULER__|$go_sched|g" \
             "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"

@@ -1332,6 +1332,9 @@ install_cipi() {
     chmod 700 /usr/local/bin/cipi-rust-toolchain
     install -d -m 755 /usr/local/share/cipi
     install -m 644 cipi-install/lib/cipi-webhook.php /usr/local/share/cipi/webhook.php
+    # Laravel Go: what makes an app's Inertia SSR server listen on the app's
+    # own port (loaded by Node, as the app user)
+    install -m 644 cipi-install/lib/cipi-ssr-port.cjs /usr/local/share/cipi/ssr-port.cjs
     # What a PHP-FPM's OPcache holds (cipi php opcache): PHP-FPM reads it, root owns it.
     install -m 644 cipi-install/lib/cipi-opcache-probe.php /usr/local/share/cipi/opcache-probe.php
     # OPcache sized to this server's RAM for the PHP installed above, and given

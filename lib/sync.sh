@@ -223,9 +223,10 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
     src=$(jq -c --arg a "$app" '.[$a]' "${dir}/config/apps.json")
     cur=$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')
     merged=$(jq -n --argjson src "$src" --argjson cur "$cur" '
-        ["node_ports", "valkey_port", "databases", "php", "created_at", "git_provider", "git_deploy_key_id", "git_webhook_id"] as $own
+        ["node_ports", "go_ssr_port", "valkey_port", "databases", "php", "created_at", "git_provider", "git_deploy_key_id", "git_webhook_id"] as $own
         | ($src + ($cur | with_entries(select(.key as $k | $own | index($k)))))
         | del(.reverb, .reverb_port, .reverb_prev_broadcast)
+        | if ($cur | has("go_ssr_port")) then . else del(.go_ssr_port) end
         | if ($cur | has("valkey_port")) then . else del(.valkey_port) end
         | if ($cur | has("databases")) then . else del(.databases) end')
     [[ -n "$merged" ]] || { warn "The settings of '${app}' could not be merged — it keeps the ones of a new app"; merged="$cur"; }
@@ -237,15 +238,19 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
             merged=$(jq -c '.rust_ssr = false' <<< "$merged")
         fi
     fi
-    # A Laravel Go app's is the same server on the same port (lib/go.sh).
+    app_save "$app" "$merged"
+    # A Laravel Go app's SSR server has a port of its own, and the one it had
+    # was the source's: a port of this server, and its address in .env.
     if [[ "$kind" == "go" && "$(jq -r '.go_ssr // false' <<< "$merged")" == "true" ]]; then
-        local go_holder; go_holder=$(go_ssr_holder "$app")
-        if [[ -n "$go_holder" ]]; then
-            warn "Inertia SSR is on for '${go_holder}' here: '${app}' arrives with it off"
-            merged=$(jq -c '.go_ssr = false' <<< "$merged")
+        local go_port
+        if go_port=$(go_ssr_port_ensure "$app"); then
+            [[ -f "${home}/shared/.env" ]] && _env_set_or_add "${home}/shared/.env" INERTIA_SSR_URL "$(go_ssr_url "$go_port")"
+        else
+            warn "No free port for Inertia SSR here: '${app}' arrives with it off"
+            app_set_json "$app" go_ssr false
+            [[ -f "${home}/shared/.env" ]] && _env_set_or_add "${home}/shared/.env" INERTIA_SSR false
         fi
     fi
-    app_save "$app" "$merged"
     if [[ "$(jq -r '.reverb // empty' <<< "$src")" == "true" ]]; then
         warn "Reverb was on for '${app}': here, cipi app reverb enable ${app}"
     fi
@@ -344,6 +349,8 @@ _sync_typed_create_args() {   # <entry json> <kind> <domain> <repository> <branc
             printf '%s\n' "--go"
             [[ "$(jq -r '.go_queue // false' <<< "$e")" == "true" ]] || printf '%s\n' "--no-queue"
             [[ "$(jq -r '.go_scheduler // false' <<< "$e")" == "true" ]] || printf '%s\n' "--no-scheduler"
+            [[ "$(jq -r '.go_ssr // false' <<< "$e")" == "true" ]] && printf '%s\n' "--ssr"
+            v=$(jq -r '.go_main // empty' <<< "$e"); [[ "$v" =~ ^\./[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$ && "$v" != *..* ]] && printf '%s\n' "--go-main=${v}"
             v=$(jq -r '.node_version // empty' <<< "$e"); [[ "$v" =~ ^[0-9]{2}$ ]] && printf '%s\n' "--node-version=${v}"
             v=$(jq -r '.node_build // empty' <<< "$e");   [[ -n "$v" ]] && printf '%s\n' "--build=${v}"
             v=$(jq -r '.node_health // empty' <<< "$e");  [[ -n "$v" ]] && printf '%s\n' "--health-path=${v}" ;;

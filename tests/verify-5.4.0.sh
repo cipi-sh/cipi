@@ -442,7 +442,8 @@ hook && hook
     && pass "hook appended once (idempotent)" || fail "hook appended $(grep -c 'cipi:deploy-audit' "${TMP}/home/shop/.deployer/deploy.php") times"
 grep -q 'cipi-deploy-audit shop ' "${TMP}/home/shop/.deployer/deploy.php" && pass "app name substituted" || fail "placeholder left in hook"
 # 5.23.0: and the WordPress, Symfony and Laravel Rust recipes (lib/deployer/{wordpress,symfony,rust}.php).
-[[ "$(grep -c 'deployer_audit_ensure_hook "$an"' "${LIB}/app.sh")" == "5" ]] \
+# 5.25.0: and the Laravel Go recipe (lib/deployer/go.php).
+[[ "$(grep -c 'deployer_audit_ensure_hook "$an"' "${LIB}/app.sh")" == "6" ]] \
     && pass "new recipes (releases, custom, node) get the hook" || fail "template generation does not add the hook"
 
 echo "-- sudoers, cron, triggers"

@@ -1,8 +1,8 @@
 <?php
 /*
  * Cipi — Git push webhook receiver, for every app that is not answered by
- * cipi/agent: Node, WordPress, Symfony and Laravel Rust apps, and a Laravel
- * app without the agent.
+ * cipi/agent: Node, WordPress, Symfony, Laravel Rust and Laravel Go apps, and a
+ * Laravel app without the agent.
  *
  * Installed at /usr/local/share/cipi/webhook.php. nginx sends here only
  *   POST /cipi/webhook            on the app's own domain, and

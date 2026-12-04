@@ -123,7 +123,7 @@ _help_topics_list() {
 # whatever this order is; where a command is in two topics, the first one
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
-              health monitor metrics db search node rust api gui git sync ssh ssl php frankenphp package firewall ban
+              health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
               crowdsec zt scan compliance backup ini yml nginx cache smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
@@ -236,6 +236,8 @@ show_help_topic() {
             _help_cmd "cipi self-update [--check] [--now]" "Update Cipi  ${DIM}(--now: past the update delay; the signature is still checked)${NC}"
             _help_cmd "cipi self-update policy"         "Optional: a signed release only, a delay before installing  ${DIM}[--verify=on|off] [--delay=12h|off] [--fingerprint=SHA256:…] [--json]${NC}"
             _help_cmd "cipi pending [--json]"          "What is waiting for you  ${DIM}(cipi help updates)${NC}"
+            _help_cmd "cipi server ip [--json]"         "The address this server is reached at: declared, public, internal"
+            _help_cmd "cipi server ip <address>|auto"   "Say which one it is (behind a NAT gateway or a load balancer), or let Cipi find it"
             _help_h "The server's own domain"
             _help_cmd "cipi server domain [--json]"    "What is set, and what it gives"
             _help_cmd "cipi server domain set <*.example.com>" "A wildcard record that points here  ${DIM}[--no-ssl] [--skip-dns-check]${NC}"
@@ -263,7 +265,7 @@ show_help_topic() {
             _help_note "named <app><branch><random>, which is also its database: empty, or the app's with --db=copy."
             _help_note "Its environment is 'preview': a cipi-preview.yml in the repository is read before cipi.yml."
             _help_note "A push to the branch deploys it; deleting the branch removes it, database included — the"
-            _help_note "repository itself is asked first. Laravel, WordPress, Symfony, Node and Laravel Rust apps."
+            _help_note "repository itself is asked first. Laravel, WordPress, Symfony, Node, Laravel Rust and Laravel Go apps."
             echo ""
             ;;
 
@@ -404,6 +406,8 @@ show_help_topic() {
             _help_note "See: cipi help node"
             _help_cmd "cipi app create --rust"         "Laravel Rust (beta): compiled on deploy, blue/green  ${DIM}[--db=|--no-db] [--no-queue] [--no-scheduler]${NC}"
             _help_note "See: cipi help rust"
+            _help_cmd "cipi app create --go"           "Laravel Go (beta): compiled on deploy, blue/green  ${DIM}[--db=|--no-db] [--no-queue] [--no-scheduler]${NC}"
+            _help_note "See: cipi help go"
             _help_cmd "cipi app list"                  "List apps"
             _help_cmd "cipi app show <app>"            "App details"
             _help_cmd "cipi app edit <app>"            "Edit app  ${DIM}[--domain=] [--php=] [--branch=] [--env=] [--repository=] [--public] [--node-build=]${NC}"
@@ -423,7 +427,7 @@ show_help_topic() {
             _help_cmd "cipi app env <app>"             "Edit .env (nano)  ${DIM}[--show|--get=K|--set=K=V|--unset=K|--order=K1,K2,…] [--json]${NC}"
             _help_cmd "cipi app env <app> --raw"       "The .env as it is  ${DIM}(comments, blank lines, spaces) [--json]${NC}"
             _help_cmd "cipi app env <app> --stdin"     "Replace the .env with standard input, as it is  ${DIM}[--json]${NC}"
-            _help_cmd "cipi app logs <app> [--type=T]" "Tail logs  ${DIM}all|app|nginx|php|worker|deploy — app is the app's own: laravel, symfony, wordpress, node, rust${NC}"
+            _help_cmd "cipi app logs <app> [--type=T]" "Tail logs  ${DIM}all|app|nginx|php|worker|deploy — app is the app's own: laravel, symfony, wordpress, node, rust, go${NC}"
             _help_cmd "cipi app logs <app> --types"    "The logs this app has  ${DIM}[--json]${NC}"
             _help_cmd "cipi app tinker <app>"          "Laravel Tinker"
             _help_cmd "cipi app artisan <app> <cmd>"   "Artisan command"
@@ -748,6 +752,45 @@ show_help_topic() {
             echo ""
             ;;
 
+        go|laravel-go|golang)
+            _help_topic_header "Laravel Go"
+            echo ""
+            _help_cmd "cipi app create --go"            "Laravel Go app from Git: go build on deploy, blue/green, no downtime"
+            _help_note "  --db=NAME | --no-db   a database named after the app unless told otherwise (--engine=mariadb|pgsql)"
+            _help_note "  --engine=   PostgreSQL where it is installed, else the server's default: the driver is Go code"
+            _help_note "              of the app (Options.Drivers in bootstrap/app.go). Laravel's skeleton lists"
+            _help_note "              postgres.Driver only: on MariaDB or MySQL a deploy adds mysql.Driver to the build"
+            _help_note "              when the repository does not list it (the repository is not changed)"
+            _help_note "  --no-queue  --no-scheduler   the queue worker and the scheduler are on by default"
+            _help_note "  --ssr   Inertia server-side rendering: a Node process beside the app, on a port of the app's own"
+            _help_note "  --go-main=./cmd/server   the main package, when it is not the repository's root"
+            _help_note "  --node-version=22|24  --build=\"npm run build\"  --health-path=/up"
+            echo ""
+            _help_cmd "cipi go status"                  "The server's Go, and the Go each app is running on  ${DIM}[--json]${NC}"
+            _help_cmd "cipi go install"                 "Latest stable Go in /opt/cipi/go  ${DIM}(go.dev, sha256 checked; comes with the first --go app)${NC}"
+            _help_cmd "cipi go update"                  "Latest stable; apps are rebuilt by their next deploy"
+            _help_cmd "cipi go remove"                  "Only when no app uses it"
+            _help_cmd "cipi go clean <app>"             "Remove the app's build cache (modules, build cache, a downloaded toolchain)"
+            _help_cmd "cipi app reverb enable <app>"    "The binary's Reverb server beside the app  ${DIM}(disable | status)${NC}"
+            _help_cmd "cipi app artisan <app> <cmd>"    "A command of the app's binary  ${DIM}(migrate:status, route:list, queue:retry…)${NC}"
+            _help_cmd "cipi app edit <app>"             "${DIM}--queue=on|off --scheduler=on|off --ssr=on|off --go-main= --build= --health-path= --node-version=${NC}"
+            _help_cmd "cipi app deploy-config <app>"    "${DIM}--migrate|--no-migrate --keep-releases= --build-timeout= --step-timeout=${NC}"
+            _help_cmd "cipi node status <app>"          "Blue/green slots, the queue worker, SSR and Reverb"
+            _help_cmd "cipi node restart <app>"         "Zero-downtime restart (after changing .env)"
+            _help_cmd "cipi node logs <app>"            "Log of the serving slot  ${DIM}[--lines=100]${NC}"
+            echo ""
+            _help_note "Deploy: frontend build (when there is a package.json), go build with the module and"
+            _help_note "build caches kept between releases, the binary written into the release as bin/app,"
+            _help_note "migrate --force, then the release starts on the idle slot and must answer on /up before"
+            _help_note "nginx moves; if it never does, the old release keeps serving. The queue worker is"
+            _help_note "restarted on the new release. ~/shared/.env and ~/shared/storage are in every release."
+            _help_note "A go.mod that asks for a newer Go than the server's, or names a toolchain, is followed:"
+            _help_note "the go command downloads that toolchain into the app's own cache and builds with it."
+            _help_note "nginx is in front of the app: m.Proxies = []string{\"127.0.0.1\"} in bootstrap/app.go."
+            _help_note "The framework is in beta: this app type is experimental."
+            echo ""
+            ;;
+
         node|nodejs|frontend|ssr|spa)
             _help_topic_header "Node frontends"
             echo ""
@@ -846,6 +889,7 @@ show_help_topic() {
             _help_cmd "cipi api <domain>"              "DNS check, install, certificate, token — one command  ${DIM}[--no-ssl --no-token --skip-dns-check]${NC}"
             _help_note "Without a domain, on a server that has its own (cipi server domain): api.<that domain> is suggested."
             _help_cmd "cipi api ssl"                   "(Re)issue the certificate  ${DIM}[--skip-dns-check]${NC}"
+            _help_cmd "cipi api ssl --cert= --key="    "A certificate of your own in place of Let's Encrypt's  ${DIM}[--chain=] | --pem-stdin; back: --replace-custom${NC}"
             _help_cmd "cipi api move <domain>"         "Move API to another domain (SSL included)"
             _help_cmd "cipi api remove"                "Remove API, MCP, tokens and certificate"
             _help_cmd "cipi api update"                "Update Laravel + cipi-api"
@@ -868,6 +912,7 @@ show_help_topic() {
             echo ""
             _help_cmd "cipi gui <domain>"              "DNS check, admin account, install, certificate — one command  ${DIM}[--no-ssl --skip-dns-check]${NC}"
             _help_cmd "cipi gui ssl"                   "(Re)issue the certificate  ${DIM}[--skip-dns-check]${NC}"
+            _help_cmd "cipi gui ssl --cert= --key="    "A certificate of your own in place of Let's Encrypt's  ${DIM}[--chain=] | --pem-stdin; back: --replace-custom${NC}"
             _help_cmd "cipi gui move <domain>"         "Move GUI to another domain (SSL included)"
             _help_cmd "cipi gui update"                "Update cipi/gui, migrate, refresh theme"
             _help_cmd "cipi gui refresh-theme"         "Reload GUI CSS/views from package"
@@ -916,7 +961,7 @@ show_help_topic() {
             _help_topic_header "Sync"
             echo ""
             _help_cmd "cipi sync export [app ...] [opts]" "Export apps to archive"
-            _help_cmd "cipi sync import <file> [app ...]" "Import apps from archive  ${DIM}(Laravel, custom, WordPress, Symfony, Laravel Rust)${NC}"
+            _help_cmd "cipi sync import <file> [app ...]" "Import apps from archive  ${DIM}(Laravel, custom, WordPress, Symfony, Laravel Rust, Laravel Go)${NC}"
             _help_cmd "cipi sync push [app ...] [opts]"   "Export + transfer to remote"
             _help_cmd "cipi sync list <file>"          "Inspect archive contents"
             _help_cmd "cipi sync check --host=IP"      "Can this server push there? Its key accepted, Cipi answering  ${DIM}[--port=] [--json]${NC}"
@@ -944,13 +989,19 @@ show_help_topic() {
             _help_cmd "cipi ssh apps sync"             "Rewrite Cipi's section of sshd_config"
             _help_note "The server's keys (cipi ssh list) also log in as any app user, enabled or not."
             _help_note "enabled: password and the app's own keys work too. disabled: the server's keys only."
+            _help_h "Hardening"
+            _help_cmd "cipi ssh hardening [--json]"     "The level — high or low — and what sshd applies"
+            _help_cmd "cipi ssh hardening high"         "Raise a server installed with low: no root login, no passwords  ${DIM}[--yes]${NC}"
+            _help_note "high (the installer's default): the cipi user with a key is the only way in. low (chosen at"
+            _help_note "install: SSH_HARDENING=low): SSH left as the server had it. It is raised, never lowered."
             echo ""
             ;;
 
         ssl|cert|certs|certificate)
             _help_topic_header "SSL"
             echo ""
-            _help_cmd "cipi ssl install <app>"         "SSL certificate  ${DIM}[--dns=cloudflare [--account=NAME] [--wildcard|--no-wildcard]] [--http]${NC}"
+            _help_cmd "cipi ssl install <app>"         "Let's Encrypt certificate  ${DIM}[--dns=cloudflare [--account=NAME] [--wildcard|--no-wildcard]] [--http] [--replace-custom]${NC}"
+            _help_cmd "cipi ssl custom <app>"          "A certificate of your own  ${DIM}--cert=<file> --key=<file> [--chain=<file>] | --pem-stdin | --remove | [--json]${NC}"
             _help_cmd "cipi ssl dns set"               "Cloudflare account for DNS-01  ${DIM}[--name=NAME] --token=${NC}"
             _help_cmd "cipi ssl dns list"              "Accounts and the certificates on each"
             _help_cmd "cipi ssl dns remove <NAME>"     "Remove an account no certificate uses"
@@ -962,6 +1013,11 @@ show_help_topic() {
             _help_note "A DNS-01 certificate is reissued over DNS-01 (--http goes back to HTTP-01)."
             _help_note "Behind the Cloudflare proxy: SSL/TLS mode Full (strict), never Flexible (redirect loop)."
             _help_note "Guide: https://cipi.sh/docs/advanced#wildcard-domains"
+            _help_note "A certificate of your own (bought from a CA, issued by your company's, for a server Let's Encrypt"
+            _help_note "cannot reach): PEM files, your certificate first and the CA's intermediates after it, a key with"
+            _help_note "no passphrase. It is checked — key, dates, the app's domain — before anything changes, and served"
+            _help_note "before any other certificate the app has. Nothing renews it: cipi monitor warns before it expires."
+            _help_note "The panels take one the same way: cipi api ssl --cert= --key=, cipi gui ssl --cert= --key=."
             echo ""
             ;;
 
@@ -974,11 +1030,17 @@ show_help_topic() {
             _help_cmd "cipi php upgrade"               "Upgrade installed PHP packages"
             _help_cmd "cipi php opcache [<ver>]"       "OPcache of each PHP-FPM: its size, how full it is, restarts  ${DIM}[--json]${NC}"
             _help_cmd "cipi php opcache tune [<ver>]"  "Size it again for the RAM the server has now (restarts PHP-FPM)"
+            _help_cmd "cipi php entry <app>"           "The PHP files the app runs  ${DIM}[--json]${NC}"
+            _help_cmd "cipi php entry <app> index.php" "Run these and no other .php  ${DIM}(a list: index.php,admin/tool.php — off: every .php again)${NC}"
             _help_note "<ver>: 8.3, 8.4, 8.5 or 8.6. Daily cron (03:30). Nginx / MariaDB /"
             _help_note "PostgreSQL / Valkey: cipi autoupdate (cipi help updates)."
             _help_note "A branch that is new in the repository can lack redis, memcached or imagick"
             _help_note "for a while: it is installed without them, and cipi php upgrade adds them"
             _help_note "when they are published (cipi pending lists what is missing)."
+            _help_note "php entry: a vhost gives every .php under the document root to PHP, so a .php that gets past"
+            _help_note "an upload form (public/storage, an uploads folder) is a web shell with an address. With a list,"
+            _help_note "the others answer 404. A new Laravel app runs index.php alone (cipi app create --php-entry=off"
+            _help_note "for every .php); apps that existed, and custom apps, are as they were until told."
             _help_note "OPcache is one per PHP version, shared by its apps, sized by Cipi for the server's RAM"
             _help_note "(128 MB to 512 MB): a size of your own is cipi ini set opcache.memory_consumption=<MB>."
             _help_note "The monitor says when one is full (cipi monitor). A cached script is given only to a"
@@ -1163,12 +1225,17 @@ show_help_topic() {
             _help_cmd "cipi scan <app>"               "One app now"
             _help_cmd "cipi scan manifest [app]"      "Rewrite integrity manifests"
             _help_cmd "cipi scan report"              "Last report"
+            _help_cmd "cipi scan paths <app>"         "The app's upload folders, and what the integrity check leaves out  ${DIM}[--uploads=a,b] [--exclude=c,d] [--json]${NC}"
             echo ""
             _help_note "Off by default. enable does not run on self-update."
             _help_note "Integrity: sha256 of current/ (or htdocs/) vs the manifest written"
             _help_note "at deploy in /var/lib/cipi/manifests (root-only, not in the app home)."
             _help_note "ClamAV: one run on upload dirs only, plus rfxn PHP-webshell signatures."
             _help_note "A timeout or failed signature update emails scan_incomplete — not 'clean'."
+            _help_note "A site uploaded over SFTP has no deploy to write its manifest: the first scan that finds it"
+            _help_note "without one makes it from the tree as it is, and says so. After uploading a new version:"
+            _help_note "cipi scan manifest <app>. Its upload folders (uploads, images…) are yours to name — scan paths:"
+            _help_note "they leave the integrity check, go to ClamAV, and a new PHP file in one is reported every night."
             echo ""
             ;;
 
@@ -1314,6 +1381,8 @@ show_help_topic() {
             _help_cmd "cipi nginx real-ip cloudflare"    "Behind Cloudflare's proxy: the visitor's real address"
             _help_cmd "cipi nginx real-ip status"        "Whether it is on, and how many ranges  ${DIM}[--json]${NC}"
             _help_cmd "cipi nginx real-ip off"           "Back to the address of each connection  ${DIM}[--yes]${NC}"
+            _help_cmd "cipi nginx real-ip lock"          "80/443 from Cloudflare only: nobody goes around its proxy  ${DIM}[--yes] [--force]${NC}"
+            _help_cmd "cipi nginx real-ip unlock"        "80/443 open to everyone again"
             _help_note "For domains proxied by Cloudflare (orange cloud) without a tunnel: the access"
             _help_note "log, fail2ban, CrowdSec and the app see the visitor, not Cloudflare. Only requests"
             _help_note "from Cloudflare's ranges are believed; the ranges are refreshed every night."
@@ -1446,7 +1515,11 @@ show_status() {
     echo -e "${BOLD}Server Status${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-    local ip; ip=$(curl -s --max-time 5 https://checkip.amazonaws.com 2>/dev/null || echo "N/A")
+    # The address this server is reached at, and — when that one is not on
+    # any of its interfaces (a NAT, a cloud's public address) — its own too.
+    local ip ip_in; ip=$(server_ip); ip_in=$(server_internal_ip)
+    [[ -n "$ip" ]] || ip="N/A"
+    [[ -n "$ip_in" && "$ip_in" != "$ip" ]] && ip="${ip}  (internal ${ip_in})"
     echo -e "\n${BOLD}System${NC}"
     printf "  %-14s ${CYAN}%s${NC}\n" "IP" "$ip"
     printf "  %-14s ${CYAN}%s${NC}\n" "Hostname" "$(hostname)"
@@ -1551,6 +1624,7 @@ main() {
         search)     _maybe_cmd_help search "$@";     require_root; source "${CIPI_LIB}/search.sh";      search_command "$@" ;;
         node)       _maybe_cmd_help node "$@";       require_root; source "${CIPI_LIB}/node.sh";        node_command "$@" ;;
         rust)       _maybe_cmd_help rust "$@";       require_root; source "${CIPI_LIB}/rust.sh";        rust_command "$@" ;;
+        go)         _maybe_cmd_help go "$@";         require_root; source "${CIPI_LIB}/go.sh";          go_command "$@" ;;
         ssl)        _maybe_cmd_help ssl "$@";        require_root; source "${CIPI_LIB}/ssl.sh";         ssl_command "$@" ;;
         php)        _maybe_cmd_help php "$@";        require_root; source "${CIPI_LIB}/php.sh";         php_command "$@" ;;
         frankenphp|franken) _maybe_cmd_help frankenphp "$@"; require_root; source "${CIPI_LIB}/frankenphp.sh"; frankenphp_command "$@" ;;

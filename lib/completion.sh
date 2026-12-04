@@ -55,8 +55,8 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance backup ini yml nginx cache api gui git sync ssh notification smtp reset credentials completion help"
-    local topics="app preview use node rust domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache api gui notification smtp reset credentials server updates valkey completion all"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance backup ini yml nginx cache api gui git sync ssh notification smtp reset credentials completion help"
+    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
     local start=1 j
@@ -144,7 +144,7 @@ _cipi_complete() {
             case $pos in
                 1) sub="create list show edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
-                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --rust --no-queue --no-scheduler --ssr --public" ;;
+                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
                        reverb) sub="enable disable status" ;;
                        webhook) sub="show auto rotate recreate" ;;
                        run)    sub="--commands $(_cipi_apps)" ;;
@@ -271,8 +271,8 @@ _cipi_complete() {
 
         server)
             case $pos in
-                1) sub="domain" ;;
-                2) sub="status set remove sync --json" ;;
+                1) sub="domain ip" ;;
+                2) case "$w1" in ip) sub="auto --json" ;; *) sub="status set remove sync --json" ;; esac ;;
                 3) case "$w2" in set) sub="--no-ssl --skip-dns-check" ;; remove) sub="--yes" ;; status) sub="--json" ;; esac ;;
             esac ;;
 
@@ -287,6 +287,12 @@ _cipi_complete() {
         rust)
             case $pos in
                 1) sub="status install update remove clean prune" ;;
+                2) case "$w1" in clean) sub="$(_cipi_apps)" ;; esac ;;
+            esac ;;
+
+        go)
+            case $pos in
+                1) sub="status install update remove clean" ;;
                 2) case "$w1" in clean) sub="$(_cipi_apps)" ;; esac ;;
             esac ;;
 
@@ -321,21 +327,22 @@ _cipi_complete() {
 
         ssl)
             case $pos in
-                1) sub="install dns force renew status" ;;
+                1) sub="install custom dns force renew status" ;;
                 2) case "$w1" in
-                       install|force) sub="$(_cipi_apps)" ;;
+                       install|force|custom) sub="$(_cipi_apps)" ;;
                        dns)           sub="set list remove" ;;
                    esac ;;
                 *) case "$w1" in
-                       install) sub="--dns=cloudflare --account= --wildcard --no-wildcard --http" ;;
+                       install) sub="--dns=cloudflare --account= --wildcard --no-wildcard --http --replace-custom" ;;
+                       custom)  sub="--cert= --key= --chain= --pem-stdin --remove --json" ;;
                        dns)     case "$w2" in set) sub="--name= --token=" ;; esac ;;
                    esac ;;
             esac ;;
 
         php)
             case $pos in
-                1) sub="list install switch upgrade opcache" ;;
-                2) [[ "$w1" == opcache ]] && sub="tune 8.3 8.4 8.5 8.6 --json" ;;
+                1) sub="list install switch upgrade opcache"; sub+=" entry" ;;
+                2) case "$w1" in opcache) sub="tune 8.3 8.4 8.5 8.6 --json" ;; entry) sub="$(_cipi_apps)" ;; esac ;;
                 3) [[ "$w1" == opcache && "$w2" == tune ]] && sub="8.3 8.4 8.5 8.6" ;;
             esac ;;
         frankenphp|franken)
@@ -440,7 +447,11 @@ _cipi_complete() {
             esac ;;
 
         scan)
-            [[ $pos -eq 1 ]] && sub="enable disable status manifest report $(_cipi_apps)" ;;
+            case $pos in
+                1) sub="enable disable status manifest report paths $(_cipi_apps)" ;;
+                2) case "$w1" in manifest|paths) sub="$(_cipi_apps)" ;; esac ;;
+                3) [[ "$w1" == paths ]] && sub="--uploads= --exclude= --json" ;;
+            esac ;;
 
         backup)
             case $pos in
@@ -500,7 +511,7 @@ _cipi_complete() {
                        default-server) sub="status on off" ;;
                        wildcards)      sub="status sync --json" ;;
                        http2|http3)    sub="on off status" ;;
-                       real-ip)        sub="cloudflare status refresh off" ;;
+                       real-ip)        sub="cloudflare status refresh off"; sub+=" lock unlock" ;;
                        upgrade)        sub="--yes" ;;
                        show|edit|set|reset) sub="$(_cipi_apps)" ;;
                    esac ;;
@@ -516,13 +527,13 @@ _cipi_complete() {
                 1) sub="ssl move remove update upgrade status token ip-whitelist fix-permissions" ;;
                 2) case "$w1" in
                        remove)       sub="--force" ;;
-                       ssl)          sub="--skip-dns-check" ;;
+                       ssl)          sub="--skip-dns-check --cert= --key= --chain= --pem-stdin --replace-custom" ;;
                        token)        sub="list create revoke" ;;
                        ip-whitelist) sub="show add remove set allow-all" ;;
-                       *.*)          sub="--no-ssl --no-token --skip-dns-check" ;;
+                       *.*)          sub="--no-ssl --no-token --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
                    esac ;;
                 3) case "$w1" in
-                       move)  sub="--no-ssl --skip-dns-check" ;;
+                       move)  sub="--no-ssl --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
                        token) [[ "$w2" == create ]] && sub="--full-access --name= --abilities= --expires=" ;;
                    esac ;;
                 *) [[ "$w1" == token && "$w2" == create ]] && sub="--full-access --name= --abilities= --expires=" ;;
@@ -533,12 +544,12 @@ _cipi_complete() {
                 1) sub="ssl move update refresh-theme upgrade status fix-permissions repair reset-user sso remove" ;;
                 2) case "$w1" in
                        remove) sub="--force" ;;
-                       ssl)    sub="--skip-dns-check" ;;
+                       ssl)    sub="--skip-dns-check --cert= --key= --chain= --pem-stdin --replace-custom" ;;
                        sso)    sub="set status only disable" ;;
-                       *.*)    sub="--no-ssl --skip-dns-check" ;;
+                       *.*)    sub="--no-ssl --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
                    esac ;;
                 3) case "$w1" in
-                       move) sub="--no-ssl --skip-dns-check" ;;
+                       move) sub="--no-ssl --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
                        sso)  case "$w2" in set) sub="--issuer= --client-id= --client-secret= --label= --domains= --only --scopes=" ;; only) sub="on off" ;; esac ;;
                    esac ;;
                 *) [[ "$w1" == sso && "$w2" == set ]] && sub="--issuer= --client-id= --client-secret= --label= --domains= --only --scopes=" ;;
@@ -557,8 +568,8 @@ _cipi_complete() {
         sync)      [[ $pos -eq 1 ]] && sub="export import push list pubkey trust" ;;
         ssh)
             case $pos in
-                1) sub="list add remove rename apps" ;;
-                2) case "$w1" in apps) sub="enable disable sync --json" ;; esac ;;
+                1) sub="list add remove rename apps hardening" ;;
+                2) case "$w1" in apps) sub="enable disable sync --json" ;; hardening) sub="high --json" ;; esac ;;
                 3) case "$w1" in apps) sub="$(_cipi_apps) --all" ;; esac ;;
             esac ;;
 

@@ -773,7 +773,9 @@ _zt_enable() {
     local st
     st=$(_zt_state)
     st=$(echo "$st" | jq --arg t "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
-        '.enabled = true | .enabled_at = $t | .lock_http = false | .lock_ssh = false')
+        '.enabled = true | .enabled_at = $t | .lock_ssh = false
+         | if (.lock_http // false) == true and (.lock_http_by // "") == "real-ip"
+           then . else (.lock_http = false) end')
     _zt_state_write "$st"
 
     log_action "ZT ENABLE tunnel=$(_zt_tunnel_id)"
@@ -1884,13 +1886,15 @@ _zt_unlock() {
 
 _zt_app_http01_blocked() {
     local app="$1"
+    # A certificate of the operator's own (cipi ssl custom) renews nothing.
+    app_custom_cert_active "$app" && return 1
     [[ "$(app_get "$app" ssl_origin_ca)" == "true" ]] && return 1
     [[ -n "$(app_get "$app" ssl_dns_provider)" ]] && return 1
     local d cert
     d=$(app_get "$app" domain)
     [[ -z "$d" ]] && return 1
     cert=$(domain_cert_name "$d")
-    [[ -d "/etc/letsencrypt/live/${cert}" ]]
+    [[ -d "${CIPI_LE_LIVE:-/etc/letsencrypt/live}/${cert}" ]]
 }
 
 _zt_lock_http_refuse_http01() {
@@ -1991,7 +1995,7 @@ _zt_lock_http() {
     fi
     local st
     st=$(_zt_state)
-    st=$(echo "$st" | jq --arg m "$mode" '.lock_http = true | .lock_http_mode = $m')
+    st=$(echo "$st" | jq --arg m "$mode" '.lock_http = true | .lock_http_mode = $m | del(.lock_http_by)')
     _zt_state_write "$st"
     log_action "ZT LOCK HTTP mode=${mode}"
     cipi_notify \
@@ -2066,7 +2070,7 @@ _zt_unlock_http() {
     _zt_unlock_http_apply
     local st
     st=$(_zt_state)
-    st=$(echo "$st" | jq '.lock_http = false | .lock_http_mode = ""')
+    st=$(echo "$st" | jq '.lock_http = false | .lock_http_mode = "" | del(.lock_http_by)')
     _zt_state_write "$st"
     log_action "ZT UNLOCK HTTP"
     if _zt_mesh_holds http; then
@@ -2646,6 +2650,13 @@ _zt_origin_cert() {
     local d hosts_json h
     d=$(app_get "$app" domain)
     [[ -z "$d" ]] && { error "No domain for app '$app'"; exit 1; }
+    # A certificate of the operator's own is served before any other: an
+    # Origin CA one issued beside it would never be the one in use.
+    if app_custom_cert_active "$app"; then
+        error "App '${app}' is served with a certificate of your own (cipi ssl custom ${app})."
+        echo -e "  ${DIM}Remove it first — cipi ssl custom ${app} --remove — then: cipi zt origin-cert ${app}${NC}"
+        exit 1
+    fi
     hosts_json="[]"
     while IFS= read -r h; do
         [[ -z "$h" ]] && continue

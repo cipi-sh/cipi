@@ -174,15 +174,40 @@ cert_names_for() {
 
 [[ -z "${CIPI_LE_LIVE:-}" ]]           && readonly CIPI_LE_LIVE="/etc/letsencrypt/live"
 [[ -z "${CIPI_ORIGIN_CERT_DIR:-}" ]]   && readonly CIPI_ORIGIN_CERT_DIR="/etc/ssl/cipi-origin"
+# A certificate of the operator's own (cipi ssl custom, cipi api ssl --cert=…,
+# cipi gui ssl --cert=…): <dir>/<app>/cert.pem and key.pem — "cipi-api" and
+# "cipi-gui" for the two panels, which no app can be named.
+[[ -z "${CIPI_CUSTOM_CERT_DIR:-}" ]]   && readonly CIPI_CUSTOM_CERT_DIR="/etc/ssl/cipi-custom"
 [[ -z "${CIPI_NGINX_SSL_SNIPPET:-}" ]] && readonly CIPI_NGINX_SSL_SNIPPET="/etc/nginx/snippets/cipi-ssl.conf"
 [[ -z "${CIPI_CERTBOT_RELOAD_HOOK:-}" ]] && readonly CIPI_CERTBOT_RELOAD_HOOK="/etc/letsencrypt/renewal-hooks/deploy/cipi-reload-nginx"
 
+# The app is served with a certificate of the operator's own: flagged for it,
+# and the two files are there (an entry that came from another server with
+# cipi sync has the flag and no files: not served with one here).
+app_custom_cert_active() {
+    [[ "$(app_get "$1" ssl_custom)" == "true" \
+       && -s "${CIPI_CUSTOM_CERT_DIR}/${1}/cert.pem" && -s "${CIPI_CUSTOM_CERT_DIR}/${1}/key.pem" ]]
+}
+
+# Does the app have a certificate on disk, of any kind? Read from the
+# directories alone — for a list of every app, where the vault is not opened
+# once more for each.
+app_tls_on_disk() {   # <app> <domain>
+    [[ -s "${CIPI_CUSTOM_CERT_DIR}/${1}/cert.pem" || -s "${CIPI_ORIGIN_CERT_DIR}/${1}/cert.pem" ]] && return 0
+    [[ -n "${2:-}" && -d "${CIPI_LE_LIVE}/$(domain_cert_name "$2")" ]]
+}
+
 # Certificate and key an app is served with, as "cert<TAB>key"; status 1 when it
-# has none. A Cloudflare Origin CA certificate (cipi zt origin-cert) is used
-# while the app is flagged for it, otherwise the Let's Encrypt lineage named
-# after the primary domain (the bare name for a wildcard primary).
+# has none. A certificate of the operator's own (cipi ssl custom) comes first;
+# then a Cloudflare Origin CA certificate (cipi zt origin-cert), while the app
+# is flagged for it; otherwise the Let's Encrypt lineage named after the
+# primary domain (the bare name for a wildcard primary).
 app_tls_files() {
     local app="$1" d live
+    if app_custom_cert_active "$app"; then
+        printf '%s\t%s\n' "${CIPI_CUSTOM_CERT_DIR}/${app}/cert.pem" "${CIPI_CUSTOM_CERT_DIR}/${app}/key.pem"
+        return 0
+    fi
     if [[ "$(app_get "$app" ssl_origin_ca)" == "true" \
           && -s "${CIPI_ORIGIN_CERT_DIR}/${app}/cert.pem" && -s "${CIPI_ORIGIN_CERT_DIR}/${app}/key.pem" ]]; then
         printf '%s\t%s\n' "${CIPI_ORIGIN_CERT_DIR}/${app}/cert.pem" "${CIPI_ORIGIN_CERT_DIR}/${app}/key.pem"
@@ -910,7 +935,7 @@ deployer_audit_ensure_hook() {
     grep -q 'cipi:deploy-audit' <<< "$cur" && return 0
     if [[ -z "$custom" ]]; then
         custom=$(app_get "$app" custom 2>/dev/null || echo false)
-        # Node, Laravel Rust, WordPress and Symfony apps are custom apps that
+        # Node, Laravel Rust, Laravel Go, WordPress and Symfony apps are custom apps that
         # deploy in releases: theirs is the releases hook, whoever calls.
         if [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" || -n "$(app_framework "$app" 2>/dev/null || true)" ]]; then
             custom=false
@@ -958,8 +983,8 @@ deployer_release_name_ensure_hook() {
     local app="$1" df cur tpl
     df="/home/${app}/.deployer/deploy.php"
     [[ -f "$df" ]] || return 1
-    # A custom app has no releases — but a Node, Laravel Rust, WordPress or
-    # Symfony one has. (Node apps are custom apps too, and were left out here
+    # A custom app has no releases — but a Node, Laravel Rust, Laravel Go,
+    # WordPress or Symfony one has. (Node apps are custom apps too, and were left out here
     # with them: the guard was never added to their recipe.)
     if [[ "$(app_get "$app" custom 2>/dev/null || true)" == "true" && -z "$(app_framework "$app")" \
           && "$(app_get "$app" runtime 2>/dev/null || true)" != "node" ]]; then
@@ -1281,14 +1306,64 @@ panel_domain_check() {
 
 # ── Where a panel domain points ──────────────────────────────
 
+# A dotted IPv4 address, each part 0–255.
+ip4_valid() {
+    local p
+    [[ "${1:-}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    for p in "${BASH_REMATCH[@]:1}"; do (( 10#$p <= 255 )) || return 1; done
+    return 0
+}
+
 # This server's public IPv4 as the outside sees it, cached for the run; empty
-# when it cannot be found (no egress, an answer that is not an address).
+# when it cannot be found (no egress, an answer that is not an address — an
+# error page, a proxy's login form). More than one service is asked, in
+# order, and the first that answers with an address is taken: a network that
+# filters one usually lets another through (the installer has the same list:
+# setup.sh).
 server_public_ip() {
     if [[ -z "${_CIPI_PUBLIC_IP+x}" ]]; then
-        _CIPI_PUBLIC_IP=$(curl -s --connect-timeout 3 --max-time 5 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]') || _CIPI_PUBLIC_IP=""
-        [[ "$_CIPI_PUBLIC_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || _CIPI_PUBLIC_IP=""
+        local url ip
+        _CIPI_PUBLIC_IP=""
+        for url in https://checkip.amazonaws.com https://api.ipify.org https://ipv4.icanhazip.com; do
+            ip=$(curl -4 -fsS --connect-timeout 2 --max-time 4 "$url" 2>/dev/null | tr -d '[:space:]') || ip=""
+            if ip4_valid "$ip"; then _CIPI_PUBLIC_IP="$ip"; break; fi
+        done
     fi
     printf '%s' "$_CIPI_PUBLIC_IP"
+}
+
+# The address of this server on its own network: the one its default route
+# leaves from (asked of the routing table — nothing is sent), else its first
+# global address. On a server in a private network — a VPC, a LAN — this is
+# the address it is reached at.
+server_internal_ip() {
+    local ip
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1) || ip=""
+    ip4_valid "$ip" || { ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1) || ip=""; }
+    ip4_valid "$ip" || { ip=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1) || ip=""; }
+    ip4_valid "$ip" && printf '%s' "$ip"
+    return 0
+}
+
+# The address the operator said this server is reached at (cipi server ip
+# <address>, or SERVER_IP= given to the installer): behind a NAT gateway or a
+# load balancer, what the outside sees is not this server's, and only the
+# operator knows which one is.
+server_declared_ip() {
+    local ip
+    ip=$(vault_read server.json 2>/dev/null | jq -r '.server_ip // empty' 2>/dev/null) || ip=""
+    ip4_valid "$ip" && printf '%s' "$ip"
+    return 0
+}
+
+# The address to give someone who has to reach this server: the declared one,
+# the public one, or — on a private network, where there is none — its own.
+server_ip() {
+    local ip
+    ip=$(server_declared_ip)
+    [[ -n "$ip" ]] || ip=$(server_public_ip)
+    [[ -n "$ip" ]] || ip=$(server_internal_ip)
+    printf '%s' "$ip"
 }
 
 # The addresses on this machine's interfaces, one per line (a server with a
@@ -1336,14 +1411,24 @@ ip_is_cloudflare() {
 # true) turns it into a note, for a NAT or a proxy Cipi cannot see through.
 panel_dns_check() {
     local dom="$1" skip="${2:-${ARG_skip_dns_check:-}}"
+    # A certificate of the operator's own (--cert= --key=, --pem-stdin) is not
+    # issued over the network: where the name points is not this check's to
+    # ask — a server on a private network, a name only its own DNS knows.
+    if [[ -n "${ARG_cert:-}${ARG_key:-}${ARG_pem_stdin:-}" ]]; then
+        info "DNS check skipped: a certificate of your own needs no validation of ${dom}"
+        return 0
+    fi
     if [[ "$skip" == "true" ]]; then
         info "DNS check skipped (--skip-dns-check): the certificate request fails if ${dom} does not reach this server"
         return 0
     fi
     local pub resolved mine ip ok=false cf=false
-    pub=$(server_public_ip)
+    # The address this server is known by: the one the operator declared
+    # (cipi server ip), else what the outside sees.
+    pub=$(server_declared_ip)
+    [[ -n "$pub" ]] || pub=$(server_public_ip)
     resolved=$(dns_resolve_ips "$dom")
-    mine=$(printf '%s\n%s\n' "$pub" "$(server_local_ips)" | grep . | sort -u || true)
+    mine=$(printf '%s\n%s\n%s\n' "$pub" "$(server_public_ip)" "$(server_local_ips)" | grep . | sort -u || true)
     local shown; shown=$(paste -sd, - <<< "$resolved")
     if [[ -z "$resolved" ]]; then
         error "DNS: ${dom} does not resolve yet"
@@ -1413,12 +1498,107 @@ panel_cert_delete() {
 
 app_get() { vault_read apps.json | jq -r --arg a "$1" --arg k "$2" '.[$a][$k] // empty'; }
 
+# ── The PHP files an app runs (cipi php entry) ───────────────
+#
+# A vhost of Cipi gives every .php under the document root to PHP-FPM. Most
+# apps need one — Laravel's index.php — and a file that gets past an upload
+# form (through public/storage, an uploads folder in the document root) is
+# then a web shell with an address. With an entry list, PHP runs from the
+# files named and from no other: the rest answer 404.
+#   php_entry in apps.json: "index.php", or "index.php,admin/tool.php";
+#   absent: every .php, as it always was.
+# New Laravel apps get "index.php" (cipi app create); every app that existed
+# keeps what it had; custom apps are off until told (Cipi cannot know their
+# entry files). Not for WordPress (dozens of entry files), nor where no .php
+# location exists: Symfony runs its front controller alone already, an
+# Octane app is proxied, a Node, Laravel Rust or Laravel Go app has no PHP.
+
+# One entry: a .php file under the document root, as a relative path.
+php_entry_file_valid() {
+    local e="${1:-}"
+    [[ -n "$e" && ${#e} -le 120 ]] || return 1
+    [[ "$e" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*\.php$ ]] || return 1
+    [[ "$e" != *..* ]] || return 1
+    return 0
+}
+
+# "index.php,admin/tool.php" → the same list cleaned (no "./", no doubles),
+# or status 1 when one of them is not an entry file. Ten at most.
+php_entry_normalize() {   # <list>
+    local list="${1:-}" e out="" n=0
+    while IFS= read -r e; do
+        e="${e#./}"; e="${e#/}"
+        [[ -n "$e" ]] || continue
+        php_entry_file_valid "$e" || return 1
+        case ",${out}," in *",${e},"*) continue ;; esac
+        out+="${out:+,}${e}"; n=$((n + 1))
+    done < <(tr ', ' '\n\n' <<< "$list")
+    [[ $n -ge 1 && $n -le 10 ]] || return 1
+    printf '%s' "$out"
+}
+
+# The entry list of an app, when it has a valid one and a vhost it applies to.
+app_php_entry() {   # <app>
+    local v
+    v=$(app_get "$1" php_entry 2>/dev/null || true)
+    [[ -n "$v" && "$v" != "off" ]] || return 0
+    php_entry_normalize "$v" 2>/dev/null || true
+}
+
+# The list as the alternation of an nginx regex: index\.php|admin/tool\.php
+php_entry_regex() {   # <normalized list>
+    local e out=""
+    while IFS= read -r e; do
+        [[ -n "$e" ]] || continue
+        out+="${out:+|}${e//./\\.}"
+    done < <(tr ',' '\n' <<< "$1")
+    printf '%s' "$out"
+}
+
+# Why an app has no entry list to set — nothing when it can have one.
+php_entry_unavailable() {   # <app>
+    local app="$1" fw
+    fw=$(app_framework "$app" 2>/dev/null || true)
+    if [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" ]]; then echo "it has no PHP to run (a Node, Laravel Rust or Laravel Go app)"
+    elif [[ "$fw" == "wordpress" ]]; then echo "WordPress runs from many files (wp-login.php, wp-admin/…): its uploads folder is already kept from running PHP"
+    elif [[ "$fw" == "symfony" ]]; then echo "a Symfony app already runs index.php and nothing else"
+    elif [[ -n "$(app_get "$app" octane 2>/dev/null || true)" ]]; then echo "an Octane app is proxied to its server: nginx runs no .php file for it"
+    fi
+    return 0
+}
+
 # "wordpress" or "symfony" for an app of those, deployed in releases
 # (cipi app create --wordpress|--symfony, lib/frameworks.sh); nothing for
 # every other app — a custom app that runs WordPress from htdocs included.
 app_framework() {
     local f; f=$(app_get "${1:-}" framework 2>/dev/null || true)
     case "$f" in wordpress|symfony) printf '%s\n' "$f" ;; esac
+    return 0
+}
+
+# The Laravel apps that compile to one binary and serve HTTP themselves:
+# Laravel Rust (cipi app create --rust, lib/rust.sh) and Laravel Go (--go,
+# lib/go.sh). Both are members of the Node family's blue/green slots —
+# `runtime: "node"`, `node_mode: "ssr"` — and are told apart by
+# node_framework. What is the same for the two is asked of the kind, "rust" or
+# "go": it is the prefix of what each keeps in apps.json (rust_queue,
+# go_queue…), of the functions of its library (rust_env, go_env…) and the name
+# of its recipe (lib/deployer/rust.php, go.php).
+binary_kind_of() {   # <node_framework> → rust | go, or nothing
+    case "${1:-}" in
+        laravel-rust) echo rust ;;
+        laravel-go)   echo go ;;
+    esac
+    return 0
+}
+app_binary_kind() {   # <app> → rust | go, or nothing for any other app
+    binary_kind_of "$(app_get "${1:-}" node_framework 2>/dev/null || true)"
+}
+binary_label() {   # <rust|go>
+    case "${1:-}" in
+        rust) echo "Laravel Rust" ;;
+        go)   echo "Laravel Go" ;;
+    esac
     return 0
 }
 
@@ -1460,9 +1640,9 @@ server_domain_covers() {   # <name>
 # A Laravel app whose release has cipi/agent answers its own webhook, on its
 # own domain (/cipi/webhook): where the agent is, the agent comes first.
 # Every other app with a webhook — a Laravel app without the agent, a Node,
-# WordPress, Symfony or Laravel Rust app — is answered by Cipi's receiver
-# (lib/cipi-webhook.php): on the server's domain when there is one, else on
-# the app's domain, where a Laravel app still needs the agent.
+# WordPress, Symfony, Laravel Rust or Laravel Go app — is answered by Cipi's
+# receiver (lib/cipi-webhook.php): on the server's domain when there is one,
+# else on the app's domain, where a Laravel app still needs the agent.
 app_has_agent() {   # <app>
     [[ "$(app_get "$1" custom 2>/dev/null || true)" != "true" ]] && [[ -f "/home/${1}/current/vendor/cipi/agent/composer.json" ]]
 }
@@ -1519,10 +1699,11 @@ app_webhook_config_write() {   # <app>
 
 # What an app is, in one word — what `cipi app run --commands` suggests
 # commands by and `cipi app logs` picks the application's own log by:
-#   laravel | wordpress | symfony | laravel-rust | node | custom
+#   laravel | wordpress | symfony | laravel-rust | laravel-go | node | custom
 app_kind() {   # <app>
     local app="$1" fw
     if [[ "$(app_get "$app" node_framework 2>/dev/null || true)" == "laravel-rust" ]]; then echo laravel-rust; return 0; fi
+    if [[ "$(app_get "$app" node_framework 2>/dev/null || true)" == "laravel-go" ]]; then echo laravel-go; return 0; fi
     if [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" ]]; then echo node; return 0; fi
     fw=$(app_framework "$app")
     if [[ -n "$fw" ]]; then echo "$fw"; return 0; fi

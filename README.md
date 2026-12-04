@@ -48,16 +48,19 @@ sudo cipi deploy myapp        # atomic release, instant rollback (about a minute
 sudo cipi ssl install myapp   # HTTPS with Let's Encrypt (seconds)
 ```
 
+A certificate of your own instead of Let's Encrypt's — bought from a CA, or your company's: `sudo cipi ssl custom myapp --cert=fullchain.pem --key=privkey.pem`. And on a server of a private network, or one whose SSH access is yours to decide, the installer can be told: `wget -O - https://cipi.sh/setup.sh | SERVER_IP=10.0.0.5 SSH_HARDENING=low bash` — without it, SSH is hardened as it always was (the `cipi` user alone, with a key) and the address is found by itself.
+
 Not Laravel? One flag, and the PHP version and document root are yours to pick:
 
 ```bash
 sudo cipi app create --wordpress --user=blog --domain=blog.example.com   # WordPress from Git, zero-downtime releases
 sudo cipi app create --symfony --user=api --domain=api.example.com       # Symfony from Git, zero-downtime releases
 sudo cipi app create --rust --user=next --domain=next.example.com        # Laravel Rust (beta): cargo build, blue/green
+sudo cipi app create --go --user=fast --domain=fast.example.com          # Laravel Go (beta): go build, blue/green
 sudo cipi app create --custom --user=site --domain=site.example.com --db=site   # any PHP, Git or SFTP
 ```
 
-Laravel, WordPress, Symfony, Node and Laravel Rust apps deploy **from a Git repository**, each deploy a release. A site you upload over SFTP, with no repository, is a custom app.
+Laravel, WordPress, Symfony, Node, Laravel Rust and Laravel Go apps deploy **from a Git repository**, each deploy a release. A site you upload over SFTP, with no repository, is a custom app.
 
 About 15 minutes from a fresh server to a live app with HTTPS. **[Laravel in 15 minutes →](https://cipi.sh/guides/deploy-laravel-ubuntu-vps)** · [WordPress from Git](https://cipi.sh/guides/wordpress-git-zero-downtime) · [Symfony](https://cipi.sh/guides/deploy-symfony) · [Laravel Rust](https://cipi.sh/guides/deploy-laravel-rust) · [any PHP, static sites and CMSs](https://cipi.sh/guides/custom-apps-php-static-cms)
 
@@ -74,8 +77,9 @@ Laravel is where Cipi goes deepest. WordPress, Symfony, plain PHP and the fronte
 | **Symfony & any PHP** | **Your framework, your rules.** Pick the PHP version and the document root: Cipi serves it and stays out of the way. Symfony with zero-downtime releases (`--symfony`: a database, a ready `.env.local`, Composer, AssetMapper, cache warmed, Doctrine migrations, Messenger workers with `cipi worker`), Drupal, Joomla, PrestaShop, plain PHP · Composer and build steps after every deploy, from `cipi.yml` · cron, PHP settings and limits per app. | [Symfony](https://cipi.sh/guides/deploy-symfony) · [Zero-downtime for any PHP app](https://cipi.sh/guides/zero-downtime-php-deploys) |
 | **Node & static sites** | **The frontend lives here too**: built on the server at every deploy, served by Nginx, switched without a dropped request. React, Vue, Svelte, Astro · Next.js, Nuxt, SvelteKit, Remix with blue/green restarts · its own Node version per app · plain HTML over SFTP works too. | [Node apps](https://cipi.sh/docs/node-apps) · [Static sites and CMSs](https://cipi.sh/guides/custom-apps-php-static-cms) |
 | **Laravel Rust** <sub>beta</sub> | **Laravel, compiled.** `--rust` builds the app with `cargo` at every deploy and starts the new binary beside the old one: Nginx moves only when it answers on `/up`. A database, migrations, a queue worker and the scheduler as a Laravel app has them · Inertia SSR and Reverb beside the app · one stable Rust for the server (`cipi rust`), or the one `rust-toolchain.toml` pins · experimental while the framework is in beta. | [Laravel Rust](https://cipi.sh/guides/deploy-laravel-rust) · [the docs](https://cipi.sh/docs/laravel-rust) |
+| **Laravel Go** <sub>beta</sub> | **Laravel, compiled — in Go.** `--go` builds the app with `go build` at every deploy and starts the new binary beside the old one: Nginx moves only when it answers on `/up`. A database, migrations, a queue worker and the scheduler as a Laravel app has them · the driver of the server's database added to the build when the repository lists another · Inertia SSR, on a port of the app's own, and Reverb beside the app · the latest stable Go for the server (`cipi go`), or the toolchain `go.mod` asks for · experimental while the framework is in beta. | `sudo cipi help go` |
 
-Zero-downtime releases are **built in for Laravel, WordPress, Symfony, Node and Laravel Rust apps**. Any other PHP app deploys from Git or SFTP into its folder, and gets atomic releases too with [a recipe of a few lines](https://cipi.sh/guides/zero-downtime-php-deploys) — Deployer, GitHub Actions or GitLab CI.
+Zero-downtime releases are **built in for Laravel, WordPress, Symfony, Node, Laravel Rust and Laravel Go apps**. Any other PHP app deploys from Git or SFTP into its folder, and gets atomic releases too with [a recipe of a few lines](https://cipi.sh/guides/zero-downtime-php-deploys) — Deployer, GitHub Actions or GitLab CI.
 
 <br>
 
@@ -112,7 +116,7 @@ Zero-downtime releases are **built in for Laravel, WordPress, Symfony, Node and 
 | **Pages served without PHP**      | Nginx's [page cache](https://cipi.sh/docs/page-cache) per app — on disk or in memory — with purging by page: the [Cipi Cache](https://github.com/cipi-sh/cache-wp) plugin for WordPress and [`cipi/cache`](https://github.com/cipi-sh/cache-php) for Laravel and PHP drop only what a change touches. For WordPress, an [object cache](https://cipi.sh/docs/page-cache#object-cache) on a Valkey of its own. |
 | **Metrics with a memory**         | CPU, memory, requests, 5xx and uptime per app, kept 7 days by the minute and 30 days in [rollups](https://cipi.sh/docs/metrics), with charts in the GUI. A heartbeat for the day the server itself goes quiet, OpenMetrics for your Prometheus. |
 | **Ready for audits and GDPR**     | [`cipi compliance report`](https://cipi.sh/docs/compliance) collects evidence mapped to ISO 27001 and SOC 2, with a tamper-evident deploy log. GDPR-friendly log retention and [anonymized database dumps](https://cipi.sh/docs/anonymizer). |
-| **Move servers without drama**    | [`cipi sync`](https://cipi.sh/guides/migrate-server-cipi-sync) copies one app or a whole server to another Cipi box, encrypted in transit: Laravel, custom, WordPress, Symfony and Laravel Rust apps. |
+| **Move servers without drama**    | [`cipi sync`](https://cipi.sh/guides/migrate-server-cipi-sync) copies one app or a whole server to another Cipi box, encrypted in transit: Laravel, custom, WordPress, Symfony, Laravel Rust and Laravel Go apps. |
 | **AI agent ready**                | An [MCP server](https://cipi.sh/mcp) lets Claude or Cursor read logs and deploy, with limits you set. |
 | **Yours, end to end**             | MIT licensed, no telemetry, no account. An optional [web GUI](https://cipi.sh/docs/gui) and [REST API](https://cipi.sh/api) if you want them. |
 

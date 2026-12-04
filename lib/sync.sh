@@ -563,7 +563,7 @@ _sync_export() {
     done
 
     # 3. Manifest
-    local ip; ip=$(curl -s --max-time 5 https://checkip.amazonaws.com 2>/dev/null || echo "unknown")
+    local ip; ip=$(server_ip); [[ -n "$ip" ]] || ip="unknown"
     jq -n \
         --arg ver "$CIPI_VERSION" \
         --arg ts "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
@@ -1810,7 +1810,8 @@ _sync_trust() {
     success "Key added to cipi's authorized_keys"
     echo ""
     echo -e "  ${DIM}The remote server can now run:${NC}"
-    echo -e "  ${CYAN}cipi sync push <app> --host=$(curl -s --max-time 3 https://checkip.amazonaws.com 2>/dev/null || hostname)${NC}"
+    local trust_host; trust_host=$(server_ip); [[ -n "$trust_host" ]] || trust_host=$(hostname)
+    echo -e "  ${CYAN}cipi sync push <app> --host=${trust_host}${NC}"
     echo ""
 
     log_action "SYNC TRUST: key added"

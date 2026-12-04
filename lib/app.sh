@@ -1313,7 +1313,7 @@ SUDO
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo -e "  ${GREEN}${BOLD}APP CREATED: ${app_user}${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    local server_ip; server_ip=$(curl -s --max-time 3 https://checkip.amazonaws.com 2>/dev/null || hostname)
+    local server_ip; server_ip=$(server_ip); [[ -n "$server_ip" ]] || server_ip=$(hostname)
     echo -e "  Domain:     ${CYAN}${domain}${NC}"
     echo -e "  IP:         ${CYAN}${server_ip}${NC}"
     echo -e "  Env:        ${CYAN}${env_label}${NC}"

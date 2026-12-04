@@ -17,7 +17,8 @@ ssh_command() {
         remove) _ssh_remove "$@" ;;
         rename) _ssh_rename "$@" ;;
         apps)   _ssh_apps "$@" ;;
-        *)      error "Use: list add remove rename apps"; exit 1 ;;
+        hardening) _ssh_hardening "$@" ;;
+        *)      error "Use: list add remove rename apps hardening"; exit 1 ;;
     esac
 }
 
@@ -159,7 +160,7 @@ _ssh_add() {
     log_action "SSH KEY ADD: ${comment}"
 
     # Email notification
-    local server_ip; server_ip=$(curl -s --max-time 3 https://checkip.amazonaws.com 2>/dev/null || hostname)
+    local server_ip; server_ip=$(server_ip); [[ -n "$server_ip" ]] || server_ip=$(hostname)
     cipi_notify \
         "Cipi SSH key added on $(hostname)" \
         "An SSH key was added to the cipi user.\n\nServer: $(hostname) (${server_ip})\nComment: ${comment}\nFingerprint: ${fingerprint}\nTime: $(notify_now)" \
@@ -265,7 +266,7 @@ _ssh_rename() {
     log_action "SSH KEY RENAME: ${old_comment} -> ${new_name}"
 
     # Email notification
-    local server_ip; server_ip=$(curl -s --max-time 3 https://checkip.amazonaws.com 2>/dev/null || hostname)
+    local server_ip; server_ip=$(server_ip); [[ -n "$server_ip" ]] || server_ip=$(hostname)
     cipi_notify \
         "Cipi SSH key renamed on $(hostname)" \
         "An SSH key was renamed on the cipi user.\n\nServer: $(hostname) (${server_ip})\nOld name: ${old_comment}\nNew name: ${new_name}\nFingerprint: ${fingerprint}\nTime: $(notify_now)" \
@@ -383,7 +384,7 @@ _ssh_remove() {
     log_action "SSH KEY REMOVE: ${removed_comment}"
 
     # Email notification
-    local server_ip; server_ip=$(curl -s --max-time 3 https://checkip.amazonaws.com 2>/dev/null || hostname)
+    local server_ip; server_ip=$(server_ip); [[ -n "$server_ip" ]] || server_ip=$(hostname)
     cipi_notify \
         "Cipi SSH key removed on $(hostname)" \
         "An SSH key was removed from the cipi user.\n\nServer: $(hostname) (${server_ip})\nComment: ${removed_comment}\nFingerprint: ${removed_fp}\nTime: $(notify_now)\nRemaining keys: $((${#keys[@]} - 1))" \
@@ -789,5 +790,194 @@ _ssh_apps_change() {
             "Cipi app SSH access ${want}: ${who} on $(hostname)" \
             "SSH/SFTP access from outside was ${want}.\n\nServer: $(hostname)\nApp users: ${who}\nNew apps: $(_ssh_apps_default)\nTime: $(notify_now)" \
             app_ssh_access
+    fi
+}
+
+# ── cipi ssh hardening ───────────────────────────────────────
+#
+# How far SSH is locked down. The installer asks (setup.sh):
+#   high  root cannot log in over SSH, passwords are off, the cipi user with a
+#         key is the only way in. The default, and what every server
+#         installed before the question got.
+#   low   SSH was left as the server had it: Cipi added the cipi user and the
+#         rules for app users, and took no login away.
+# The level goes one way. `cipi ssh hardening high` raises a low server to
+# what the installer does for high; nothing here lowers one — a server is
+# made less strict by whoever edits its sshd_config, not by a command of
+# Cipi's that could be run by mistake, or by someone who got as far as sudo.
+
+[[ -z "${SSH_HARDENING_CONFIG:-}" ]] && readonly SSH_HARDENING_CONFIG="/etc/ssh/sshd_config"
+
+# The level on record: low only where the installer wrote it.
+_ssh_hardening_level() {
+    local l
+    l=$(vault_read server.json 2>/dev/null | jq -r '.ssh_hardening // "high"' 2>/dev/null || true)
+    [[ "$l" == "low" ]] && echo low || echo high
+}
+
+# What sshd applies ([-f <file>] sshd -T), whatever the record says.
+_ssh_hardening_effective() {   # <keyword, lowercase> [config file]
+    local out
+    if [[ -n "${2:-}" ]]; then out=$(_ssh_apps_sshd -T -f "$2" 2>/dev/null) || out=""
+    else out=$(_ssh_apps_sshd -T 2>/dev/null) || out=""; fi
+    awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, ""); print; exit }' <<< "$out"
+}
+
+_ssh_hardening_keys() {   # how many keys open the cipi user
+    [[ -s "$AUTHORIZED_KEYS" ]] || { echo 0; return 0; }
+    grep -cE '^(ssh-(rsa|ed25519)|ecdsa-sha2-[^ ]+|sk-[^ ]+) ' "$AUTHORIZED_KEYS" 2>/dev/null || true
+}
+
+# Is sshd as strict as high asks? Read from what it applies.
+_ssh_hardening_is_high() {   # [config file]
+    [[ "$(_ssh_hardening_effective permitrootlogin "${1:-}")" == "no" ]] || return 1
+    [[ "$(_ssh_hardening_effective passwordauthentication "${1:-}")" == "no" ]] || return 1
+    local g; g=" $(_ssh_hardening_effective allowgroups "${1:-}") "
+    [[ "$g" == *" cipi-ssh "* && "$g" == *" cipi-apps "* ]] || return 1
+    return 0
+}
+
+_ssh_hardening() {
+    local sub="${1:-status}"
+    case "$sub" in
+        status|show|--json) _ssh_hardening_status "$@" ;;
+        high)   shift || true; _ssh_hardening_raise "$@" ;;
+        low)
+            error "The hardening of a server is raised, not lowered"
+            echo -e "  ${DIM}Low is a choice of the installer (SSH_HARDENING=low), for a server whose SSH is not Cipi's to decide.${NC}"
+            echo -e "  ${DIM}To open SSH up on this one, edit ${SSH_HARDENING_CONFIG} yourself: it is your server.${NC}"
+            exit 1 ;;
+        *) error "Use: cipi ssh hardening [status [--json]] | high [--yes]"; exit 1 ;;
+    esac
+}
+
+_ssh_hardening_status() {
+    parse_args "$@"
+    local level root pass groups keys strict=false
+    level=$(_ssh_hardening_level)
+    root=$(_ssh_hardening_effective permitrootlogin); pass=$(_ssh_hardening_effective passwordauthentication)
+    groups=$(_ssh_hardening_effective allowgroups); keys=$(_ssh_hardening_keys)
+    _ssh_hardening_is_high && strict=true
+    if [[ "${ARG_json:-}" == "true" || "${1:-}" == "--json" ]]; then
+        jq -n --arg level "$level" --arg root "$root" --arg pass "$pass" --arg groups "$groups" --argjson keys "${keys:-0}" --argjson strict "$strict" \
+            '{level: $level, enforced: $strict,
+              permit_root_login: (if $root == "" then null else $root end),
+              password_authentication: (if $pass == "" then null else $pass end),
+              allow_groups: ($groups | split(" ") | map(select(. != ""))), keys: $keys}'
+        return 0
+    fi
+    printf "  %-16s ${CYAN}%s${NC}\n" "Level" "$level$([[ "$level" == "low" ]] && echo "  — SSH as this server had it (raise: cipi ssh hardening high)")"
+    printf "  %-16s ${CYAN}%s${NC}\n" "Root login" "${root:-?}"
+    printf "  %-16s ${CYAN}%s${NC}\n" "Passwords" "${pass:-?}$([[ "$pass" == "no" ]] && echo "  (app users with SSH access enabled excepted)")"
+    printf "  %-16s ${CYAN}%s${NC}\n" "Who may log in" "${groups:-anyone with an account}$([[ -n "$groups" ]] && echo "  (AllowGroups)")"
+    printf "  %-16s ${CYAN}%s${NC}\n" "Keys" "${keys:-0} on the cipi user (cipi ssh list)"
+    if [[ "$level" == "high" && "$strict" != true ]]; then
+        warn "The level on record is high and sshd applies less: something changed ${SSH_HARDENING_CONFIG} (or a file in /etc/ssh/sshd_config.d comes first). Apply it again: cipi ssh hardening high"
+    fi
+    return 0
+}
+
+# The global part of sshd_config with high's settings: each one replaced where
+# it is (commented or not), written before the first Match where it is not —
+# after it a line would belong to that Match — and AllowUsers taken out, as
+# the installer does. Match blocks, Cipi's included, are copied as they are.
+_ssh_hardening_config() {   # <sshd_config> → the new file, on stdout
+    awk -v SET='PermitRootLogin=no
+PasswordAuthentication=no
+PubkeyAuthentication=yes
+PermitEmptyPasswords=no
+MaxAuthTries=3
+LoginGraceTime=20
+X11Forwarding=no
+AllowGroups=cipi-ssh cipi-apps
+ExposeAuthInfo=yes' '
+        BEGIN {
+            n = split(SET, kv, "\n")
+            for (i = 1; i <= n; i++) { eq = index(kv[i], "="); k = substr(kv[i], 1, eq - 1); order[i] = tolower(k); want[tolower(k)] = k " " substr(kv[i], eq + 1) }
+        }
+        function flush(   i) { for (i = 1; i <= n; i++) if (!(order[i] in done)) { print want[order[i]]; done[order[i]] = 1 } }
+        {
+            # The global part ends at the first Match, or at the header of
+            # the section for app users, which cipi ssh apps sync rewrites whole.
+            if (!inmatch && ($0 ~ /^[[:space:]]*[Mm][Aa][Tt][Cc][Hh][[:space:]]/ || $0 ~ /^# >>> cipi ssh apps/)) { flush(); inmatch = 1 }
+            if (!inmatch) {
+                line = $0; sub(/^[[:space:]]*#*[[:space:]]*/, "", line); split(line, w, /[[:space:]]+/); k = tolower(w[1])
+                if (k in want) { if (!(k in done)) { print want[k]; done[k] = 1 }; next }
+                if (k == "allowusers" && $0 !~ /^[[:space:]]*#/) next
+            }
+            print
+        }
+        END { if (!inmatch) flush() }
+    ' "$1"
+}
+
+_ssh_hardening_raise() {
+    parse_args "$@"
+    local cfg="$SSH_HARDENING_CONFIG" keys new level
+    [[ -f "$cfg" ]] || { error "${cfg} not found"; exit 1; }
+    level=$(_ssh_hardening_level)
+    if [[ "$level" == "high" ]] && _ssh_hardening_is_high; then
+        success "SSH hardening is high already: root cannot log in over SSH, passwords are off"
+        return 0
+    fi
+    # With root login and passwords off, a key of the cipi user is the way in.
+    keys=$(_ssh_hardening_keys)
+    if [[ ! "$keys" =~ ^[0-9]+$ || "$keys" -lt 1 ]]; then
+        error "The cipi user has no SSH key: with root login and passwords off, nobody could log in"
+        echo -e "  ${DIM}Add yours first, then run this again: cipi ssh add \"ssh-ed25519 AAAA… you@machine\"${NC}"
+        exit 1
+    fi
+
+    new=$(mktemp "${cfg}.XXXXXX" 2>/dev/null) || new=""
+    [[ -n "$new" ]] || { error "Could not create a working copy of ${cfg}"; exit 1; }
+    if ! cp -p "$cfg" "$new" 2>/dev/null || ! _ssh_hardening_config "$cfg" > "$new" 2>/dev/null || [[ ! -s "$new" ]]; then
+        rm -f "$new"; error "Could not prepare the new ${cfg} — nothing changed"; exit 1
+    fi
+    if ! _ssh_apps_sshd -t -f "$new" >/dev/null 2>&1; then
+        rm -f "$new"; error "sshd rejected the new configuration — nothing changed (check: sshd -t)"; exit 1
+    fi
+    # sshd takes the first value it reads, and the files of sshd_config.d are
+    # read before the rest: one of them that says otherwise would leave the
+    # level high on record and low in fact.
+    if ! _ssh_hardening_is_high "$new"; then
+        rm -f "$new"
+        error "sshd would not apply it: a setting read before ${cfg} says otherwise — nothing changed"
+        local f
+        f=$(grep -rliE '^[[:space:]]*(PermitRootLogin|PasswordAuthentication|AllowGroups|AllowUsers)[[:space:]]' /etc/ssh/sshd_config.d 2>/dev/null | paste -sd' ' - || true)
+        echo -e "  ${DIM}Look at: ${f:-the Include lines of ${cfg}} — take PermitRootLogin, PasswordAuthentication and AllowGroups out of there, then run this again.${NC}"
+        exit 1
+    fi
+
+    echo ""
+    echo -e "  ${BOLD}SSH hardening → high${NC}"
+    echo -e "  Root:        ${RED}no SSH login${NC} — ssh cipi@<server>, then su root (or sudo cipi …)"
+    echo -e "  Passwords:   ${RED}off${NC} for SSH — app users with SSH access enabled excepted"
+    echo -e "  Who:         the cipi user (${keys} key$([[ "$keys" == 1 ]] || echo s)) and the app users; any other account loses its SSH login"
+    echo -e "  ${YELLOW}Keep this session open, and try a new one — ssh cipi@<server> — before you close it.${NC}"
+    echo ""
+    if [[ "${ARG_yes:-}" != "true" ]]; then
+        confirm_yes "Apply?" || { rm -f "$new"; info "Nothing changed"; return 0; }
+    fi
+
+    cp -p "$cfg" "${cfg}.bak.$(date +%s)" 2>/dev/null || true
+    if ! mv -f "$new" "$cfg" 2>/dev/null; then
+        rm -f "$new"; error "Could not replace ${cfg} — nothing changed"; exit 1
+    fi
+    # reload, not restart: sessions that are open stay open
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null \
+        || warn "Could not reload sshd — run: systemctl reload ssh"
+
+    # server.json holds the server's passwords: read whole, checked, written back.
+    local sj
+    if sj=$(vault_read server.json 2>/dev/null) && sj=$(jq '.ssh_hardening = "high"' <<< "$sj" 2>/dev/null) \
+       && jq -e 'type == "object" and length > 0' <<< "$sj" >/dev/null 2>&1; then
+        printf '%s\n' "$sj" | vault_write server.json
+    else
+        warn "Could not update server.json — sshd is hardened, the level on record is not: run this again"
+    fi
+    log_action "SSH HARDENING: high"
+    success "SSH hardening: high — root login and passwords are off, the cipi user is the way in"
+    if [[ -z "$(vault_read server.json 2>/dev/null | jq -r '.root_password // empty' 2>/dev/null || true)" ]]; then
+        echo -e "  ${DIM}Root keeps the password it had, which Cipi does not know. One that Cipi keeps with the others: cipi reset root-password${NC}"
     fi
 }

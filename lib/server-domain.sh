@@ -525,8 +525,56 @@ server_command() {
                 \*.*|*.*)       server_domain_set "$@" ;;
                 *) error "Unknown: cipi server domain ${act}"; echo "Use: cipi server domain [status [--json]] | set <*.example.com> [--no-ssl] [--skip-dns-check] | remove [--yes] | sync"; exit 1 ;;
             esac ;;
+        ip)     server_ip_command "$@" ;;
         status|"") show_status ;;
-        *) error "Unknown: cipi server ${sub}"; echo "Use: cipi server domain [status|set|remove|sync]"; exit 1 ;;
+        *) error "Unknown: cipi server ${sub}"; echo "Use: cipi server domain [status|set|remove|sync] | cipi server ip [<address>|auto]"; exit 1 ;;
+    esac
+}
+
+# ── cipi server ip ───────────────────────────────────────────
+
+# The address this server is reached at. Cipi finds it by itself — what the
+# outside sees, or the server's own address on a private network — and that
+# is wrong in one case only the operator can know: a server behind a NAT
+# gateway or a load balancer, where the address the outside sees belongs to
+# something else. `cipi server ip <address>` says which one it is (what the
+# credentials, the DNS checks and the summaries then show); `auto` goes back
+# to finding it.
+server_ip_command() {
+    local arg="${1:-}"
+    case "$arg" in
+        ""|status|show|--json)
+            local declared public internal
+            declared=$(server_declared_ip); public=$(server_public_ip); internal=$(server_internal_ip)
+            if [[ "$arg" == "--json" || "${2:-}" == "--json" ]]; then
+                jq -n --arg d "$declared" --arg p "$public" --arg i "$internal" --arg ip "$(server_ip)" \
+                    '{ip: (if $ip == "" then null else $ip end), declared: (if $d == "" then null else $d end),
+                      public: (if $p == "" then null else $p end), internal: (if $i == "" then null else $i end)}'
+                return 0
+            fi
+            printf "  %-14s ${CYAN}%s${NC}\n" "Server IP" "$(ip=$(server_ip); echo "${ip:-unknown}")"
+            printf "  %-14s ${CYAN}%s${NC}\n" "Declared" "${declared:-— (found by Cipi)}"
+            printf "  %-14s ${CYAN}%s${NC}\n" "Public" "${public:-— (none found: no way out to ask, or a private network)}"
+            printf "  %-14s ${CYAN}%s${NC}\n" "Internal" "${internal:-—}"
+            if [[ -z "$declared" && -n "$public" && -n "$internal" && "$public" != "$internal" ]] \
+               && ! grep -Fxq "$public" <<< "$(server_local_ips)"; then
+                echo -e "  ${DIM}The public address is not on an interface of this server (a cloud's public address, or a NAT).${NC}"
+                echo -e "  ${DIM}If it is not this server's own — a shared gateway — say which one is: cipi server ip <address>${NC}"
+            fi
+            ;;
+        auto|unset|remove)
+            local tmp; tmp=$(mktemp)
+            vault_read server.json | jq 'del(.server_ip)' > "$tmp" && vault_write server.json < "$tmp"; rm -f "$tmp"
+            log_action "SERVER IP: auto"
+            success "Server IP → found by Cipi ($(ip=$(server_ip); echo "${ip:-unknown}"))"
+            ;;
+        *)
+            ip4_valid "$arg" || { error "Not an IPv4 address: ${arg}"; echo "Use: cipi server ip [<address>|auto]"; exit 1; }
+            local tmp; tmp=$(mktemp)
+            vault_read server.json | jq --arg ip "$arg" '.server_ip = $ip' > "$tmp" && vault_write server.json < "$tmp"; rm -f "$tmp"
+            log_action "SERVER IP: ${arg}"
+            success "Server IP → ${arg} (declared)"
+            ;;
     esac
 }
 

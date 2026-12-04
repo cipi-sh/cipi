@@ -169,6 +169,10 @@ _cmp_check_ssh() {
     fi
     v=$(_sshv allowgroups)
     [[ -n "$v" ]] && _cmp_add detail "AllowGroups: ${v}"
+    # A server installed with SSH hardening low: said, with the way up.
+    if [[ "$(vault_read server.json 2>/dev/null | jq -r '.ssh_hardening // "high"' 2>/dev/null || true)" == "low" ]]; then
+        _cmp_add detail "This server was installed with SSH hardening 'low' (SSH left as it was). Raise it: cipi ssh hardening high"
+    fi
 
     if [[ "$status" == "pass" ]]; then
         _cmp_result pass "root login off, key-only authentication, MaxAuthTries $(_sshv maxauthtries)" "$detail"

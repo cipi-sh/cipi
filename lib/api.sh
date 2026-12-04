@@ -1721,7 +1721,7 @@ _api_ipwl_write() {
 
 _api_ipwl_public_ip_hint() {
     local ip=""
-    ip=$(curl -s --connect-timeout 3 --max-time 5 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]') || true
+    ip=$(server_public_ip) || true
     if [[ -n "$ip" ]] && _api_ipwl_valid_entry "$ip"; then
         echo "$ip"
     fi

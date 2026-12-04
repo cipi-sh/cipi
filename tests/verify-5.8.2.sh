@@ -284,7 +284,7 @@ nginx(){ return 0; }; systemctl(){ return 0; }; reload_nginx(){ echo reload_ngin
 chown(){ return 0; }; chmod(){ return 0; }; sudo(){ echo "sudo $*" >> "${CALLS}"; }
 panel_domain(){ echo "panel.example.com"; }; _gui_pkg_version(){ echo "${GUI_PKG_VERSION:-4.0.2}"; }
 EOS
-    for f in server_public_ip server_local_ips dns_resolve_ips ip_is_cloudflare panel_dns_check confirm_yes \
+    for f in ip4_valid server_public_ip server_declared_ip server_local_ips dns_resolve_ips ip_is_cloudflare panel_dns_check confirm_yes \
              panel_env_set _panel_env_set_do panel_env_read; do fn "${LIB}/common.sh" "$f"; done
     # 5.9.0: in the live tree the panel's .env is edited and read as www-data
     # (exercised with real users in verify-5.9.0.sh); here the tree is a

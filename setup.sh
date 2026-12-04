@@ -273,7 +273,19 @@ EOF
 # (a second machine, a colleague), each checked and shown with its
 # fingerprint. SSH_PUBKEY (non-interactive) may hold several, one per line.
 SSH_PUBKEYS=()
+
+# How far SSH is locked down: high (the default — the cipi user with a key is
+# the only way in) or low (SSH left as the server has it). Asked at the start;
+# SSH_HARDENING=high|low in the environment answers it.
+SSH_HARDENING="${SSH_HARDENING:-}"
+
+# The address this server is reached at. SERVER_IP=<address> in the environment
+# says it (a server behind a NAT gateway or a load balancer); otherwise it is
+# found: the public address, or the server's own on a private network.
+SERVER_IP_GIVEN="${SERVER_IP:-}"
 SERVER_IP=""
+SERVER_IP_INTERNAL=""
+SERVER_IP_KIND=""
 
 # A terminal to ask on: this script's own stdin is the pipe from wget.
 _has_tty() { [[ -r /dev/tty && -w /dev/tty ]] && (true < /dev/tty) 2>/dev/null; }
@@ -283,6 +295,124 @@ _ask_yn() {
     echo -en "  ${BOLD}$1${NC} [y/N] "
     read -r a < /dev/tty
     [[ "$a" =~ ^[Yy]$ ]]
+}
+
+# ── THE SERVER'S ADDRESS ──────────────────────────────────────
+
+# A dotted IPv4 address, each part 0–255.
+_ip4_valid() {
+    local p
+    [[ "${1:-}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    for p in "${BASH_REMATCH[@]:1}"; do (( 10#$p <= 255 )) || return 1; done
+    return 0
+}
+
+# The public address, as the outside sees it. More than one service is asked,
+# in order: a network that filters one usually lets another through. An answer
+# that is not an address — an error page, a proxy's login form — is not taken.
+# (lib/common.sh has the same list: CIPI_IP_SERVICES.)
+_detect_public_ip() {
+    local url ip
+    for url in https://checkip.amazonaws.com https://api.ipify.org https://ipv4.icanhazip.com; do
+        ip=$(curl -4 -fsS --connect-timeout 2 --max-time 4 "$url" 2>/dev/null | tr -d '[:space:]') || ip=""
+        if _ip4_valid "$ip"; then printf '%s' "$ip"; return 0; fi
+    done
+    return 1
+}
+
+# The server's own address on its network: the one its default route leaves
+# from (asked of the routing table — nothing is sent), else its first global
+# address. On a private network — a VPC, a LAN — it is the one to reach it at.
+_detect_internal_ip() {
+    local ip
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1) || ip=""
+    _ip4_valid "$ip" || { ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1) || ip=""; }
+    _ip4_valid "$ip" || { ip=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1) || ip=""; }
+    _ip4_valid "$ip" || return 1
+    printf '%s' "$ip"
+}
+
+# SERVER_IP, and how it was found (SERVER_IP_KIND): given, public, internal —
+# or nothing, on a machine with no address at all.
+detect_server_ip() {
+    local pub
+    SERVER_IP_INTERNAL=$(_detect_internal_ip) || SERVER_IP_INTERNAL=""
+    if [[ -n "$SERVER_IP_GIVEN" ]]; then
+        if ! _ip4_valid "$SERVER_IP_GIVEN"; then
+            echo -e "  ${RED}SERVER_IP is not an IPv4 address: ${SERVER_IP_GIVEN}${NC}"
+            exit 1
+        fi
+        SERVER_IP="$SERVER_IP_GIVEN"; SERVER_IP_KIND="given"
+        return 0
+    fi
+    if pub=$(_detect_public_ip); then
+        SERVER_IP="$pub"; SERVER_IP_KIND="public"
+    elif [[ -n "$SERVER_IP_INTERNAL" ]]; then
+        SERVER_IP="$SERVER_IP_INTERNAL"; SERVER_IP_KIND="internal"
+    else
+        SERVER_IP=""; SERVER_IP_KIND=""
+    fi
+    return 0
+}
+
+# What the plan and the summary say next to the address.
+_server_ip_note() {
+    case "$SERVER_IP_KIND" in
+        given)    echo "as given (SERVER_IP)$([[ -n "$SERVER_IP_INTERNAL" && "$SERVER_IP_INTERNAL" != "$SERVER_IP" ]] && echo " — internal ${SERVER_IP_INTERNAL}")" ;;
+        public)   [[ -n "$SERVER_IP_INTERNAL" && "$SERVER_IP_INTERNAL" != "$SERVER_IP" ]] && echo "public — internal ${SERVER_IP_INTERNAL}" ;;
+        internal) echo "internal — no public address found: a server on a private network is reached from that network" ;;
+    esac
+    return 0
+}
+
+# ── SSH: HARDENING LEVEL (asked before the keys) ──────────────
+
+# high — what Cipi has always done, and the default: root cannot log in over
+#        SSH, passwords are off, the cipi user with a key is the only way in.
+# low  — SSH is left as the server has it: who can log in, and how, is not
+#        Cipi's to change. The cipi user and the rules for app users are added;
+#        nothing is taken away. Chosen explicitly, never by default: an answer
+#        that is not "low" (Enter, no terminal, nothing in the environment) is
+#        high.
+collect_ssh_hardening() {
+    local a
+    case "${SSH_HARDENING,,}" in
+        high|1) SSH_HARDENING="high"; return 0 ;;
+        low|2)  SSH_HARDENING="low";  return 0 ;;
+        "")     ;;
+        *)
+            echo -e "  ${RED}SSH_HARDENING is high or low, not '${SSH_HARDENING}'${NC}"
+            exit 1 ;;
+    esac
+    SSH_HARDENING="high"
+    _has_tty || return 0
+    echo ""
+    echo -e "${BOLD}SSH hardening${NC}"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+    echo -e "  How far Cipi locks down SSH on this server:"
+    echo ""
+    echo -e "  ${BOLD}1) High${NC} ${DIM}(default)${NC} — the ${BOLD}cipi${NC} user, with an SSH key, is the only way in."
+    echo -e "     Root cannot log in over SSH and passwords are off (app users excepted)."
+    echo ""
+    echo -e "  ${BOLD}2) Low${NC} — SSH is left as this server has it: root and the other users keep"
+    echo -e "     their login, passwords stay as they are. Cipi adds the cipi user and the"
+    echo -e "     rules for app users, and takes nothing away. For a server you reach as root"
+    echo -e "     through a bastion or a provider's tooling, or one on a private network."
+    echo -e "     ${DIM}It can be raised later (cipi ssh hardening high); it is never lowered.${NC}"
+    echo ""
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+    while true; do
+        echo -en "  ${BOLD}Level${NC} [1/2] ${DIM}(Enter = 1, high)${NC}: "
+        read -r a < /dev/tty
+        case "${a,,}" in
+            ""|1|high) SSH_HARDENING="high"; break ;;
+            2|low)     SSH_HARDENING="low";  break ;;
+            *) echo -e "  ${YELLOW}1 (high) or 2 (low).${NC}" ;;
+        esac
+    done
+    echo -e "  ${GREEN}✓ SSH hardening: ${SSH_HARDENING}${NC}"
 }
 
 _ssh_key_clean() { printf '%s' "$1" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
@@ -313,10 +443,17 @@ collect_ssh_keys() {
     echo -e "${BOLD}SSH Security Setup${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo ""
-    echo -e "  Cipi disables root SSH login and password authentication."
-    echo -e "  A ${BOLD}cipi${NC} user will be created as the only SSH entry point."
-    echo -e "  You will need an SSH public key to access the server — one at least;"
-    echo -e "  you can add more (another machine, a colleague) before the install starts."
+    if [[ "$SSH_HARDENING" == "low" ]]; then
+        echo -e "  SSH stays as this server has it (hardening: low)."
+        echo -e "  A ${BOLD}cipi${NC} user will be created beside the logins the server already has."
+        echo -e "  A key for it is optional: with none, you keep reaching the server as you do"
+        echo -e "  now, and can add one later (${CYAN}cipi ssh add${NC})."
+    else
+        echo -e "  Cipi disables root SSH login and password authentication."
+        echo -e "  A ${BOLD}cipi${NC} user will be created as the only SSH entry point."
+        echo -e "  You will need an SSH public key to access the server — one at least;"
+        echo -e "  you can add more (another machine, a colleague) before the install starts."
+    fi
     echo ""
     echo -e "  ${BOLD}If you already have one${NC}, paste it below."
     echo -e "  Accepted formats: ${CYAN}ssh-rsa${NC}, ${CYAN}ssh-ed25519${NC}, ${CYAN}ecdsa-sha2-*${NC}"
@@ -346,6 +483,10 @@ collect_ssh_keys() {
         echo -e "  ${GREEN}✓ ${#SSH_PUBKEYS[@]} SSH key(s) provided via environment${NC}"
     else
         if ! _has_tty; then
+            if [[ "$SSH_HARDENING" == "low" ]]; then
+                echo -e "  ${DIM}No terminal, no SSH_PUBKEY: the cipi user gets no key (later: cipi ssh add)${NC}"
+                return 0
+            fi
             echo -e "  ${RED}No terminal to ask for the key. Pass it in the environment:${NC}"
             echo -e "  ${DIM}SSH_PUBKEY=\"ssh-ed25519 AAAA…\" wget -O - https://cipi.sh/setup.sh | bash${NC}"
             exit 1
@@ -356,10 +497,17 @@ collect_ssh_keys() {
                     break
                 fi
                 echo -en "  ${BOLD}Paste the SSH public key:${NC} "
+            elif [[ "$SSH_HARDENING" == "low" ]]; then
+                echo -en "  ${BOLD}Paste your SSH public key${NC} ${DIM}(Enter = none)${NC}${BOLD}:${NC} "
             else
                 echo -en "  ${BOLD}Paste your SSH public key:${NC} "
             fi
             read -r key < /dev/tty
+            # Low hardening: the key is optional, and Enter on the first one skips it.
+            if [[ "$SSH_HARDENING" == "low" && ${#SSH_PUBKEYS[@]} -eq 0 && -z "$(_ssh_key_clean "$key")" ]]; then
+                echo -e "  ${DIM}No key: the cipi user gets none (later: cipi ssh add)${NC}"
+                return 0
+            fi
             _ssh_key_add "$key" && rc=0 || rc=$?
             case $rc in
                 0) echo -e "  ${GREEN}✓ Key ${#SSH_PUBKEYS[@]}:${NC} $(_ssh_key_describe "${SSH_PUBKEYS[${#SSH_PUBKEYS[@]}-1]}")" ;;
@@ -387,10 +535,10 @@ collect_ssh_keys() {
 # the install and shown once at the end, where the installer waits until
 # they are saved.
 confirm_plan() {
-    SERVER_IP=$(curl -s --connect-timeout 3 --max-time 5 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]') || SERVER_IP=""
-    [[ "$SERVER_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-    local os k
+    detect_server_ip
+    local os k ip_note
     os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu}")
+    ip_note=$(_server_ip_note)
 
     clear
     echo ""
@@ -398,24 +546,40 @@ confirm_plan() {
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo ""
     echo -e "  ${BOLD}Server${NC}"
-    echo -e "  IP:             ${CYAN}${SERVER_IP:-unknown}${NC}"
+    echo -e "  IP:             ${CYAN}${SERVER_IP:-unknown}${NC}${ip_note:+ ${DIM}(${ip_note})${NC}}"
     echo -e "  Hostname:       ${CYAN}$(hostname)${NC}"
     echo -e "  OS:             ${CYAN}${os}${NC}"
     echo ""
     echo -e "  ${BOLD}SSH access${NC}"
-    echo -e "  User:           ${CYAN}cipi${NC} — key only, sudo for every cipi command"
-    for k in "${SSH_PUBKEYS[@]}"; do
-        echo -e "  Key:            ${CYAN}$(_ssh_key_describe "$k")${NC}"
-    done
-    echo -e "  Root:           ${RED}no SSH login${NC} — ssh cipi@${SERVER_IP:-<ip>}, then su root"
-    echo -e "  Passwords:      ${RED}off${NC} for SSH (app users excepted)"
+    if [[ "$SSH_HARDENING" == "low" ]]; then
+        echo -e "  Hardening:      ${YELLOW}low${NC} — SSH is left as this server has it"
+        echo -e "  User:           ${CYAN}cipi${NC} — added, sudo for every cipi command"
+        for k in ${SSH_PUBKEYS[@]+"${SSH_PUBKEYS[@]}"}; do
+            echo -e "  Key:            ${CYAN}$(_ssh_key_describe "$k")${NC}"
+        done
+        [[ ${#SSH_PUBKEYS[@]} -gt 0 ]] || echo -e "  Key:            ${DIM}none — the cipi user cannot log in until one is added (cipi ssh add)${NC}"
+        echo -e "  Root:           ${YELLOW}unchanged${NC} — its SSH login and its password are not touched"
+        echo -e "  Passwords:      ${YELLOW}unchanged${NC} for SSH — as the server has them"
+    else
+        echo -e "  Hardening:      ${GREEN}high${NC}"
+        echo -e "  User:           ${CYAN}cipi${NC} — key only, sudo for every cipi command"
+        for k in "${SSH_PUBKEYS[@]}"; do
+            echo -e "  Key:            ${CYAN}$(_ssh_key_describe "$k")${NC}"
+        done
+        echo -e "  Root:           ${RED}no SSH login${NC} — ssh cipi@${SERVER_IP:-<ip>}, then su root"
+        echo -e "  Passwords:      ${RED}off${NC} for SSH (app users excepted)"
+    fi
     echo ""
     echo -e "  ${BOLD}Stack${NC}"
     echo -e "  Nginx · MariaDB 11.4 · PHP ${PHP_DEFAULT} (FPM) · Composer · Deployer · Node.js 22 · Supervisor"
     echo -e "  Valkey · Certbot · UFW (22, 80, 443) + fail2ban · swap · unattended security updates"
     echo ""
     echo -e "  ${BOLD}Generated during the install, shown once at the end${NC}"
-    echo -e "  root password · MariaDB root password · Valkey password"
+    if [[ "$SSH_HARDENING" == "low" ]]; then
+        echo -e "  MariaDB root password · Valkey password ${DIM}(root keeps the password it has)${NC}"
+    else
+        echo -e "  root password · MariaDB root password · Valkey password"
+    fi
     echo -e "  ${YELLOW}Have a password manager ready: the installer waits until you confirm they are saved.${NC}"
     echo ""
     echo -e "  ${DIM}Optional, offered at the end or later: panel API (cipi api), web GUI (cipi gui).${NC}"
@@ -440,12 +604,24 @@ confirm_plan() {
 # ── SSH HARDENING (applied after base packages are installed) ─
 
 setup_ssh() {
-    step_msg "SSH Hardening..."
+    # Low hardening (chosen at the start, never the default): SSH is left as
+    # the server has it. Everything below that decides who can log in, and
+    # how, is skipped for it and for it alone; what high does is unchanged.
+    local low=false
+    [[ "$SSH_HARDENING" == "low" ]] && low=true
+    if [ "$low" = true ]; then
+        step_msg "SSH (hardening: low)..."
+    else
+        step_msg "SSH Hardening..."
+    fi
 
-    # 1. Set root password (32 chars, random)
-    local ROOT_PASS
-    ROOT_PASS=$(openssl rand -base64 64 | tr -dc 'a-zA-Z0-9' | head -c 40)
-    echo "root:${ROOT_PASS}" | chpasswd
+    # 1. Set root password (32 chars, random). Not with low hardening: root
+    # keeps the login it has, and the password that goes with it.
+    local ROOT_PASS=""
+    if [ "$low" = false ]; then
+        ROOT_PASS=$(openssl rand -base64 64 | tr -dc 'a-zA-Z0-9' | head -c 40)
+        echo "root:${ROOT_PASS}" | chpasswd
+    fi
 
     # Save root password in server.json (create if missing)
     mkdir -p /etc/cipi
@@ -458,10 +634,20 @@ setup_ssh() {
     [ -f /etc/cipi/server.json ] || { echo '{}' > /etc/cipi/server.json; fresh_server=true; }
     local tmp
     tmp=$(mktemp)
+    # With it: the hardening level (cipi ssh hardening), and the address the
+    # operator gave for this server, when one was given (cipi server ip).
+    local level="high"
+    [ "$low" = true ] && level="low"
     if [ "$fresh_server" = true ]; then
-        jq --arg p "$ROOT_PASS" '. + {root_password: $p, app_ssh_default: "disabled"}' /etc/cipi/server.json > "$tmp"
+        jq --arg p "$ROOT_PASS" --arg h "$level" --arg ip "$SERVER_IP_GIVEN" \
+            '. + {app_ssh_default: "disabled", ssh_hardening: $h}
+               + (if $p != "" then {root_password: $p} else {} end)
+               + (if $ip != "" then {server_ip: $ip} else {} end)' /etc/cipi/server.json > "$tmp"
     else
-        jq --arg p "$ROOT_PASS" '. + {root_password: $p}' /etc/cipi/server.json > "$tmp"
+        jq --arg p "$ROOT_PASS" --arg h "$level" --arg ip "$SERVER_IP_GIVEN" \
+            '. + {ssh_hardening: $h}
+               + (if $p != "" then {root_password: $p} else {} end)
+               + (if $ip != "" then {server_ip: $ip} else {} end)' /etc/cipi/server.json > "$tmp"
     fi
     mv "$tmp" /etc/cipi/server.json
     chmod 600 /etc/cipi/server.json
@@ -483,7 +669,12 @@ setup_ssh() {
 
     # 2. The owner's keys (interactive login): every key accepted at the start
     mkdir -p /home/cipi/.ssh
-    printf '%s\n' "${SSH_PUBKEYS[@]}" > /home/cipi/.ssh/authorized_keys
+    if [[ ${#SSH_PUBKEYS[@]} -gt 0 ]]; then
+        printf '%s\n' "${SSH_PUBKEYS[@]}" > /home/cipi/.ssh/authorized_keys
+    else
+        # Low hardening without a key: none yet (cipi ssh add).
+        : > /home/cipi/.ssh/authorized_keys
+    fi
     chmod 700 /home/cipi/.ssh
     chmod 600 /home/cipi/.ssh/authorized_keys
 
@@ -522,6 +713,13 @@ SUDOEOF
         [AllowGroups]="cipi-ssh cipi-apps"
         [ExposeAuthInfo]="yes"
     )
+    # Low hardening: the three settings that decide who can log in, and how,
+    # are not written — nor the two that make a password harder to type in
+    # time. What is left takes no login away from anyone.
+    if [ "$low" = true ]; then
+        unset 'ssh_settings[PermitRootLogin]' 'ssh_settings[PasswordAuthentication]' 'ssh_settings[AllowGroups]' \
+              'ssh_settings[MaxAuthTries]' 'ssh_settings[LoginGraceTime]'
+    fi
 
     for key in "${!ssh_settings[@]}"; do
         local val="${ssh_settings[$key]}"
@@ -532,8 +730,27 @@ SUDOEOF
         fi
     done
 
-    # Remove legacy AllowUsers if present (replaced by AllowGroups)
-    sed -i '/^AllowUsers/d' "$SSHD"
+    if [ "$low" = false ]; then
+        # Remove legacy AllowUsers if present (replaced by AllowGroups)
+        sed -i '/^AllowUsers/d' "$SSHD"
+    else
+        # A server that already limits SSH to some groups keeps its list, with
+        # Cipi's two added: the deploy of every app runs over ssh localhost as
+        # the app's user. A list of users cannot be added to the same way
+        # (apps come and go): said, and left as it is.
+        local g
+        if grep -qE '^[[:space:]]*AllowGroups[[:space:]]' "$SSHD"; then
+            for g in cipi-ssh cipi-apps; do
+                grep -qE "^[[:space:]]*AllowGroups([[:space:]]+[^[:space:]]+)*[[:space:]]+${g}([[:space:]]|\$)" "$SSHD" \
+                    || sed -i -E "0,/^([[:space:]]*AllowGroups[[:space:]].*)\$/s//\\1 ${g}/" "$SSHD"
+            done
+            echo -e "${YELLOW}! sshd_config limits SSH to some groups (AllowGroups): cipi-ssh and cipi-apps were added to the list${NC}"
+        fi
+        if grep -qE '^[[:space:]]*AllowUsers[[:space:]]' "$SSHD"; then
+            echo -e "${YELLOW}! sshd_config limits SSH to some users (AllowUsers): the cipi user and the app users are not in it.${NC}"
+            echo -e "${YELLOW}  Deploys (ssh localhost as the app's user) are refused until that line names them or goes.${NC}"
+        fi
+    fi
 
     # App users. The server's SSH keys (the cipi user's, `cipi ssh add`) also
     # open a shell as any app user: sshd asks this command for them at every
@@ -605,7 +822,10 @@ MATCHEOF
     # 6. Restart SSH
     systemctl restart ssh || systemctl restart sshd
 
-    if [ "$fresh_server" = true ]; then
+    if [ "$low" = true ]; then
+        echo -e "${GREEN}✓ SSH: hardening low — root and the logins this server had are unchanged; cipi user added (${#SSH_PUBKEYS[@]} key(s))${NC}"
+        echo -e "  ${DIM}Raise it when you can: cipi ssh hardening high${NC}"
+    elif [ "$fresh_server" = true ]; then
         echo -e "${GREEN}✓ SSH hardened (key-only for cipi; app users: no SSH/SFTP from outside until 'cipi ssh apps enable <app>')${NC}"
     else
         echo -e "${GREEN}✓ SSH hardened (key-only for cipi, password for app users)${NC}"
@@ -1682,8 +1902,7 @@ EOF
 final_summary() {
     clear
 
-    [[ -n "$SERVER_IP" ]] || SERVER_IP=$(curl -s --max-time 5 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]') || SERVER_IP=""
-    [[ -n "$SERVER_IP" ]] || SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+    [[ -n "$SERVER_IP" ]] || detect_server_ip
     source "${CIPI_LIB}/vault.sh"
     source "${CIPI_LIB}/credentials.sh"
     CRED_SERVER_IP="$SERVER_IP"
@@ -1702,7 +1921,18 @@ final_summary() {
     _confirm_credentials_saved
     echo ""
     echo -e "  ${BOLD}Getting started${NC}"
-    echo -e "  Log in:         ${CYAN}ssh cipi@${SERVER_IP}${NC}"
+    if [[ "$SSH_HARDENING" == "low" && ${#SSH_PUBKEYS[@]} -eq 0 ]]; then
+        echo -e "  Log in:         ${CYAN}as you do now${NC} ${DIM}— the cipi user has no key yet: cipi ssh add${NC}"
+    else
+        echo -e "  Log in:         ${CYAN}ssh cipi@${SERVER_IP:-<server-ip>}${NC}"
+    fi
+    if [[ "$SSH_HARDENING" == "low" ]]; then
+        echo -e "  SSH hardening:  ${YELLOW}low${NC} ${DIM}— root and passwords as this server had them. Raise: cipi ssh hardening high${NC}"
+    fi
+    if [[ "$SERVER_IP_KIND" == "internal" ]]; then
+        echo -e "  ${DIM}${SERVER_IP} is this server's address on its private network (no public one was found).${NC}"
+        echo -e "  ${DIM}If it is reached at another one — a load balancer, a NAT — say it: cipi server ip <address>${NC}"
+    fi
     echo -e "  Server status:  ${CYAN}cipi status${NC}"
     echo -e "  Create an app:  ${CYAN}cipi app create${NC}"
     echo -e "  All commands:   ${CYAN}cipi help${NC}"
@@ -1932,6 +2162,7 @@ main() {
 
     show_logo
     check_requirements
+    collect_ssh_hardening
     collect_ssh_keys
     confirm_plan
     install_basics

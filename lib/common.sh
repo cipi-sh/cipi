@@ -1281,14 +1281,64 @@ panel_domain_check() {
 
 # ── Where a panel domain points ──────────────────────────────
 
+# A dotted IPv4 address, each part 0–255.
+ip4_valid() {
+    local p
+    [[ "${1:-}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    for p in "${BASH_REMATCH[@]:1}"; do (( 10#$p <= 255 )) || return 1; done
+    return 0
+}
+
 # This server's public IPv4 as the outside sees it, cached for the run; empty
-# when it cannot be found (no egress, an answer that is not an address).
+# when it cannot be found (no egress, an answer that is not an address — an
+# error page, a proxy's login form). More than one service is asked, in
+# order, and the first that answers with an address is taken: a network that
+# filters one usually lets another through (the installer has the same list:
+# setup.sh).
 server_public_ip() {
     if [[ -z "${_CIPI_PUBLIC_IP+x}" ]]; then
-        _CIPI_PUBLIC_IP=$(curl -s --connect-timeout 3 --max-time 5 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]') || _CIPI_PUBLIC_IP=""
-        [[ "$_CIPI_PUBLIC_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || _CIPI_PUBLIC_IP=""
+        local url ip
+        _CIPI_PUBLIC_IP=""
+        for url in https://checkip.amazonaws.com https://api.ipify.org https://ipv4.icanhazip.com; do
+            ip=$(curl -4 -fsS --connect-timeout 2 --max-time 4 "$url" 2>/dev/null | tr -d '[:space:]') || ip=""
+            if ip4_valid "$ip"; then _CIPI_PUBLIC_IP="$ip"; break; fi
+        done
     fi
     printf '%s' "$_CIPI_PUBLIC_IP"
+}
+
+# The address of this server on its own network: the one its default route
+# leaves from (asked of the routing table — nothing is sent), else its first
+# global address. On a server in a private network — a VPC, a LAN — this is
+# the address it is reached at.
+server_internal_ip() {
+    local ip
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1) || ip=""
+    ip4_valid "$ip" || { ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1) || ip=""; }
+    ip4_valid "$ip" || { ip=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1) || ip=""; }
+    ip4_valid "$ip" && printf '%s' "$ip"
+    return 0
+}
+
+# The address the operator said this server is reached at (cipi server ip
+# <address>, or SERVER_IP= given to the installer): behind a NAT gateway or a
+# load balancer, what the outside sees is not this server's, and only the
+# operator knows which one is.
+server_declared_ip() {
+    local ip
+    ip=$(vault_read server.json 2>/dev/null | jq -r '.server_ip // empty' 2>/dev/null) || ip=""
+    ip4_valid "$ip" && printf '%s' "$ip"
+    return 0
+}
+
+# The address to give someone who has to reach this server: the declared one,
+# the public one, or — on a private network, where there is none — its own.
+server_ip() {
+    local ip
+    ip=$(server_declared_ip)
+    [[ -n "$ip" ]] || ip=$(server_public_ip)
+    [[ -n "$ip" ]] || ip=$(server_internal_ip)
+    printf '%s' "$ip"
 }
 
 # The addresses on this machine's interfaces, one per line (a server with a
@@ -1341,9 +1391,12 @@ panel_dns_check() {
         return 0
     fi
     local pub resolved mine ip ok=false cf=false
-    pub=$(server_public_ip)
+    # The address this server is known by: the one the operator declared
+    # (cipi server ip), else what the outside sees.
+    pub=$(server_declared_ip)
+    [[ -n "$pub" ]] || pub=$(server_public_ip)
     resolved=$(dns_resolve_ips "$dom")
-    mine=$(printf '%s\n%s\n' "$pub" "$(server_local_ips)" | grep . | sort -u || true)
+    mine=$(printf '%s\n%s\n%s\n' "$pub" "$(server_public_ip)" "$(server_local_ips)" | grep . | sort -u || true)
     local shown; shown=$(paste -sd, - <<< "$resolved")
     if [[ -z "$resolved" ]]; then
         error "DNS: ${dom} does not resolve yet"

@@ -54,8 +54,8 @@ export FAKE="$F" CIPI_LIB="$LIB" CIPI_CONFIG="${TMP}/cfg" CIPI_LOG="${TMP}/log"
 RUNC=$(printf 'set -euo pipefail\nRED=""; GREEN=""; YELLOW=""; CYAN=""; DIM=""; NC=""; BOLD=""\nsource "$CIPI_LIB/common.sh"\n')
 L() { PATH="${B}:${PATH}" bash -c "${RUNC}"$'\n'"$1" L "${@:2}" 2>&1; }
 
-# The libraries of a Laravel Go app (and of a Laravel Rust one, which shares
-# the SSR port), over apps.json as a plain file.
+# The libraries of a Laravel Go app (and of a Laravel Rust one, for what the
+# two must not share), over apps.json as a plain file.
 GS=$(printf '%s\nsource "$CIPI_LIB/db.sh"\nsource "$CIPI_LIB/node.sh"\nsource "$CIPI_LIB/go.sh"\nsource "$CIPI_LIB/rust.sh"\ndb_engine_port() { case "$1" in mariadb) echo 3306 ;; pgsql) echo 5432 ;; esac; }\ndb_mysql_flavor() { cat "$FAKE/flavor" 2>/dev/null || echo mariadb; }\nvault_read() { cat "$FAKE/apps.json" 2>/dev/null || echo "{}"; }\n' "$RUNC")
 GSL() { PATH="${GB:-$B}:${B}:${PATH}" CIPI_GO_ROOT="${GOR:-${TMP}/go}" NODE_STATE_DIR="${TMP}/nstate" bash -c "${GS}"$'\n'"$1" L "${@:2}" 2>&1; }
 

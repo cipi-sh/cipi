@@ -271,8 +271,8 @@ _cipi_complete() {
 
         server)
             case $pos in
-                1) sub="domain" ;;
-                2) sub="status set remove sync --json" ;;
+                1) sub="domain ip" ;;
+                2) case "$w1" in ip) sub="auto --json" ;; *) sub="status set remove sync --json" ;; esac ;;
                 3) case "$w2" in set) sub="--no-ssl --skip-dns-check" ;; remove) sub="--yes" ;; status) sub="--json" ;; esac ;;
             esac ;;
 
@@ -563,8 +563,8 @@ _cipi_complete() {
         sync)      [[ $pos -eq 1 ]] && sub="export import push list pubkey trust" ;;
         ssh)
             case $pos in
-                1) sub="list add remove rename apps" ;;
-                2) case "$w1" in apps) sub="enable disable sync --json" ;; esac ;;
+                1) sub="list add remove rename apps hardening" ;;
+                2) case "$w1" in apps) sub="enable disable sync --json" ;; hardening) sub="high --json" ;; esac ;;
                 3) case "$w1" in apps) sub="$(_cipi_apps) --all" ;; esac ;;
             esac ;;
 

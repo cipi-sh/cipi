@@ -236,6 +236,8 @@ show_help_topic() {
             _help_cmd "cipi self-update [--check] [--now]" "Update Cipi  ${DIM}(--now: past the update delay; the signature is still checked)${NC}"
             _help_cmd "cipi self-update policy"         "Optional: a signed release only, a delay before installing  ${DIM}[--verify=on|off] [--delay=12h|off] [--fingerprint=SHA256:…] [--json]${NC}"
             _help_cmd "cipi pending [--json]"          "What is waiting for you  ${DIM}(cipi help updates)${NC}"
+            _help_cmd "cipi server ip [--json]"         "The address this server is reached at: declared, public, internal"
+            _help_cmd "cipi server ip <address>|auto"   "Say which one it is (behind a NAT gateway or a load balancer), or let Cipi find it"
             _help_h "The server's own domain"
             _help_cmd "cipi server domain [--json]"    "What is set, and what it gives"
             _help_cmd "cipi server domain set <*.example.com>" "A wildcard record that points here  ${DIM}[--no-ssl] [--skip-dns-check]${NC}"
@@ -985,6 +987,11 @@ show_help_topic() {
             _help_cmd "cipi ssh apps sync"             "Rewrite Cipi's section of sshd_config"
             _help_note "The server's keys (cipi ssh list) also log in as any app user, enabled or not."
             _help_note "enabled: password and the app's own keys work too. disabled: the server's keys only."
+            _help_h "Hardening"
+            _help_cmd "cipi ssh hardening [--json]"     "The level — high or low — and what sshd applies"
+            _help_cmd "cipi ssh hardening high"         "Raise a server installed with low: no root login, no passwords  ${DIM}[--yes]${NC}"
+            _help_note "high (the installer's default): the cipi user with a key is the only way in. low (chosen at"
+            _help_note "install: SSH_HARDENING=low): SSH left as the server had it. It is raised, never lowered."
             echo ""
             ;;
 
@@ -1487,7 +1494,11 @@ show_status() {
     echo -e "${BOLD}Server Status${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-    local ip; ip=$(curl -s --max-time 5 https://checkip.amazonaws.com 2>/dev/null || echo "N/A")
+    # The address this server is reached at, and — when that one is not on
+    # any of its interfaces (a NAT, a cloud's public address) — its own too.
+    local ip ip_in; ip=$(server_ip); ip_in=$(server_internal_ip)
+    [[ -n "$ip" ]] || ip="N/A"
+    [[ -n "$ip_in" && "$ip_in" != "$ip" ]] && ip="${ip}  (internal ${ip_in})"
     echo -e "\n${BOLD}System${NC}"
     printf "  %-14s ${CYAN}%s${NC}\n" "IP" "$ip"
     printf "  %-14s ${CYAN}%s${NC}\n" "Hostname" "$(hostname)"

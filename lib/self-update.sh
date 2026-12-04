@@ -433,6 +433,10 @@ selfupdate_command() {
     if [[ -f "${tmp}/lib/cipi-webhook.php" ]]; then
         install -d -m 755 /usr/local/share/cipi && install -m 644 "${tmp}/lib/cipi-webhook.php" /usr/local/share/cipi/webhook.php
     fi
+    # Loaded by Node as an app user (a Laravel Go app's Inertia SSR port): root's, 0644.
+    if [[ -f "${tmp}/lib/cipi-ssr-port.cjs" ]]; then
+        install -d -m 755 /usr/local/share/cipi && install -o root -g root -m 644 "${tmp}/lib/cipi-ssr-port.cjs" /usr/local/share/cipi/ssr-port.cjs
+    fi
     # Read by PHP-FPM (cipi php opcache): root's, 0644.
     if [[ -f "${tmp}/lib/cipi-opcache-probe.php" ]]; then
         install -d -m 755 /usr/local/share/cipi && install -o root -g root -m 644 "${tmp}/lib/cipi-opcache-probe.php" /usr/local/share/cipi/opcache-probe.php

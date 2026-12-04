@@ -58,21 +58,23 @@ _sync_import_storage() {   # <app> <archive>
     app_as "$app" tar -xzpf - -C "$dest" < "$in" 2>/dev/null
 }
 
-# ── WordPress, Symfony and Laravel Rust apps ──────────────────
+# ── WordPress, Symfony, Laravel Rust and Laravel Go apps ──────
 #
-# These three are created by `cipi app create` with a type of their own —
-# releases, a shared folder each in its own shape, and for Laravel Rust the
-# toolchain and two blue/green slots. An import does not rebuild that by
-# hand: it runs the same create, with the flags the source's entry stands
-# for, and then puts over it what came in the archive — the deploy key the
-# repository already knows, the .env (with the database and the Valkey of
-# this server), the database's data, the uploads or the storage, the workers
-# and the settings `cipi app edit` and `deploy-config` had changed.
+# These four are created by `cipi app create` with a type of their own —
+# releases, a shared folder each in its own shape, and for Laravel Rust and
+# Laravel Go the toolchain and two blue/green slots. An import does not
+# rebuild that by hand: it runs the same create, with the flags the source's
+# entry stands for, and then puts over it what came in the archive — the
+# deploy key the repository already knows, the .env (with the database and
+# the Valkey of this server), the database's data, the uploads or the
+# storage, the workers and the settings `cipi app edit` and `deploy-config`
+# had changed.
 # A plain Node app is still left out.
 
-# wordpress | symfony | rust — or nothing — for an entry of apps.json.
+# wordpress | symfony | rust | go — or nothing — for an entry of apps.json.
 _sync_typed_kind() {   # <entry json>
     jq -r 'if .node_framework == "laravel-rust" then "rust"
+           elif .node_framework == "laravel-go" then "go"
            elif .framework == "wordpress" or .framework == "symfony" then .framework
            else "" end' <<< "${1:-{\}}" 2>/dev/null || true
 }
@@ -146,7 +148,7 @@ _sync_typed_env_keys() {   # <kind>
     case "$1" in
         wordpress) echo "DB_NAME DB_USER DB_PASSWORD DB_HOST" ;;
         symfony)   echo "DATABASE_URL REDIS_HOST REDIS_PASSWORD REDIS_PORT" ;;
-        rust)      echo "DATABASE_URL" ;;
+        rust|go)   echo "DATABASE_URL" ;;
     esac
 }
 
@@ -198,14 +200,14 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
         fi
     fi
 
-    # 4. shared/: WordPress's uploads, a Laravel Rust app's storage, and
-    # Cipi's wp-config.php as it was. Unpacked by the app's user.
+    # 4. shared/: WordPress's uploads, a Laravel Rust or Laravel Go app's
+    # storage, and Cipi's wp-config.php as it was. Unpacked by the app's user.
     if [[ -f "${ad}/shared.tar.gz" ]]; then
         step "Shared files..."
         app_as "$app" tar -xzpf - -C "${home}/shared/" < "${ad}/shared.tar.gz" 2>/dev/null \
             && success "Shared files restored" || warn "Shared files could not be restored"
     fi
-    if [[ -f "${ad}/storage.tar.gz" && "$kind" == "rust" ]]; then
+    if [[ -f "${ad}/storage.tar.gz" && ( "$kind" == "rust" || "$kind" == "go" ) ]]; then
         step "Storage..."
         _sync_import_storage "$app" "${ad}/storage.tar.gz" && success "Storage restored" || warn "Storage could not be restored"
     fi
@@ -221,9 +223,10 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
     src=$(jq -c --arg a "$app" '.[$a]' "${dir}/config/apps.json")
     cur=$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')
     merged=$(jq -n --argjson src "$src" --argjson cur "$cur" '
-        ["node_ports", "valkey_port", "databases", "php", "created_at", "git_provider", "git_deploy_key_id", "git_webhook_id"] as $own
+        ["node_ports", "go_ssr_port", "valkey_port", "databases", "php", "created_at", "git_provider", "git_deploy_key_id", "git_webhook_id"] as $own
         | ($src + ($cur | with_entries(select(.key as $k | $own | index($k)))))
         | del(.reverb, .reverb_port, .reverb_prev_broadcast)
+        | if ($cur | has("go_ssr_port")) then . else del(.go_ssr_port) end
         | if ($cur | has("valkey_port")) then . else del(.valkey_port) end
         | if ($cur | has("databases")) then . else del(.databases) end')
     [[ -n "$merged" ]] || { warn "The settings of '${app}' could not be merged — it keeps the ones of a new app"; merged="$cur"; }
@@ -236,6 +239,18 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
         fi
     fi
     app_save "$app" "$merged"
+    # A Laravel Go app's SSR server has a port of its own, and the one it had
+    # was the source's: a port of this server, and its address in .env.
+    if [[ "$kind" == "go" && "$(jq -r '.go_ssr // false' <<< "$merged")" == "true" ]]; then
+        local go_port
+        if go_port=$(go_ssr_port_ensure "$app"); then
+            [[ -f "${home}/shared/.env" ]] && _env_set_or_add "${home}/shared/.env" INERTIA_SSR_URL "$(go_ssr_url "$go_port")"
+        else
+            warn "No free port for Inertia SSR here: '${app}' arrives with it off"
+            app_set_json "$app" go_ssr false
+            [[ -f "${home}/shared/.env" ]] && _env_set_or_add "${home}/shared/.env" INERTIA_SSR false
+        fi
+    fi
     if [[ "$(jq -r '.reverb // empty' <<< "$src")" == "true" ]]; then
         warn "Reverb was on for '${app}': here, cipi app reverb enable ${app}"
     fi
@@ -248,6 +263,10 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
             _node_state_write "$app"
             _node_webhook_config "$app"
             rust_crontab_write "$app" "$php_ver" ;;
+        go)
+            _node_state_write "$app"
+            _node_webhook_config "$app"
+            go_crontab_write "$app" "$php_ver" ;;
         *)
             fw_webhook_config "$app"
             fw_crontab_write "$app" "$kind" "$php_ver" "$(app_get "$app" docroot)" ;;
@@ -286,6 +305,10 @@ _sync_typed_libs() {   # <kind>
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/rust.sh"
     fi
+    if [[ "$1" == "go" ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/go.sh"
+    fi
 }
 
 _sync_typed_deploy() {   # <app>
@@ -304,7 +327,7 @@ _sync_typed_create_args() {   # <entry json> <kind> <domain> <repository> <branc
     local e="$1" kind="$2" v
     printf '%s\n' "--user=$(jq -r '.user // empty' <<< "$e")" "--domain=$3" "--repository=$4" "--branch=$5" "--php=$6"
     v=$(jq -r '.env // empty' <<< "$e");     [[ -n "$v" ]] && printf '%s\n' "--env=${v}"
-    v=$(jq -r '.docroot // empty' <<< "$e"); [[ -n "$v" && "$kind" != "rust" ]] && printf '%s\n' "--docroot=${v}"
+    v=$(jq -r '.docroot // empty' <<< "$e"); [[ -n "$v" && "$kind" != "rust" && "$kind" != "go" ]] && printf '%s\n' "--docroot=${v}"
     v=$(jq -r '.databases[0].name // empty' <<< "$e")
     if [[ -n "$v" ]]; then
         printf '%s\n' "--db=${v}" "--engine=$(jq -r '.databases[0].engine // "mariadb"' <<< "$e")"
@@ -322,6 +345,15 @@ _sync_typed_create_args() {   # <entry json> <kind> <domain> <repository> <branc
             v=$(jq -r '.node_version // empty' <<< "$e"); [[ "$v" =~ ^[0-9]{2}$ ]] && printf '%s\n' "--node-version=${v}"
             v=$(jq -r '.node_build // empty' <<< "$e");   [[ -n "$v" ]] && printf '%s\n' "--build=${v}"
             v=$(jq -r '.node_health // empty' <<< "$e");  [[ -n "$v" ]] && printf '%s\n' "--health-path=${v}" ;;
+        go)
+            printf '%s\n' "--go"
+            [[ "$(jq -r '.go_queue // false' <<< "$e")" == "true" ]] || printf '%s\n' "--no-queue"
+            [[ "$(jq -r '.go_scheduler // false' <<< "$e")" == "true" ]] || printf '%s\n' "--no-scheduler"
+            [[ "$(jq -r '.go_ssr // false' <<< "$e")" == "true" ]] && printf '%s\n' "--ssr"
+            v=$(jq -r '.go_main // empty' <<< "$e"); [[ "$v" =~ ^\./[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$ && "$v" != *..* ]] && printf '%s\n' "--go-main=${v}"
+            v=$(jq -r '.node_version // empty' <<< "$e"); [[ "$v" =~ ^[0-9]{2}$ ]] && printf '%s\n' "--node-version=${v}"
+            v=$(jq -r '.node_build // empty' <<< "$e");   [[ -n "$v" ]] && printf '%s\n' "--build=${v}"
+            v=$(jq -r '.node_health // empty' <<< "$e");  [[ -n "$v" ]] && printf '%s\n' "--health-path=${v}" ;;
     esac
     return 0
 }
@@ -330,6 +362,7 @@ _sync_create_typed_app() {   # <app> <archive dir of the app> <sync dir> <kind> 
     local app="$1" ad="$2" dir="$3" kind="$4" php_ver="$5" domain="$6" branch="$7" repository="$8" run_deploy="$9"
     local src eng label="$4"
     [[ "$kind" == "rust" ]] && label="Laravel Rust"
+    [[ "$kind" == "go" ]] && label="Laravel Go"
     src=$(jq -c --arg a "$app" '.[$a] + {user: $a}' "${dir}/config/apps.json")
     if [[ -z "$repository" || "$repository" == "null" ]]; then
         warn "'${app}' (${label}) has no repository in the archive — not created"
@@ -363,6 +396,7 @@ _sync_create_typed_app() {   # <app> <archive dir of the app> <sync dir> <kind> 
 _sync_update_typed_app() {   # <app> <archive dir of the app> <sync dir> <kind> <run deploy>
     local app="$1" ad="$2" dir="$3" kind="$4" run_deploy="$5" label="$4" src_kind
     [[ "$kind" == "rust" ]] && label="Laravel Rust"
+    [[ "$kind" == "go" ]] && label="Laravel Go"
     src_kind=$(_sync_typed_kind "$(jq -c --arg a "$app" '.[$a]' "${dir}/config/apps.json")")
     if [[ "$src_kind" != "$kind" ]]; then
         warn "'${app}' is a ${label} app here and not in the archive — skipped"
@@ -485,9 +519,10 @@ _sync_export() {
         crontab -u "$app" -l 2>/dev/null > "${ad}/crontab" || true
         [[ ! -s "${ad}/crontab" ]] && rm -f "${ad}/crontab"
 
-        # WordPress, Symfony and Laravel Rust apps (_sync_typed_kind): the
-        # database linked to the app, WordPress's uploads and Cipi's
-        # wp-config.php. shared/storage, a Laravel Rust app's, is taken below.
+        # WordPress, Symfony, Laravel Rust and Laravel Go apps
+        # (_sync_typed_kind): the database linked to the app, WordPress's
+        # uploads and Cipi's wp-config.php. shared/storage — a Laravel Rust
+        # app's, a Laravel Go app's — is taken below.
         local typed; typed=$(_sync_typed_kind "$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')")
         if [[ -n "$typed" ]]; then
             _sync_export_typed "$app" "$ad" "$typed" "$with_db" "$with_storage"
@@ -528,7 +563,7 @@ _sync_export() {
     done
 
     # 3. Manifest
-    local ip; ip=$(curl -s --max-time 5 https://checkip.amazonaws.com 2>/dev/null || echo "unknown")
+    local ip; ip=$(server_ip); [[ -n "$ip" ]] || ip="unknown"
     jq -n \
         --arg ver "$CIPI_VERSION" \
         --arg ts "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
@@ -893,6 +928,15 @@ _sync_import() {
         done
         echo -e "    ${CYAN}cipi ssl install <app>${NC}  (for each app)"
     fi
+    # A certificate of the operator's own does not travel with the app: its
+    # files stayed on the source, and the app is not served with one here
+    # until it is installed again.
+    local a_custom
+    for a_custom in ${imported[@]+"${imported[@]}"} ${updated[@]+"${updated[@]}"}; do
+        if [[ "$(app_get "$a_custom" ssl_custom 2>/dev/null || true)" == "true" ]] && ! app_custom_cert_active "$a_custom"; then
+            echo -e "  ${YELLOW}'${a_custom}' had a certificate of your own on the source:${NC} ${CYAN}cipi ssl custom ${a_custom} --cert=<file> --key=<file>${NC}"
+        fi
+    done
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
     log_action "SYNC IMPORT: created=${#imported[@]} (${imported[*]}) updated=${#updated[@]} (${updated[*]}) from ${src_host} (${src_ip})"
@@ -931,7 +975,7 @@ _sync_create_app() {
     local app="$1" ad="$2" dir="$3" php_ver="$4" domain="$5" branch="$6" repository="$7" dbr="$8" run_deploy="$9"
     local home="/home/${app}"
 
-    # WordPress, Symfony and Laravel Rust: Cipi's own create, then the archive over it.
+    # WordPress, Symfony, Laravel Rust and Laravel Go: Cipi's own create, then the archive over it.
     local sync_kind; sync_kind=$(_sync_typed_kind "$(jq -c --arg a "$app" '.[$a]' "${dir}/config/apps.json" 2>/dev/null)")
     if [[ -n "$sync_kind" ]]; then
         _sync_create_typed_app "$app" "$ad" "$dir" "$sync_kind" "$php_ver" "$domain" "$branch" "$repository" "$run_deploy"
@@ -1775,7 +1819,8 @@ _sync_trust() {
     success "Key added to cipi's authorized_keys"
     echo ""
     echo -e "  ${DIM}The remote server can now run:${NC}"
-    echo -e "  ${CYAN}cipi sync push <app> --host=$(curl -s --max-time 3 https://checkip.amazonaws.com 2>/dev/null || hostname)${NC}"
+    local trust_host; trust_host=$(server_ip); [[ -n "$trust_host" ]] || trust_host=$(hostname)
+    echo -e "  ${CYAN}cipi sync push <app> --host=${trust_host}${NC}"
     echo ""
 
     log_action "SYNC TRUST: key added"

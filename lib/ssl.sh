@@ -1,6 +1,6 @@
 #!/bin/bash
 #############################################
-# Cipi — SSL (Let's Encrypt)
+# Cipi — SSL (Let's Encrypt, and certificates of the operator's own)
 #############################################
 
 # The time of a notification is common.sh's (and follows `cipi notification
@@ -21,7 +21,8 @@ ssl_command() {
         renew)   _ssl_renew ;;
         status)  _ssl_status ;;
         dns)     _ssl_dns "$@" ;;
-        *) error "Use: install force renew status dns"; exit 1 ;;
+        custom)  _ssl_custom "$@" ;;
+        *) error "Use: install custom force renew status dns"; exit 1 ;;
     esac
 }
 
@@ -316,6 +317,15 @@ _ssl_install() {
         exit 1
     fi
 
+    # A certificate of the operator's own is not replaced by accident — from
+    # a button of the panel, from a script: Let's Encrypt takes its place
+    # when told to, and the custom one serves until the new one is issued.
+    if app_custom_cert_active "$app" && [[ "${ARG_replace_custom:-}" != "true" ]]; then
+        error "App '${app}' is served with a certificate of your own (cipi ssl custom ${app}): Let's Encrypt would replace it."
+        echo -e "  ${DIM}To switch: cipi ssl install ${app} --replace-custom   (yours keeps serving until Let's Encrypt's is issued)${NC}"
+        exit 1
+    fi
+
     local dns_provider="${ARG_dns:-}" wildcard=""
     if [[ "${ARG_wildcard:-}" == "true" && "${ARG_no_wildcard:-}" == "true" ]]; then
         error "--wildcard and --no-wildcard exclude each other"; exit 1
@@ -357,6 +367,15 @@ _ssl_install() {
         exit 1
     fi
     if _ssl_zt_lock_http; then
+        # Held by Zero Trust (cipi zt lock http) or, without the tunnel, by
+        # cipi nginx real-ip lock: the same rules, two commands to undo them.
+        if vault_read zt.json 2>/dev/null | jq -e '(.lock_http_by // "") == "real-ip" and (.enabled // false) != true' >/dev/null 2>&1; then
+            error "HTTP-01 cannot work while 80/443 answer Cloudflare only (cipi nginx real-ip lock): Let's Encrypt does not come from Cloudflare."
+            echo -e "  ${DIM}cipi ssl install ${app} --dns=cloudflare${NC}"
+            echo -e "  ${DIM}cipi ssl custom ${app} --cert=… --key=…${NC}  (a Cloudflare Origin certificate, or any of your own)"
+            echo -e "  ${DIM}cipi nginx real-ip unlock${NC}  (only if you really want HTTP-01 again)"
+            exit 1
+        fi
         error "HTTP-01 cannot work while cipi zt lock http is on (Let's Encrypt does not come from Cloudflare IPs)."
         echo -e "  ${DIM}cipi ssl install ${app} --dns=cloudflare${NC}"
         echo -e "  ${DIM}cipi zt origin-cert ${app}${NC}"
@@ -409,6 +428,7 @@ _ssl_install() {
     app_unset "$app" ssl_dns_provider 2>/dev/null || true
     app_unset "$app" ssl_dns_account 2>/dev/null || true
     app_unset "$app" ssl_wildcard 2>/dev/null || true
+    _ssl_custom_superseded "$app"
     certbot_ensure_reload_hook || true
     _ssl_apply_vhost "$app" || exit 1
     _ssl_installed "$app" "$d" "http-01 names=${hnames[*]}" "Names: ${hnames[*]}\n"
@@ -482,8 +502,10 @@ _ssl_install_dns01() {
     app_set "$app" ssl_dns_provider "$provider"
     app_set "$app" ssl_dns_account "$account"
     if [[ "$wildcard" == "true" ]]; then app_set "$app" ssl_wildcard "true"; else app_unset "$app" ssl_wildcard 2>/dev/null || true; fi
-    # Let's Encrypt takes over from a Cloudflare Origin CA certificate.
+    # Let's Encrypt takes over from a Cloudflare Origin CA certificate, and
+    # from one of the operator's own (--replace-custom).
     app_unset "$app" ssl_origin_ca 2>/dev/null || true
+    _ssl_custom_superseded "$app"
     certbot_ensure_reload_hook || true
     _ssl_apply_vhost "$app" || exit 1
     _ssl_installed "$app" "$d" "dns-01 provider=${provider} account=${account} wildcard=${wildcard} names=${names[*]}" \
@@ -563,6 +585,7 @@ _ssl_status() {
     if [[ ! -d /etc/letsencrypt/live ]]; then
         info "No Let's Encrypt certificates"
         echo ""
+        _ssl_status_custom
         _ssl_status_apps
         return
     fi
@@ -585,7 +608,28 @@ _ssl_status() {
     done
     tbl_print
     echo ""
+    _ssl_status_custom
     _ssl_status_apps
+}
+
+# The certificates of the operator's own — apps and panels — with the day
+# each one ends: nothing renews them.
+_ssl_status_custom() {
+    local cert owner label expiry any=false
+    shopt -s nullglob
+    local certs=("${CIPI_CUSTOM_CERT_DIR}"/*/cert.pem)
+    shopt -u nullglob
+    [[ ${#certs[@]} -gt 0 ]] || return 0
+    echo -e "${BOLD}Certificates of your own${NC} ${DIM}(not renewed automatically)${NC}"
+    tbl_start
+    for cert in "${certs[@]}"; do
+        owner=$(basename "$(dirname "$cert")")
+        case "$owner" in cipi-api) label="panel API" ;; cipi-gui) label="panel GUI" ;; *) label="$owner" ;; esac
+        expiry=$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2 || echo "?")
+        tbl_row "$label" "${expiry}  ${DIM}$(cert_file_names "$cert" | paste -sd' ' - || true)${NC}"
+    done
+    tbl_print
+    echo ""
 }
 
 # Per app: what its HTTPS is served with, and the names it serves that the
@@ -603,7 +647,9 @@ _ssl_status_apps() {
             tbl_row "$app" "${DIM}HTTP only — cipi ssl install ${app}${NC}"
             continue
         fi
-        if [[ "$(app_get "$app" ssl_origin_ca)" == "true" && "$files" == "${CIPI_ORIGIN_CERT_DIR}/"* ]]; then
+        if [[ "$files" == "${CIPI_CUSTOM_CERT_DIR}/"* ]]; then
+            src="Your own certificate, until $(openssl x509 -enddate -noout -in "${files%%$'\t'*}" 2>/dev/null | cut -d= -f2- || echo "?") (cipi ssl custom ${app})"
+        elif [[ "$(app_get "$app" ssl_origin_ca)" == "true" && "$files" == "${CIPI_ORIGIN_CERT_DIR}/"* ]]; then
             src="Cloudflare Origin CA (proxied traffic only)"
         elif [[ -n "$(app_get "$app" ssl_dns_provider)" ]]; then
             src="Let's Encrypt, DNS-01 $(app_get "$app" ssl_dns_provider):$(app_get "$app" ssl_dns_account | grep . || echo default)"
@@ -619,4 +665,159 @@ _ssl_status_apps() {
     done <<< "$apps"
     tbl_print
     echo ""
+}
+
+# ── cipi ssl custom: a certificate of the operator's own ─────
+#
+#   cipi ssl custom <app> --cert=<file> --key=<file> [--chain=<file>]
+#   cipi ssl custom <app> --pem-stdin       the certificate(s) and the key on stdin
+#   cipi ssl custom <app> [--json]          what is installed
+#   cipi ssl custom <app> --remove          back to Let's Encrypt's, or to HTTP
+#
+# The checks, the files and what the panel may give are lib/custom-cert.sh.
+# An app with one is served with it before any other certificate it has
+# (app_tls_files); cipi ssl install leaves it alone unless told to replace it.
+
+# Let's Encrypt has issued for an app that had a certificate of its own, with
+# --replace-custom: the flag and the files go, and it is said.
+_ssl_custom_superseded() {
+    local app="$1"
+    [[ "$(app_get "$app" ssl_custom)" == "true" ]] || return 0
+    declare -f custom_cert_remove >/dev/null 2>&1 || source "${CIPI_LIB}/custom-cert.sh"
+    app_unset "$app" ssl_custom 2>/dev/null || true
+    custom_cert_remove "$app" || true
+    info "The certificate of your own of '${app}' is replaced by Let's Encrypt's, and removed from this server"
+    return 0
+}
+
+_ssl_custom() {
+    local app="${1:-}"; shift || true
+    unset ARG_cert ARG_key ARG_chain ARG_pem_stdin ARG_remove ARG_json ARG_yes
+    [[ -z "$app" || "$app" == --* ]] && { error "Usage: cipi ssl custom <app> --cert=<file> --key=<file> [--chain=<file>] | --pem-stdin | --remove | [--json]"; exit 1; }
+    app_exists "$app" || { error "App '$app' not found"; exit 1; }
+    parse_args "$@"
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/custom-cert.sh"
+    local d; d=$(app_get "$app" domain)
+    [[ -z "$d" ]] && { error "No domain for app '$app'"; exit 1; }
+
+    if [[ "${ARG_remove:-}" == "true" ]]; then
+        _ssl_custom_remove "$app" "$d"
+        return $?
+    fi
+    if [[ -z "${ARG_cert:-}${ARG_key:-}${ARG_chain:-}${ARG_pem_stdin:-}" ]]; then
+        _ssl_custom_show "$app"
+        return 0
+    fi
+
+    [[ -f "/etc/nginx/sites-available/${app}" ]] || { error "Nginx vhost for '${app}' not found. Create the app first."; exit 1; }
+    # The files of this command — a private key among them — in a directory
+    # of root's that goes when the command ends, however it ends.
+    local work rc=0
+    work=$(custom_cert_workdir) || { error "Could not create a work directory"; exit 1; }
+    _ssl_custom_install "$app" "$d" "$work" || rc=$?
+    rm -rf "$work"
+    [[ $rc -eq 0 ]] || exit "$rc"
+    return 0
+}
+
+_ssl_custom_install() {   # <app> <domain> <work dir> — 1 with the reason said
+    local app="$1" d="$2" work="$3"
+    custom_cert_read_input "$work" || return 1
+
+    # The names the app serves: the primary, which the certificate must be
+    # valid for, and the aliases, told when it is not.
+    local -a names=("$d")
+    local a
+    while IFS= read -r a; do [[ -n "$a" ]] && names+=("$a"); done \
+        < <(vault_read apps.json | jq -r --arg a "$app" --arg d "$d" '.[$a].aliases // [] | map(select(. != $d)) | .[]' 2>/dev/null || true)
+    step "Checking the certificate for ${d}..."
+    custom_cert_check "${work}/cert.pem" "${work}/key.pem" "${names[@]}" || return 1
+
+    local was_custom=false had_force
+    app_custom_cert_active "$app" && was_custom=true
+    had_force=$(app_get "$app" force_https)
+    custom_cert_store "$app" "${work}/cert.pem" "${work}/key.pem" || { error "Could not write the certificate to $(custom_cert_dir "$app")"; return 1; }
+    app_set "$app" ssl_custom "true"
+    [[ "$had_force" == "false" ]] || app_set "$app" force_https "true"
+
+    # The vhost with it; a certificate nginx refuses goes, and what was served
+    # before — the previous one of your own, Let's Encrypt's, plain HTTP — is back.
+    if ! _ssl_apply_vhost "$app"; then
+        if custom_cert_rollback "$app"; then
+            warn "nginx refused the certificate — the previous one of your own is back"
+        else
+            [[ "$was_custom" == true ]] || app_unset "$app" ssl_custom 2>/dev/null || true
+            warn "nginx refused the certificate — it was not installed"
+        fi
+        declare -f _create_nginx_vhost >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
+        _create_nginx_vhost "$app" "$d" "$(app_get "$app" php)" || true
+        reload_nginx || true
+        return 1
+    fi
+    custom_cert_commit "$app"
+
+    local info_json end
+    info_json=$(custom_cert_info "$app"); end=$(jq -r '.not_after // "?"' <<< "$info_json")
+    _ssl_installed "$app" "$d" "custom names=$(jq -r '.names | join(" ")' <<< "$info_json") expires=${end}" \
+        "Certificate: your own (not Let's Encrypt)\nNames: $(jq -r '.names | join(" ")' <<< "$info_json")\nIssuer: $(jq -r '.issuer' <<< "$info_json")\nExpires: ${end}\n"
+    echo ""
+    success "Certificate of your own installed for ${d}"
+    custom_cert_show "$app"
+    local note
+    for note in ${CUSTOM_CERT_NOTES[@]+"${CUSTOM_CERT_NOTES[@]}"}; do warn "$note"; done
+    echo -e "  ${DIM}Nothing renews it: install the next one the same way before it expires (cipi monitor warns ahead; cipi ssl status shows the date).${NC}"
+    if [[ -d "${CIPI_LE_LIVE}/$(domain_cert_name "$d")" ]]; then
+        echo -e "  ${DIM}The Let's Encrypt certificate of ${d} is still on the server and keeps renewing: it is what --remove goes back to.${NC}"
+    fi
+    return 0
+}
+
+_ssl_custom_show() {
+    local app="$1" j
+    j=$(custom_cert_info "$app")
+    # Installed, and the one the app is served with (an entry that arrived with
+    # cipi sync, or a flag taken off by hand, can have the files and not serve them).
+    j=$(jq -c --arg app "$app" --argjson active "$(app_custom_cert_active "$app" && echo true || echo false)" '{app: $app, active: $active} + .' <<< "$j")
+    if [[ "${ARG_json:-}" == "true" ]]; then printf '%s\n' "$j"; return 0; fi
+    echo -e "\n${BOLD}Certificate of your own — ${app}${NC}"
+    custom_cert_show "$app"
+    if [[ "$(jq -r '.installed' <<< "$j")" == "true" && "$(jq -r '.active' <<< "$j")" != "true" ]]; then
+        warn "It is on the server and the app is not served with it: install it again (cipi ssl custom ${app} --cert=… --key=…) or take it away (--remove)"
+    fi
+    if [[ "$(jq -r '.installed' <<< "$j")" != "true" ]]; then
+        echo -e "  ${DIM}Install one: cipi ssl custom ${app} --cert=<fullchain.pem> --key=<privkey.pem>${NC}"
+    fi
+    echo ""
+}
+
+_ssl_custom_remove() {
+    local app="$1" d="$2"
+    if ! custom_cert_present "$app" && [[ "$(app_get "$app" ssl_custom)" != "true" ]]; then
+        info "'${app}' has no certificate of its own"
+        return 0
+    fi
+    app_unset "$app" ssl_custom 2>/dev/null || true
+    custom_cert_remove "$app" || warn "Could not remove $(custom_cert_dir "$app")"
+    declare -f _create_nginx_vhost >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
+    _create_nginx_vhost "$app" "$d" "$(app_get "$app" php)"
+    reload_nginx || true
+    log_action "SSL CUSTOM REMOVED: $app"
+    cipi_notify \
+        "Cipi SSL: custom certificate removed: ${d} (${app}) on $(hostname)" \
+        "The certificate of the operator's own was removed.\n\nServer: $(hostname)\nApp: ${app}\nDomain: ${d}\nTime: $(notify_now)" \
+        ssl_install
+    success "Certificate of your own removed from '${app}'"
+    local files
+    if files=$(app_tls_files "$app"); then
+        if [[ "$files" == "${CIPI_ORIGIN_CERT_DIR}/"* ]]; then
+            info "'${app}' is served with its Cloudflare Origin CA certificate again"
+        else
+            info "'${app}' is served with its Let's Encrypt certificate again"
+        fi
+    else
+        warn "'${app}' has no certificate now: it answers on http:// only"
+        echo -e "  ${DIM}Let's Encrypt: cipi ssl install ${app} — or another of your own: cipi ssl custom ${app} --cert=… --key=…${NC}"
+    fi
+    return 0
 }

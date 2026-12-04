@@ -107,7 +107,12 @@ _preview_create_args() {   # <src> <name> <host> <branch> <db mode>
     case "$kind" in
         laravel)
             [[ -n "$engine" ]] && PREVIEW_ARGS+=(--engine="$engine")
-            [[ -n "$(app_get "$src" octane)" ]] && PREVIEW_ARGS+=(--octane=frankenphp)
+            if [[ -n "$(app_get "$src" octane)" ]]; then
+                PREVIEW_ARGS+=(--octane=frankenphp)
+            else
+                # The preview runs the PHP files its app runs (cipi php entry).
+                v=$(app_php_entry "$src"); PREVIEW_ARGS+=(--php-entry="${v:-off}")
+            fi
             [[ -n "$nb" ]] && PREVIEW_ARGS+=(--node-build="$nb") ;;
         wordpress)
             PREVIEW_ARGS+=(--wordpress)
@@ -126,6 +131,17 @@ _preview_create_args() {   # <src> <name> <host> <branch> <db mode>
             v=$(app_get "$src" node_version); [[ -n "$v" ]] && PREVIEW_ARGS+=(--node-version="$v")
             [[ "$(app_get "$src" rust_queue)" == "true" ]] || PREVIEW_ARGS+=(--no-queue)
             [[ "$(app_get "$src" rust_scheduler)" == "true" ]] || PREVIEW_ARGS+=(--no-scheduler)
+            if [[ "$db_mode" == "none" ]]; then PREVIEW_ARGS+=(--no-db); elif [[ -n "$engine" ]]; then PREVIEW_ARGS+=(--engine="$engine"); fi ;;
+        laravel-go)
+            PREVIEW_ARGS+=(--go)
+            [[ -n "$nb" ]] && PREVIEW_ARGS+=(--build="$nb")
+            v=$(app_get "$src" node_health);  [[ -n "$v" ]] && PREVIEW_ARGS+=(--health-path="$v")
+            v=$(app_get "$src" node_version); [[ -n "$v" ]] && PREVIEW_ARGS+=(--node-version="$v")
+            [[ "$(app_get "$src" go_queue)" == "true" ]] || PREVIEW_ARGS+=(--no-queue)
+            [[ "$(app_get "$src" go_scheduler)" == "true" ]] || PREVIEW_ARGS+=(--no-scheduler)
+            # Each Laravel Go app has an SSR port of its own: a preview renders as its app does.
+            [[ "$(app_get "$src" go_ssr)" == "true" ]] && PREVIEW_ARGS+=(--ssr)
+            v=$(app_get "$src" go_main); [[ -n "$v" ]] && PREVIEW_ARGS+=(--go-main="$v")
             if [[ "$db_mode" == "none" ]]; then PREVIEW_ARGS+=(--no-db); elif [[ -n "$engine" ]]; then PREVIEW_ARGS+=(--engine="$engine"); fi ;;
         node)
             PREVIEW_ARGS+=(--node="$(app_get "$src" node_mode)")

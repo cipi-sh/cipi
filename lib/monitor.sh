@@ -232,17 +232,21 @@ _mon_check_app_disk() {
 _mon_check_ssl() {
     local limit
     limit=$(_mon_cfg_val ssl days 14); [[ "$limit" =~ ^[0-9]+$ ]] || limit=14
+    # Let's Encrypt's, which renew by themselves, and the operator's own (cipi
+    # ssl custom, the panels' --cert=), which nothing renews: for those this
+    # is the only warning there is.
     shopt -s nullglob
-    local certs=(/etc/letsencrypt/live/*/cert.pem)
+    local certs=(/etc/letsencrypt/live/*/cert.pem "${CIPI_CUSTOM_CERT_DIR:-/etc/ssl/cipi-custom}"/*/cert.pem)
     shopt -u nullglob
     if [[ ${#certs[@]} -eq 0 ]]; then
-        _mon_result ok "no Let's Encrypt certificates installed"
+        _mon_result ok "no certificates installed"
         return 0
     fi
     local now status=ok min_days=-1 detail="" cert name end end_ts left
     now=$(date +%s)
     for cert in "${certs[@]}"; do
         name=$(basename "$(dirname "$cert")")
+        [[ "$cert" == /etc/letsencrypt/* ]] || name="${name} (your own certificate: not renewed automatically — cipi help ssl)"
         end=$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2-)
         [[ -z "$end" ]] && continue
         end_ts=$(date -d "$end" +%s 2>/dev/null) || continue

@@ -35,16 +35,14 @@ _cred_line() {
 
 _cred_title() { echo -e "  ${BOLD}$1${NC}"; }
 
-# The address the outside reaches this server at: CRED_SERVER_IP when the
-# caller already has it (the installer), server_public_ip (common.sh) when
-# loaded, the same lookup otherwise.
+# The address this server is reached at: CRED_SERVER_IP when the caller
+# already has it (the installer), server_ip (common.sh) when loaded — the
+# declared address, the public one, or the server's own on a private network —
+# and the server's first address otherwise.
 _cred_server_ip() {
     local ip="${CRED_SERVER_IP:-}"
-    if [[ -z "$ip" ]] && declare -f server_public_ip >/dev/null 2>&1; then
-        ip=$(server_public_ip)
-    elif [[ -z "$ip" ]]; then
-        ip=$(curl -s --connect-timeout 3 --max-time 5 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]') || ip=""
-        [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || ip=""
+    if [[ -z "$ip" ]] && declare -f server_ip >/dev/null 2>&1; then
+        ip=$(server_ip)
     fi
     [[ -n "$ip" ]] || ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     printf '%s' "${ip:-<server-ip>}"
@@ -93,8 +91,13 @@ _cred_rows() {
     ip=$(_cred_server_ip)
 
     v=$(jq -r '.root_password // empty' <<< "$sj")
-    [[ -n "$v" ]] && _cred_row "Cipi ${host} — Root" "ssh://cipi@${ip}" "root" "$v" \
-        "Root has no SSH login: ssh cipi@${ip} with your key, then su root. Reset: cipi reset root-password"
+    if [[ -n "$v" && "$(jq -r '.ssh_hardening // "high"' <<< "$sj")" == "low" ]]; then
+        _cred_row "Cipi ${host} — Root" "ssh://root@${ip}" "root" "$v" \
+            "SSH hardening is low: root's SSH login is as this server allows it. Reset: cipi reset root-password"
+    elif [[ -n "$v" ]]; then
+        _cred_row "Cipi ${host} — Root" "ssh://cipi@${ip}" "root" "$v" \
+            "Root has no SSH login: ssh cipi@${ip} with your key, then su root. Reset: cipi reset root-password"
+    fi
 
     v=$(jq -r '.db_root_password // empty' <<< "$sj")
     [[ -n "$v" ]] && _cred_row "Cipi ${host} — $(db_mysql_label) root" "$(_cred_url mariadb "$ip" root "$v")" "root" "$v" \
@@ -144,10 +147,20 @@ credentials_card() {
     _cred_line "OS" "$(_cred_os)"
     echo ""
 
+    # The hardening level the installer was given: low only where it wrote so
+    # (SSH left as the server had it — cipi ssh hardening).
+    local low=false
+    [[ "$(jq -r '.ssh_hardening // "high"' <<< "$sj")" == "low" ]] && low=true
+
     _cred_title "SSH"
     _cred_line "User" "cipi" "sudo for every cipi command"
-    _cred_line "Login" "ssh cipi@${ip}"
+    if [[ "$low" == true && "$n" == 0 ]]; then
+        _cred_line "Login" "none yet" "the cipi user has no key: cipi ssh add"
+    else
+        _cred_line "Login" "ssh cipi@${ip}"
+    fi
     _cred_line "Password" "none" "SSH key only — ${n} key$([[ "$n" == 1 ]] || echo s) on record (cipi ssh list)"
+    [[ "$low" == true ]] && _cred_line "Hardening" "low" "root and the other logins as this server had them — raise: cipi ssh hardening high"
     echo ""
 
     v=$(jq -r '.root_password // empty' <<< "$sj")
@@ -155,7 +168,11 @@ credentials_card() {
         _cred_title "Root"
         _cred_line "User" "root"
         _cred_line "Password" "$v"
-        _cred_line "Login" "ssh cipi@${ip}, then: su root" "root has no SSH login"
+        if [[ "$low" == true ]]; then
+            _cred_line "Login" "as this server allows it" "SSH hardening is low: root's login was not changed"
+        else
+            _cred_line "Login" "ssh cipi@${ip}, then: su root" "root has no SSH login"
+        fi
         echo ""
     fi
 

@@ -1180,7 +1180,7 @@ _met_cmd_openmetrics() {
         status)
             if [[ "${ARG_json:-}" == "true" ]]; then _met_cmd_status_json | jq -c .openmetrics; return 0; fi
             if [[ "$(jq -r '.openmetrics.enabled' <<< "$cfg")" == "true" ]]; then
-                echo "on — http://$(server_public_ip 2>/dev/null || hostname):${port}/metrics, from: $(jq -r 'join(", ")' <<< "$allow")"
+                echo "on — http://$(h=$(server_ip 2>/dev/null) || h=""; echo "${h:-$(hostname)}"):${port}/metrics, from: $(jq -r 'join(", ")' <<< "$allow")"
                 echo "token: cipi metrics openmetrics token --show"
             else
                 echo "off — cipi metrics openmetrics on --allow=<prometheus IP>[,…] [--port=9273]"
@@ -1214,7 +1214,7 @@ _met_cmd_openmetrics() {
             echo "    - job_name: cipi-$(hostname -s)"
             echo "      scrape_interval: 60s"
             echo "      authorization: { credentials: ${token} }"
-            echo "      static_configs: [{ targets: ['$(server_public_ip 2>/dev/null || hostname):${new_port}'] }]"
+            echo "      static_configs: [{ targets: ['$(h=$(server_ip 2>/dev/null) || h=""; echo "${h:-$(hostname)}"):${new_port}'] }]"
             echo ""
             warn "Plain HTTP: the token is only as private as the network between the two hosts."
             warn "Prefer a private network or a tunnel (WireGuard, Tailscale) when you have one." ;;

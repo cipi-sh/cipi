@@ -179,9 +179,14 @@ _app_create_db_check() {   # <laravel|custom|node|wordpress|symfony> <app> <data
         # No --engine: the server's default — and PostgreSQL for a Laravel Rust
         # app where it is installed: the driver is compiled into the binary,
         # and Laravel's skeleton builds PostgreSQL's alone (rust_default_engine).
+        # A Laravel Go app the same: its skeleton lists PostgreSQL's driver
+        # alone (go_default_engine).
         local preferred; preferred=$(db_get_default_engine)
         if [[ "${is_rust:-false}" == true ]] && declare -f rust_default_engine >/dev/null 2>&1; then
             preferred=$(rust_default_engine)
+        fi
+        if [[ "${is_go:-false}" == true ]] && declare -f go_default_engine >/dev/null 2>&1; then
+            preferred=$(go_default_engine)
         fi
         if [[ -t 0 ]] && db_engine_is_installed mariadb && db_engine_is_installed pgsql; then
             read_choice "Database engine" "$preferred" engine "mariadb|$(db_mysql_label)" "pgsql|PostgreSQL"
@@ -309,14 +314,34 @@ app_create() {
         ARG_node="ssr"; ARG_framework="laravel-rust"
     fi
 
+    # Laravel Go (lib/go.sh): --go, or --framework=laravel-go — the same kind
+    # of server, compiled from the repository, on the same slots.
+    local is_go=false
+    [[ "${ARG_go:-}" == "true" || "${ARG_framework:-}" == "laravel-go" ]] && is_go=true
+    if [[ "$is_go" == true ]]; then
+        [[ "$is_rust" != true ]] || { error "--go cannot be combined with --rust"; exit 1; }
+        [[ -z "$php_fw" && "$is_custom" != "true" && -z "${ARG_octane+x}" ]] \
+            || { error "--go cannot be combined with --custom, --octane, --wordpress or --symfony"; exit 1; }
+        case "${ARG_framework:-laravel-go}" in
+            laravel-go) ;;
+            *) error "--go cannot be combined with --framework=${ARG_framework}"; exit 1 ;;
+        esac
+        case "${ARG_node:-ssr}" in
+            ssr|true) ;;
+            *) error "--go cannot be combined with --node=${ARG_node}: a Laravel Go app is a server"; exit 1 ;;
+        esac
+        ARG_node="ssr"; ARG_framework="laravel-go"
+    fi
+
     # Wizard, first step: what kind of app. Asked on a terminal when no flag
     # already says it (--custom, --octane, --node, --framework, --wordpress,
-    # --symfony, --rust); the panel API passes flags and never sees a menu.
+    # --symfony, --rust, --go); the panel API passes flags and never sees a menu.
     if [[ -t 0 && "$is_custom" != "true" && -z "${ARG_octane+x}" && -z "${ARG_node+x}" && -z "${ARG_framework:-}" && -z "$php_fw" ]]; then
         local kind
         read_choice "App type" "laravel" kind \
             "laravel|Laravel — PHP-FPM or Octane, database, queue worker, scheduler" \
             "rust|Laravel Rust (beta) — compiled on deploy, blue/green, database, queue worker, scheduler" \
+            "go|Laravel Go (beta) — compiled on deploy, blue/green, database, queue worker, scheduler" \
             "wordpress|WordPress — from Git, zero-downtime releases, uploads kept across deploys" \
             "symfony|Symfony — from Git, zero-downtime releases, Doctrine migrations" \
             "custom|Plain PHP or static site — Git optional (SFTP only without it)" \
@@ -328,6 +353,7 @@ app_create() {
             wordpress|symfony) php_fw="$kind" ;;
             spa|static|ssr)    ARG_node="$kind" ;;
             rust)              is_rust=true; ARG_node="ssr"; ARG_framework="laravel-rust" ;;
+            go)                is_go=true; ARG_node="ssr"; ARG_framework="laravel-go" ;;
         esac
         if [[ "$kind" == "laravel" ]]; then
             local runtime
@@ -395,6 +421,16 @@ app_create() {
         _node_resolve_create_opts || exit 1
         app_type="node"
     fi
+    # --php-entry: the PHP files the app runs (cipi php entry) — a list, or
+    # off. Laravel and custom apps have one to set; the others do not.
+    local php_entry_new=""
+    if [[ -n "${ARG_php_entry:-}" && "${ARG_php_entry}" != "true" && "${ARG_php_entry}" != "off" ]]; then
+        if [[ ( "$app_type" != "laravel" && "$app_type" != "custom" ) || -n "$octane_server" ]]; then
+            error "--php-entry is for Laravel (PHP-FPM) and custom apps: the other types have no list of PHP files to set"; exit 1
+        fi
+        php_entry_new=$(php_entry_normalize "${ARG_php_entry}") || {
+            error "--php-entry: .php files under the document root, comma-separated — index.php,admin/tool.php — or off"; exit 1; }
+    fi
     # Laravel Rust: a queue worker and the scheduler unless told otherwise,
     # as a Laravel app has them.
     local rust_queue=false rust_scheduler=false rust_ssr=false
@@ -414,8 +450,35 @@ app_create() {
             # The frontend build that also writes bootstrap/ssr/, unless --build names another.
             [[ -n "${ARG_build:-}" ]] || NODE_OPT_BUILD="$RUST_SSR_BUILD"
         fi
-    elif [[ "${ARG_no_queue:-}" == "true" || "${ARG_no_scheduler:-}" == "true" || -n "${ARG_ssr+x}" ]]; then
-        error "--no-queue, --no-scheduler and --ssr are for Laravel Rust apps (--rust)"; exit 1
+    fi
+    # Laravel Go: the same three, on by default and turned off the same way.
+    local go_queue=false go_scheduler=false go_ssr=false go_ssr_port="" go_main=""
+    if [[ "$is_go" == true ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/go.sh"
+        go_queue=true; go_scheduler=true
+        [[ "${ARG_no_queue:-}" == "true" ]] && go_queue=false
+        [[ "${ARG_no_scheduler:-}" == "true" ]] && go_scheduler=false
+        if [[ -n "${ARG_ssr+x}" ]]; then
+            go_ssr=$(go_bool "${ARG_ssr}") || { error "--ssr, --ssr=on or --ssr=off"; exit 1; }
+        fi
+        if [[ "$go_ssr" == true ]]; then
+            # Each Laravel Go app's SSR server has a port of its own (lib/go.sh).
+            go_ssr_port=$(go_ssr_allocate_port) || { error "No free port for Inertia SSR in ${GO_SSR_PORT_MIN}–${GO_SSR_PORT_MAX}"; exit 1; }
+            [[ -n "${ARG_build:-}" ]] || NODE_OPT_BUILD="$GO_SSR_BUILD"
+        fi
+        # --go-main: the main package, when it is not the repository's root.
+        if [[ -n "${ARG_go_main:-}" && "${ARG_go_main}" != "true" ]]; then
+            go_main_valid "${ARG_go_main}" || { error "--go-main is a directory of the repository, as go build takes it: ./cmd/server"; exit 1; }
+            [[ "${ARG_go_main}" == "." ]] || go_main="${ARG_go_main}"
+        fi
+    fi
+    if [[ "$is_go" != true && -n "${ARG_go_main+x}" ]]; then
+        error "--go-main is for Laravel Go apps (--go)"; exit 1
+    fi
+    if [[ "$is_rust" != true && "$is_go" != true ]] \
+       && [[ "${ARG_no_queue:-}" == "true" || "${ARG_no_scheduler:-}" == "true" || -n "${ARG_ssr+x}" ]]; then
+        error "--no-queue, --no-scheduler and --ssr are for Laravel Rust and Laravel Go apps (--rust, --go)"; exit 1
     fi
 
     # Database engine (Laravel only) — chosen right after the type, before the
@@ -458,6 +521,7 @@ app_create() {
         exit 1
     fi
     [[ "$is_rust" == true && -z "$repository" ]] && { error "Git repository is required for Laravel Rust apps: each deploy builds a release of it"; exit 1; }
+    [[ "$is_go" == true && -z "$repository" ]] && { error "Git repository is required for Laravel Go apps: each deploy builds a release of it"; exit 1; }
     [[ "$app_type" == "node" && -z "$repository" ]] && { error "Git repository is required for Node apps"; exit 1; }
     if [[ "$app_type" == "custom" && -z "$repository" ]]; then
         branch=""
@@ -543,10 +607,11 @@ app_create() {
         if [[ -n "${ARG_db+x}" ]]; then
             db_new="${ARG_db}"
             [[ "$db_new" == "true" ]] && db_new="$app_user"
-        elif [[ "$app_type" == "wordpress" || "$app_type" == "symfony" || "$is_rust" == true ]]; then
-            # WordPress cannot run without one, a Laravel Rust app keeps its
-            # sessions, cache and queue in one, and a Symfony app gets what a
-            # Laravel app gets: named after the app, unless --db= or --no-db.
+        elif [[ "$app_type" == "wordpress" || "$app_type" == "symfony" || "$is_rust" == true || "$is_go" == true ]]; then
+            # WordPress cannot run without one, a Laravel Rust app — and a
+            # Laravel Go one — keeps its sessions, cache and queue in one, and
+            # a Symfony app gets what a Laravel app gets: named after the app,
+            # unless --db= or --no-db.
             db_new="$app_user"
         elif [[ "$app_type" != "laravel" && -t 0 ]]; then
             read_input "New database for this app — its name, or empty for none" "" db_new
@@ -611,9 +676,12 @@ app_create() {
         if [[ "$is_rust" == true ]]; then
             rust_install || exit 1
         fi
+        if [[ "$is_go" == true ]]; then
+            go_install || exit 1
+        fi
     fi
 
-    echo ""; info "Creating '${app_user}' ($([[ "$is_rust" == true ]] && echo laravel-rust || echo "$app_type")${octane_server:+, octane=${octane_server}})..."; echo ""
+    echo ""; info "Creating '${app_user}' ($(if [[ "$is_rust" == true ]]; then echo laravel-rust; elif [[ "$is_go" == true ]]; then echo laravel-go; else echo "$app_type"; fi)${octane_server:+, octane=${octane_server}})..."; echo ""
 
     local user_pass db_pass webhook_token app_key home url_host
     # A wildcard primary is a valid nginx server_name but not a hostname, so
@@ -629,7 +697,8 @@ app_create() {
         webhook_token=$(generate_token)
         app_key=""
         # Laravel Rust reads the same kind of key: base64 of 32 random bytes.
-        [[ "$is_rust" == true ]] && app_key=$(generate_app_key)
+        # So does Laravel Go.
+        [[ "$is_rust" == true || "$is_go" == true ]] && app_key=$(generate_app_key)
     else
         webhook_token=""
         app_key=""
@@ -670,6 +739,10 @@ app_create() {
     elif [[ "$is_rust" == true ]]; then
         # shared/.env is written once the database is there, below (step 5).
         mkdir -p "${home}"/{shared/storage/{app,logs},logs,.ssh,.deployer,.cipi}
+    elif [[ "$is_go" == true ]]; then
+        # The storage/ of Laravel's skeleton: the two disks, the file sessions,
+        # the daily logs. shared/.env is written below, as a Laravel Rust app's.
+        mkdir -p "${home}"/{shared/storage/{app/{public,private},framework/sessions,logs},logs,.ssh,.deployer,.cipi}
     elif [[ "$app_type" == "node" ]]; then
         mkdir -p "${home}"/{shared,logs,.ssh,.deployer,.cipi}
         # Read at build time (Vite/Next/Astro load .env from the release) and,
@@ -685,6 +758,8 @@ ENV
     fi
     if [[ "$is_rust" == true ]]; then
         rust_bashrc "$app_user" "$NODE_OPT_VERSION" "$php_ver" > "${home}/.bashrc"
+    elif [[ "$is_go" == true ]]; then
+        go_bashrc "$app_user" "$NODE_OPT_VERSION" "$php_ver" > "${home}/.bashrc"
     elif [[ "$app_type" == "node" ]]; then
         cat > "${home}/.bashrc" <<BASH
 export PATH="${NODE_ROOT}/${NODE_OPT_VERSION}/bin:/usr/local/bin:\$PATH"
@@ -935,6 +1010,16 @@ ENV
         success ".env$([[ -n "$rust_db_url" ]] && echo " with DATABASE_URL ($(rust_database_feature "$rust_db_url"))")"
     fi
 
+    # 5d. Laravel Go: the same shared/.env, under the names Laravel Go reads.
+    if [[ "$is_go" == true ]]; then
+        step ".env..."
+        local go_db_url=""
+        [[ -n "$db_new" ]] && go_db_url=$(go_database_url "$db_new_engine" "$db_new" "$db_new" "$db_new_pass")
+        go_env "$app_user" "$url_host" "$env_label" "$app_key" "$go_db_url" "$go_ssr" "$go_ssr_port" \
+            | app_write "$app_user" "${home}/shared/.env" 640
+        success ".env$([[ -n "$go_db_url" ]] && echo " with DATABASE_URL ($(go_database_driver "$go_db_url") driver)")"
+    fi
+
     # 6. PHP-FPM pool (Laravel and custom) — skipped for Octane apps
     if [[ -n "$octane_server" ]]; then
         step "PHP-FPM pool..."
@@ -990,6 +1075,19 @@ ENV
             # A string, as deploy-config writes it: app_get reads a JSON false as unset.
             [[ -n "$db_new" ]] || app_set "$app_user" deploy_migrate "false"
             deploy_timeout_set "$app_user" build 3600 || true
+        fi
+        if [[ "$is_go" == true ]]; then
+            # The worker and the scheduler; migrations on deploy only with a
+            # database. The build keeps the time every build has: Go compiles
+            # in a minute or two what cargo takes ten for.
+            app_set_json "$app_user" go_queue "$go_queue"
+            app_set_json "$app_user" go_scheduler "$go_scheduler"
+            if [[ "$go_ssr" == true ]]; then
+                app_set_json "$app_user" go_ssr true
+                app_set_json "$app_user" go_ssr_port "$go_ssr_port"
+            fi
+            [[ -n "$go_main" ]] && app_set "$app_user" go_main "$go_main"
+            [[ -n "$db_new" ]] || app_set "$app_user" deploy_migrate "false"
         fi
         _node_state_write "$app_user"
         _node_webhook_config "$app_user"
@@ -1085,6 +1183,21 @@ JSON
         "A new app was created.\n\nServer: $(hostname)\nApp: ${app_user}\nDomain: ${domain}\nPHP: ${php_ver}\nBranch: ${_notify_branch}\nRepository: ${_notify_repo}\nRepository access: ${GIT_REPO_ACCESS:-not checked}\nOctane: ${octane_server:-no}\nBuild: ${node_build:-none}\nTime: $(notify_now)" \
         app_create
 
+    # The PHP files the app runs (cipi php entry). A new Laravel app runs
+    # index.php and no other .php under public/ — what Laravel's own
+    # deployment guide gives nginx — unless told otherwise (--php-entry=off,
+    # or a list); a custom app runs every .php until told (Cipi cannot know
+    # its entry files); the other types have no list to set.
+    if [[ "$app_type" == "laravel" && -z "$octane_server" ]]; then
+        if [[ -z "${ARG_php_entry:-}" || "${ARG_php_entry}" == "true" ]]; then
+            app_set "$app_user" php_entry "index.php"
+        elif [[ "${ARG_php_entry}" != "off" ]]; then
+            app_set "$app_user" php_entry "$php_entry_new"
+        fi
+    elif [[ "$app_type" == "custom" && -n "$php_entry_new" ]]; then
+        app_set "$app_user" php_entry "$php_entry_new"
+    fi
+
     # 8. Nginx vhost
     step "Nginx vhost..."
     if [[ -n "$octane_server" ]]; then
@@ -1126,6 +1239,9 @@ JSON
     elif [[ "$is_rust" == true ]]; then
         reload_supervisor
         success "Blue/green slots on 127.0.0.1:${node_ports/ /, }$([[ "$rust_queue" == true ]] && echo " + queue worker")$([[ "$rust_ssr" == true ]] && echo " + Inertia SSR") — started by the first deploy"
+    elif [[ "$is_go" == true ]]; then
+        reload_supervisor
+        success "Blue/green slots on 127.0.0.1:${node_ports/ /, }$([[ "$go_queue" == true ]] && echo " + queue worker")$([[ "$go_ssr" == true ]] && echo " + Inertia SSR on 127.0.0.1:${go_ssr_port}") — started by the first deploy"
     elif [[ "$app_type" == "node" && "$NODE_OPT_MODE" == "ssr" ]]; then
         reload_supervisor
         success "Blue/green slots on 127.0.0.1:${node_ports/ /, } — started by the first deploy"
@@ -1142,6 +1258,9 @@ JSON
     elif [[ "$is_rust" == true ]]; then
         rust_crontab_write "$app_user" "$php_ver"
         if [[ "$rust_scheduler" == true ]]; then success "Scheduler + deploy trigger"; else success "Deploy trigger"; fi
+    elif [[ "$is_go" == true ]]; then
+        go_crontab_write "$app_user" "$php_ver"
+        if [[ "$go_scheduler" == true ]]; then success "Scheduler + deploy trigger"; else success "Deploy trigger"; fi
     elif [[ "$app_type" == "node" ]]; then
         cat <<CRON | crontab -u "$app_user" -
 # Cipi deploy trigger (written by the webhook receiver)
@@ -1167,6 +1286,9 @@ CRON
         _create_deployer_config_from_template "laravel-octane" "$app_user" "$repository" "$branch" "$php_ver"
     elif [[ "$is_rust" == true ]]; then
         _create_deployer_config_from_template "rust" "$app_user" "$repository" "$branch" "$php_ver"
+        _sync_node_build_script "$app_user"
+    elif [[ "$is_go" == true ]]; then
+        _create_deployer_config_from_template "go" "$app_user" "$repository" "$branch" "$php_ver"
         _sync_node_build_script "$app_user"
     elif [[ "$app_type" == "node" ]]; then
         _create_deployer_config_from_template "node" "$app_user" "$repository" "$branch" "$php_ver"
@@ -1216,7 +1338,7 @@ SUDO
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo -e "  ${GREEN}${BOLD}APP CREATED: ${app_user}${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    local server_ip; server_ip=$(curl -s --max-time 3 https://checkip.amazonaws.com 2>/dev/null || hostname)
+    local server_ip; server_ip=$(server_ip); [[ -n "$server_ip" ]] || server_ip=$(hostname)
     echo -e "  Domain:     ${CYAN}${domain}${NC}"
     echo -e "  IP:         ${CYAN}${server_ip}${NC}"
     echo -e "  Env:        ${CYAN}${env_label}${NC}"
@@ -1228,6 +1350,11 @@ SUDO
         echo -e "  Frontend:   ${CYAN}${NODE_OPT_BUILD}${NC}  ${DIM}(Node ${NODE_OPT_VERSION}; skipped without a package.json)${NC}"
         echo -e "  Health:     ${CYAN}${NODE_OPT_HEALTH}${NC}"
         echo -e "  Queue:      ${CYAN}$([[ "$rust_queue" == true ]] && echo "queue:work (Supervisor)" || echo "off")${NC}   Scheduler: ${CYAN}$([[ "$rust_scheduler" == true ]] && echo "schedule:run every minute" || echo "off")${NC}"
+    elif [[ "$is_go" == true ]]; then
+        echo -e "  Runtime:    ${CYAN}Laravel Go — Go $(go_version), blue/green on 127.0.0.1:${node_ports/ /, }${NC}  ${DIM}(beta framework: experimental)${NC}"
+        echo -e "  Frontend:   ${CYAN}${NODE_OPT_BUILD}${NC}  ${DIM}(Node ${NODE_OPT_VERSION}; skipped without a package.json)${NC}"
+        echo -e "  Health:     ${CYAN}${NODE_OPT_HEALTH}${NC}"
+        echo -e "  Queue:      ${CYAN}$([[ "$go_queue" == true ]] && echo "queue:work (Supervisor)" || echo "off")${NC}   Scheduler: ${CYAN}$([[ "$go_scheduler" == true ]] && echo "schedule:run every minute" || echo "off")${NC}"
     elif [[ "$app_type" == "node" ]]; then
         echo -e "  Runtime:    ${CYAN}Node ${NODE_OPT_VERSION} — ${NODE_OPT_MODE}${NODE_OPT_FRAMEWORK:+ (${NODE_OPT_FRAMEWORK})}${NC}"
         echo -e "  Build:      ${CYAN}${NODE_OPT_BUILD}${NC}"
@@ -1331,6 +1458,26 @@ SUDO
             echo -e "  ${BOLD}Proxy${NC}       ${DIM}nginx is in front, on this server: middleware.trust_proxies([\"127.0.0.1\"]) in src/app.rs, for https:// URLs and the client's IP${NC}"
             echo ""
             echo -e "  ${BOLD}Next:${NC} cipi deploy ${app_user}      ${DIM}(the first build compiles every crate: several minutes)${NC}"
+            echo -e "        cipi ssl install ${app_user}"
+            echo -e "  ${DIM}Each deploy starts the new binary beside the old one and switches only once it answers on ${NODE_OPT_HEALTH}.${NC}"
+            echo -e "  ${DIM}Commands of the app: cipi app artisan ${app_user} migrate:status — or laravel <command>, as ${app_user}.${NC}"
+        elif [[ "$is_go" == true ]]; then
+            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — APP_KEY, APP_URL$([[ -n "$db_new" ]] && echo ", DATABASE_URL") (cipi app env ${app_user}); ~/shared/storage${NC}"
+            if [[ -n "$db_new" ]]; then
+                local go_drv; go_drv=$(go_database_driver "$(go_database_url "$db_new_engine" x x x)")
+                if [[ "$go_drv" == "postgres" ]]; then
+                    echo -e "  ${BOLD}Driver${NC}      ${DIM}the binary needs ${NC}${CYAN}${go_drv}.Driver${NC}${DIM} in Options.Drivers (bootstrap/app.go) — Laravel's skeleton has it${NC}"
+                else
+                    # The skeleton lists PostgreSQL's driver alone, and a driver is Go code: a deploy adds this one to the build.
+                    echo -e "  ${BOLD}Driver${NC}      ${DIM}the database is $(db_engine_label "$db_new_engine"): the binary needs ${NC}${CYAN}${go_drv}.Driver${NC}${DIM} in Options.Drivers.${NC}"
+                    echo -e "              ${DIM}Laravel's skeleton lists postgres.Driver only: a deploy adds ${go_drv}.Driver to the build${NC}"
+                    echo -e "              ${DIM}(in the release, not in the repository) and says so in its log. To make it the${NC}"
+                    echo -e "              ${DIM}repository's: import \"go.laravel.com/db/${go_drv}\" in bootstrap/app.go and list ${go_drv}.Driver.${NC}"
+                fi
+            fi
+            echo -e "  ${BOLD}Proxy${NC}       ${DIM}nginx is in front, on this server: m.Proxies = []string{\"127.0.0.1\"} in bootstrap/app.go, for https:// URLs and the client's IP${NC}"
+            echo ""
+            echo -e "  ${BOLD}Next:${NC} cipi deploy ${app_user}      ${DIM}(the first build downloads every module: a minute or two)${NC}"
             echo -e "        cipi ssl install ${app_user}"
             echo -e "  ${DIM}Each deploy starts the new binary beside the old one and switches only once it answers on ${NODE_OPT_HEALTH}.${NC}"
             echo -e "  ${DIM}Commands of the app: cipi app artisan ${app_user} migrate:status — or laravel <command>, as ${app_user}.${NC}"
@@ -1479,6 +1626,10 @@ _app_summary_repo_access() {
                   [[ "$(app_get "$app" branch_assumed 2>/dev/null || true)" == "true" ]] \
                       && echo -e "              ${DIM}Branch: main for now — the first deploy takes the repository's default if it has no main${NC}" ;;
     esac
+    # The [[ … ]] && echo above is the last command when its test is false
+    # (a branch somebody chose, no default to show): its 1 was this function's,
+    # and under set -e app create stopped there, after the app was made.
+    return 0
 }
 
 # ── LIST ──────────────────────────────────────────────────────
@@ -1498,7 +1649,7 @@ app_list() {
     while IFS=$'\t' read -r a d p c s o nd; do
         [[ "$o" == "-" ]] && o=""
         local st="${GREEN}●${NC}"
-        if [[ "$nd" == "node-ssr" || "$nd" == "rust" ]]; then
+        if [[ "$nd" == "node-ssr" || "$nd" == "rust" || "$nd" == "go" ]]; then
             supervisorctl status "${a}-node-blue" "${a}-node-green" 2>/dev/null | grep -q RUNNING || st="${RED}●${NC}"
         elif [[ "$nd" == node-* ]]; then
             :
@@ -1510,9 +1661,9 @@ app_list() {
         [[ "$s" == "true" ]] && st="${YELLOW}●${NC}"
         local suffix=""; [[ "$s" == "true" ]] && suffix=" ${YELLOW}(suspended)${NC}"
         local runtime="fpm"; [[ -n "$o" ]] && runtime="octane"; [[ "$nd" == node-* ]] && runtime="$nd"
-        [[ "$nd" == fpm-* || "$nd" == "rust" ]] && runtime="$nd"
+        [[ "$nd" == fpm-* || "$nd" == "rust" || "$nd" == "go" ]] && runtime="$nd"
         tbl_row "$st" "$a" "$d" "$p" "$runtime" "${c:0:10}${suffix}"
-    done < <(echo "$_aj" | jq -r 'to_entries[]|"\(.key)\t\(.value.domain // "-")\t\(.value.php // "-")\t\(.value.created_at // "-")\t\(.value.suspended // "false")\t\(if ((.value.octane // "") | tostring) == "" then "-" else .value.octane end)\t\(if .value.node_framework == "laravel-rust" then "rust" elif .value.runtime == "node" then "node-" + .value.node_mode elif ((.value.framework // "") | test("^(wordpress|symfony)$")) then "fpm-" + .value.framework else "-" end)"')
+    done < <(echo "$_aj" | jq -r 'to_entries[]|"\(.key)\t\(.value.domain // "-")\t\(.value.php // "-")\t\(.value.created_at // "-")\t\(.value.suspended // "false")\t\(if ((.value.octane // "") | tostring) == "" then "-" else .value.octane end)\t\(if .value.node_framework == "laravel-rust" then "rust" elif .value.node_framework == "laravel-go" then "go" elif .value.runtime == "node" then "node-" + .value.node_mode elif ((.value.framework // "") | test("^(wordpress|symfony)$")) then "fpm-" + .value.framework else "-" end)"')
     tbl_print
     echo ""
 }
@@ -1541,6 +1692,13 @@ app_show() {
         printf "  %-14s ${CYAN}%s${NC}\n" "Queue worker" "$([[ "$(app_get "$app" rust_queue)" == "true" ]] && echo "on (queue:work)" || echo off)"
         printf "  %-14s ${CYAN}%s${NC}\n" "Scheduler" "$([[ "$(app_get "$app" rust_scheduler)" == "true" ]] && echo "on (schedule:run every minute)" || echo off)"
         printf "  %-14s ${CYAN}%s${NC}\n" "Inertia SSR" "$([[ "$(app_get "$app" rust_ssr)" == "true" ]] && echo "on (node bootstrap/ssr/app.js)" || echo off)"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Reverb" "$([[ -n "$(app_get "$app" reverb)" ]] && echo "on (127.0.0.1:$(app_get "$app" reverb_port))" || echo off)"
+    elif [[ "$(app_get "$app" node_framework)" == "laravel-go" ]]; then
+        printf "  %-14s ${CYAN}%s${NC} ${DIM}(compiled on deploy, blue/green; experimental)${NC}\n" "Type" "Laravel Go"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Queue worker" "$([[ "$(app_get "$app" go_queue)" == "true" ]] && echo "on (queue:work)" || echo off)"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Scheduler" "$([[ "$(app_get "$app" go_scheduler)" == "true" ]] && echo "on (schedule:run every minute)" || echo off)"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Main package" "$(m=$(app_get "$app" go_main); echo "${m:-. (the repository root)}")"
+        printf "  %-14s ${CYAN}%s${NC}\n" "Inertia SSR" "$([[ "$(app_get "$app" go_ssr)" == "true" ]] && echo "on (node bootstrap/ssr/app.js, 127.0.0.1:$(app_get "$app" go_ssr_port))" || echo off)"
         printf "  %-14s ${CYAN}%s${NC}\n" "Reverb" "$([[ -n "$(app_get "$app" reverb)" ]] && echo "on (127.0.0.1:$(app_get "$app" reverb_port))" || echo off)"
     elif [[ "$runtime_show" == "node" ]]; then
         printf "  %-14s ${CYAN}%s${NC}\n" "Type" "Node — $(app_get "$app" node_mode)$(f=$(app_get "$app" node_framework); [[ -n "$f" ]] && echo " (${f})")"
@@ -1577,6 +1735,11 @@ app_show() {
     printf "  %-14s ${CYAN}%s${NC}\n" "Branch" "$b"
     printf "  %-14s ${CYAN}%s${NC}\n" "Environment" "$(app_env_label "$app")"
     printf "  %-14s ${CYAN}%s${NC}\n" "PHP" "$p"
+    # The PHP files the app runs (cipi php entry), where there is a list to set.
+    if [[ -z "$(php_entry_unavailable "$app")" ]]; then
+        local entry_show; entry_show=$(app_php_entry "$app")
+        printf "  %-14s ${CYAN}%s${NC}\n" "PHP entry" "$([[ -n "$entry_show" ]] && echo "${entry_show//,/, }  (no other .php runs)" || echo "every .php under the document root  (cipi php entry ${app} index.php)")"
+    fi
     local octane_show octane_port_show
     octane_show=$(app_get "$app" octane)
     octane_port_show=$(app_get "$app" octane_port)
@@ -1751,7 +1914,16 @@ _app_change_domain() {
         git_update_webhook_domain "$app" "$(domain_url_host "$new_domain")" "$repo"
     fi
 
-    if [[ "$had_ssl" == true ]] && domain_is_wildcard "$new_domain" && [[ -z "$(app_get "$app" ssl_dns_provider)" ]]; then
+    if app_custom_cert_active "$app"; then
+        # A certificate of the operator's own is theirs to replace: it stays,
+        # and whether it is valid for the new name is said.
+        local cfiles; cfiles=$(app_tls_files "$app") || cfiles=""
+        if [[ -n "$cfiles" ]] && cert_file_names "${cfiles%%$'\t'*}" | cert_names_cover "$new_domain"; then
+            info "The certificate of your own on '${app}' is valid for ${new_domain} too: nothing to do"
+        else
+            warn "The certificate of your own on '${app}' is not valid for ${new_domain}: install one that is — cipi ssl custom ${app} --cert=… --key=…"
+        fi
+    elif [[ "$had_ssl" == true ]] && domain_is_wildcard "$new_domain" && [[ -z "$(app_get "$app" ssl_dns_provider)" ]]; then
         # HTTP-01 cannot validate a wildcard, so reissuing here would only fail:
         # the old certificate is left in place until DNS-01 replaces it. An app
         # already on DNS-01 is reissued below, the same way.
@@ -1863,7 +2035,8 @@ app_edit() {
                 _node_state_write "$app"
                 # Laravel Rust answers for the host of APP_URL only, and reads
                 # it when it starts: restarted on the idle slot, with no downtime.
-                if [[ "$(app_get "$app" node_framework)" == "laravel-rust" && -e "/home/${app}/current" ]]; then
+                # Laravel Go the same.
+                if [[ -n "$(app_binary_kind "$app")" && -e "/home/${app}/current" ]]; then
                     step "Restarting '${app}' on the new APP_URL..."
                     if _node_switch "$app" current >/dev/null 2>&1; then success "Restarted"
                     else warn "Could not restart '${app}' — run: cipi node restart ${app}"; fi
@@ -2088,44 +2261,78 @@ app_edit() {
     fi
 
     # Laravel Rust: the queue worker, the scheduler and — when Cargo.toml has
-    # more than one — the binary to serve with (lib/rust.sh).
-    if [[ -n "${ARG_queue+x}${ARG_scheduler+x}${ARG_rust_bin+x}${ARG_ssr+x}" ]]; then
-        [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] \
-            || { error "--queue, --scheduler, --ssr and --rust-bin are for Laravel Rust apps"; exit 1; }
+    # more than one — the binary to serve with (lib/rust.sh). Laravel Go: the
+    # same worker, scheduler and SSR (lib/go.sh); its binary is the main
+    # package of the repository, and takes no name.
+    if [[ -n "${ARG_queue+x}${ARG_scheduler+x}${ARG_rust_bin+x}${ARG_ssr+x}${ARG_go_main+x}" ]]; then
+        local bk; bk=$(app_binary_kind "$app")
+        [[ -n "$bk" ]] \
+            || { error "--queue, --scheduler and --ssr are for Laravel Rust and Laravel Go apps (--rust-bin for Laravel Rust, --go-main for Laravel Go)"; exit 1; }
+        [[ -z "${ARG_rust_bin+x}" || "$bk" == "rust" ]] \
+            || { error "--rust-bin is for Laravel Rust apps: '${app}' is a $(binary_label "$bk") app, and its binary is a main package of the repository (--go-main)"; exit 1; }
+        [[ -z "${ARG_go_main+x}" || "$bk" == "go" ]] \
+            || { error "--go-main is for Laravel Go apps: '${app}' is a $(binary_label "$bk") app, and its binary is a target of Cargo.toml (--rust-bin)"; exit 1; }
         # shellcheck source=/dev/null
-        source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/rust.sh"
-        local rv
+        source "${CIPI_LIB}/node.sh"; source "${CIPI_LIB}/${bk}.sh"
+        # The frontend build that also writes the SSR bundle, by kind.
+        local rv ssr_build=""
+        case "$bk" in
+            rust) ssr_build="$RUST_SSR_BUILD" ;;
+            go)   ssr_build="$GO_SSR_BUILD" ;;
+        esac
         if [[ -n "${ARG_queue+x}" ]]; then
-            rv=$(rust_bool "${ARG_queue}") || { error "--queue=on or --queue=off"; exit 1; }
-            app_set_json "$app" rust_queue "$rv"
+            rv=$("${bk}_bool" "${ARG_queue}") || { error "--queue=on or --queue=off"; exit 1; }
+            app_set_json "$app" "${bk}_queue" "$rv"
             success "Queue worker → $([[ "$rv" == true ]] && echo "on (queue:work)" || echo off)"
         fi
         if [[ -n "${ARG_scheduler+x}" ]]; then
-            rv=$(rust_bool "${ARG_scheduler}") || { error "--scheduler=on or --scheduler=off"; exit 1; }
-            app_set_json "$app" rust_scheduler "$rv"
-            rust_crontab_write "$app" "$(app_get "$app" php)"
+            rv=$("${bk}_bool" "${ARG_scheduler}") || { error "--scheduler=on or --scheduler=off"; exit 1; }
+            app_set_json "$app" "${bk}_scheduler" "$rv"
+            case "$bk" in
+                rust) rust_crontab_write "$app" "$(app_get "$app" php)" ;;
+                go)   go_crontab_write "$app" "$(app_get "$app" php)" ;;
+            esac
             success "Scheduler → $([[ "$rv" == true ]] && echo "on (schedule:run every minute)" || echo off)"
         fi
         if [[ -n "${ARG_ssr+x}" ]]; then
-            rv=$(rust_bool "${ARG_ssr}") || { error "--ssr=on or --ssr=off"; exit 1; }
-            if [[ "$rv" == true ]]; then
+            rv=$("${bk}_bool" "${ARG_ssr}") || { error "--ssr=on or --ssr=off"; exit 1; }
+            local ssr_port=""
+            if [[ "$rv" == true && "$bk" == "rust" ]]; then
+                # Laravel Rust has no setting for the address of its SSR
+                # server: one app of the server can have it.
                 local ssr_holder; ssr_holder=$(rust_ssr_holder "$app")
                 [[ -z "$ssr_holder" ]] || { error "$(rust_ssr_taken_msg "$ssr_holder")"; exit 1; }
+            elif [[ "$rv" == true ]]; then
+                # Laravel Go: a port of the app's own, and its address in .env.
+                ssr_port=$(go_ssr_port_ensure "$app") || { error "No free port for Inertia SSR in ${GO_SSR_PORT_MIN}–${GO_SSR_PORT_MAX}"; exit 1; }
             fi
-            app_set_json "$app" rust_ssr "$rv"
-            [[ -f "/home/${app}/shared/.env" ]] && _env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR "$rv"
+            app_set_json "$app" "${bk}_ssr" "$rv"
+            if [[ -f "/home/${app}/shared/.env" ]]; then
+                _env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR "$rv"
+                [[ -n "$ssr_port" ]] && _env_set_or_add "/home/${app}/shared/.env" INERTIA_SSR_URL "$(go_ssr_url "$ssr_port")"
+            fi
             # The default frontend build follows: the one that writes
             # bootstrap/ssr/ with it on, the plain one with it off. A build
             # command of the operator's own is left as it is.
             local nb; nb=$(app_get "$app" node_build)
             if [[ "$rv" == true && "$nb" == "npm run build" ]]; then
-                app_set "$app" node_build "$RUST_SSR_BUILD"; _sync_node_build_script "$app"
-            elif [[ "$rv" == false && "$nb" == "$RUST_SSR_BUILD" ]]; then
+                app_set "$app" node_build "$ssr_build"; _sync_node_build_script "$app"
+            elif [[ "$rv" == false && "$nb" == "$ssr_build" ]]; then
                 app_set "$app" node_build "npm run build"; _sync_node_build_script "$app"
-            elif [[ "$rv" == true && "$nb" != "$RUST_SSR_BUILD" ]]; then
-                warn "The frontend build is '${nb}': it has to write bootstrap/ssr/app.js (${RUST_SSR_BUILD})"
+            elif [[ "$rv" == true && "$nb" != "$ssr_build" ]]; then
+                warn "The frontend build is '${nb}': it has to write bootstrap/ssr/app.js (${ssr_build})"
             fi
-            success "Inertia SSR → $([[ "$rv" == true ]] && echo "on (node bootstrap/ssr/app.js, INERTIA_SSR=true)" || echo off)"
+            success "Inertia SSR → $([[ "$rv" == true ]] && echo "on (node bootstrap/ssr/app.js, INERTIA_SSR=true$([[ -n "$ssr_port" ]] && echo ", INERTIA_SSR_URL=$(go_ssr_url "$ssr_port")"))" || echo off)"
+        fi
+        if [[ -n "${ARG_go_main+x}" ]]; then
+            if [[ -z "${ARG_go_main}" || "${ARG_go_main}" == "true" || "${ARG_go_main}" == "." ]]; then
+                app_unset "$app" go_main
+                success "Main package → . (the repository root)"
+            else
+                go_main_valid "${ARG_go_main}" || { error "--go-main is a directory of the repository, as go build takes it: ./cmd/server"; exit 1; }
+                app_set "$app" go_main "${ARG_go_main}"
+                success "Main package → ${ARG_go_main}"
+            fi
         fi
         if [[ -n "${ARG_rust_bin+x}" ]]; then
             if [[ -z "${ARG_rust_bin}" || "${ARG_rust_bin}" == "true" || "${ARG_rust_bin}" == "auto" ]]; then
@@ -2141,7 +2348,7 @@ app_edit() {
         _node_state_write "$app"
         _create_deployer_config_for_app "$app"
         [[ -n "${ARG_queue+x}" ]] && info "The worker follows on the next deploy, or now: cipi node restart ${app}"
-        [[ -n "${ARG_rust_bin+x}${ARG_ssr+x}" ]] && info "Takes effect on the next deploy: cipi deploy ${app}"
+        [[ -n "${ARG_rust_bin+x}${ARG_ssr+x}${ARG_go_main+x}" ]] && info "Takes effect on the next deploy: cipi deploy ${app}"
         changed=true
     fi
 
@@ -2151,6 +2358,11 @@ app_edit() {
         if [[ "$(app_get "$app" node_framework)" == "laravel-rust" && ( -n "${ARG_start:-}${ARG_output:-}" || -n "${ARG_node:-}" ) ]]; then
             error "'${app}' is a Laravel Rust app: --node, --start and --output do not apply (it starts the binary Cipi builds)."
             echo "  It takes --build, --health-path, --node-version, --queue, --scheduler and --rust-bin."
+            exit 1
+        fi
+        if [[ "$(app_get "$app" node_framework)" == "laravel-go" && ( -n "${ARG_start:-}${ARG_output:-}" || -n "${ARG_node:-}" ) ]]; then
+            error "'${app}' is a Laravel Go app: --node, --start and --output do not apply (it starts the binary Cipi builds)."
+            echo "  It takes --build, --health-path, --node-version, --queue, --scheduler, --ssr and --go-main."
             exit 1
         fi
         # shellcheck source=/dev/null
@@ -2331,6 +2543,8 @@ app_delete() {
     fi
     step "Basic auth...";  rm -f "/etc/nginx/cipi-basicauth/${app}.htpasswd"
     step "SSL...";         certbot delete --cert-name "$(domain_cert_name "$d")" --non-interactive 2>/dev/null||true
+    # A certificate of the operator's own goes with the app: its key is not left on the server.
+    [[ -n "$app" && "$app" != */* && -d "${CIPI_CUSTOM_CERT_DIR}/${app}" ]] && rm -rf "${CIPI_CUSTOM_CERT_DIR:?}/${app}"
     step "User & files..."
     # Kill leftover processes, userdel -r with rm -rf /home/<app> fallback (SSH keys included)
     remove_app_linux_user "$app"
@@ -2790,17 +3004,19 @@ app_env() {
 #                  there; PHP's own errors are the php type
 #   node           ~/logs/node-*.log — the output of the process, both slots
 #   laravel-rust   the same (LOG_CHANNEL=stderr), and ~/shared/storage/logs
+#   laravel-go     the same two
 #   custom         nothing of its own
 # --type=app reads it whatever the app is; each kind is also a type by its
-# name (laravel, symfony, wordpress, node, rust), which is what the panel
+# name (laravel, symfony, wordpress, node, rust, go), which is what the panel
 # shows — and what an app of another kind is refused with.
-_app_log_own_type() {   # <app> → laravel|symfony|wordpress|node|rust, or nothing (custom)
+_app_log_own_type() {   # <app> → laravel|symfony|wordpress|node|rust|go, or nothing (custom)
     case "$(app_kind "$1")" in
         laravel)      echo laravel ;;
         symfony)      echo symfony ;;
         wordpress)    echo wordpress ;;
         node)         echo node ;;
         laravel-rust) echo rust ;;
+        laravel-go)   echo go ;;
     esac
     return 0
 }
@@ -2817,6 +3033,7 @@ _app_log_own_patterns() {   # <app> → one glob per line
             printf '%s\n' "${home}/logs/wordpress*.log" ;;
         node)         printf '%s\n' "${home}/logs/node-*.log" ;;
         laravel-rust) printf '%s\n' "${home}/logs/node-*.log" "${home}/shared/storage/logs/*.log" ;;
+        laravel-go)   printf '%s\n' "${home}/logs/node-*.log" "${home}/shared/storage/logs/*.log" ;;
     esac
     return 0
 }
@@ -2829,8 +3046,8 @@ app_log_types() {   # <app> → one per line
     own=$(_app_log_own_type "$app"); kind=$(app_kind "$app")
     [[ -n "$own" ]] && echo "$own"
     echo nginx
-    case "$kind" in node|laravel-rust) ;; *) echo php ;; esac
-    case "$kind" in laravel|symfony|laravel-rust) echo worker ;; esac
+    case "$kind" in node|laravel-rust|laravel-go) ;; *) echo php ;; esac
+    case "$kind" in laravel|symfony|laravel-rust|laravel-go) echo worker ;; esac
     [[ "$kind" == "custom" && -z "$(app_get "$app" repository)" ]] || echo deploy
 }
 
@@ -2849,7 +3066,7 @@ _app_log_patterns() {   # <app> <type>
         app)
             if [[ -n "$own" ]]; then mapfile -t APP_LOG_PATTERNS < <(_app_log_own_patterns "$app")
             else APP_LOG_PATTERNS=("${logs}/*.log"); fi ;;
-        laravel|symfony|wordpress|node|rust)
+        laravel|symfony|wordpress|node|rust|go)
             if [[ "$type" == "$own" ]]; then
                 mapfile -t APP_LOG_PATTERNS < <(_app_log_own_patterns "$app")
             elif [[ "$type" == "laravel" && -z "$own" ]]; then
@@ -2882,7 +3099,7 @@ _app_log_patterns() {   # <app> <type>
 
 app_logs() {
     local app="${1:-}"; shift||true
-    [[ -z "$app" ]] && { error "Usage: cipi app logs <app> [--type=all|app|nginx|php|worker|deploy|laravel|symfony|wordpress|node|rust] [--types [--json]]"; exit 1; }
+    [[ -z "$app" ]] && { error "Usage: cipi app logs <app> [--type=all|app|nginx|php|worker|deploy|laravel|symfony|wordpress|node|rust|go] [--types [--json]]"; exit 1; }
     app_exists "$app" || { error "Not found"; exit 1; }
     unset ARG_type ARG_types ARG_json
     parse_args "$@"
@@ -2978,8 +3195,9 @@ app_artisan() {
     [[ -z "$app" ]] && { error "Usage: cipi app artisan <app> <cmd>"; exit 1; }
     app_exists "$app" || { error "Not found"; exit 1; }
     # Laravel Rust: the commands are compiled into the app's binary, and run
-    # from the release being served — that is where it reads .env.
-    if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]]; then
+    # from the release being served — that is where it reads .env. Laravel Go
+    # the same: one binary, bin/app, with its commands in it.
+    if [[ -n "$(app_binary_kind "$app")" ]]; then
         [[ $# -eq 0 ]] && { error "No command  (e.g. cipi app artisan ${app} migrate:status)"; exit 1; }
         [[ -x "/home/${app}/current/bin/app" ]] || { error "'${app}' has no release yet: cipi deploy ${app}"; exit 1; }
         (cd "/home/${app}/current" && sudo -u "$app" "/home/${app}/current/bin/app" "$@")
@@ -3008,7 +3226,7 @@ _APP_RUN_COMMANDS=(
 # The commands worth a click for each type of app (app_kind): what the panel
 # puts above the input, and `cipi app run --commands <app>` prints. A
 # suggestion only fills the input — what runs is checked like any other.
-_app_run_suggested() {   # <laravel|wordpress|symfony|laravel-rust|node|custom>
+_app_run_suggested() {   # <laravel|wordpress|symfony|laravel-rust|laravel-go|node|custom>
     # Written for where the command runs (app_run): the release being served
     # for everything deployed in releases — no .git there, Deployer archives
     # the code — and htdocs, a git checkout, for a custom app.
@@ -3024,7 +3242,7 @@ _app_run_suggested() {   # <laravel|wordpress|symfony|laravel-rust|node|custom>
                 'php bin/console doctrine:migrations:status' 'php bin/console doctrine:migrations:migrate --no-interaction' \
                 'php bin/console messenger:stats' 'php bin/console debug:router' \
                 'composer install --no-dev --no-interaction' 'npm ci' 'npm run build' 'du -sh .' ;;
-        laravel-rust)
+        laravel-rust|laravel-go)
             printf '%s\n' \
                 'npm ci' 'npm run build' 'ls -al bin' 'du -sh .' ;;
         node)
@@ -3267,7 +3485,7 @@ app_run() {
     local workdir="$home"
     local is_custom; is_custom=$(app_get "$app" custom)
     if [[ "$(app_get "$app" runtime)" == "node" || -n "$(app_framework "$app")" ]]; then
-        # Deployed in releases: Node and Laravel Rust apps, and WordPress and
+        # Deployed in releases: Node, Laravel Rust and Laravel Go apps, and WordPress and
         # Symfony ones — which ran in ~ until 5.24.0, where `composer install`
         # or `php bin/console` found nothing.
         [[ -d "${home}/current" ]] && workdir="${home}/current"
@@ -3369,7 +3587,9 @@ _alias_cert_hint() {
         info "'${dom}' is already covered by the certificate of '${app}'"
         return 0
     fi
-    if [[ "$(app_get "$app" ssl_origin_ca)" == "true" ]]; then
+    if app_custom_cert_active "$app"; then
+        info "Certificate: the one of your own on '${app}' is not valid for '${dom}' — install one that is: cipi ssl custom ${app} --cert=… --key=…"
+    elif [[ "$(app_get "$app" ssl_origin_ca)" == "true" ]]; then
         info "Certificate: cipi zt origin-cert ${app}  (reissues the Origin CA certificate with '${dom}')"
     elif domain_is_wildcard "$dom" && [[ -z "$(app_get "$app" ssl_dns_provider)" ]]; then
         info "Certificate: cipi ssl install ${app} --dns=cloudflare  (a wildcard needs DNS-01 — see: cipi help ssl)"
@@ -3611,7 +3831,7 @@ domains_list() {
         total=$((total + 1))
 
         local ssl="${RED}✗${NC}"
-        if [[ -d "/etc/letsencrypt/live/$(domain_cert_name "$dom")" ]]; then
+        if app_tls_on_disk "$app" "$dom"; then
             ssl="${GREEN}✓${NC}"; secured=$((secured + 1))
         fi
 
@@ -4289,6 +4509,19 @@ EOF
     reverb_block=$(_nginx_reverb_location_block "$app")
     cipi_yml_deny=$(_nginx_cipi_yml_deny_block)
 
+    # The PHP files this app runs (cipi php entry): every .php under the
+    # document root, or the ones named and no other — the rest answer 404.
+    # Written into the Laravel and the custom vhost below; the regex with the
+    # names comes first, and a regex location is the first that matches.
+    local php_location='location ~ \.php$ {' php_others="" php_entry
+    php_entry=$(app_php_entry "$app")
+    if [[ -n "$php_entry" ]]; then
+        php_location="# PHP runs from these files alone (cipi php entry ${app}): ${php_entry//,/, }
+    location ~ ^/($(php_entry_regex "$php_entry"))\$ {"
+        php_others='    location ~ \.php$ { return 404; }
+'
+    fi
+
     # $(…) drops the trailing newline the next location needs.
     local agent_block=""
     if [[ -n "$agent_prefix" ]]; then
@@ -4386,14 +4619,14 @@ ${cache_header}    client_max_body_size 256M;
 ${reverb_block}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
-    location ~ \.php$ {
+    ${php_location}
 ${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
         fastcgi_read_timeout 300;
 ${cache_fpm}    }
-${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
+${php_others}${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
     location = /favicon.ico { access_log off; log_not_found off; }
     location = /robots.txt  { access_log off; log_not_found off; }
     error_page 404 /404.html;
@@ -4460,14 +4693,14 @@ ${cache_header}    client_max_body_size 256M;
 ${agent_block}${reverb_block}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$query_string;
     }
-    location ~ \.php$ {
+    ${php_location}
 ${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
         fastcgi_read_timeout 300;
 ${cache_fpm}    }
-${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
+${php_others}${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
     location = /favicon.ico { access_log off; log_not_found off; }
     location = /robots.txt  { access_log off; log_not_found off; }
     error_page 404 /index.php;
@@ -4583,6 +4816,45 @@ _create_deployer_config_from_template() {
             -e "s|__CIPI_RUST_SSR__|$rust_ssr|g" \
             -e "s|__CIPI_RUST_MIGRATE__|$rust_migrate|g" \
             -e "s|__CIPI_RUST_SCHEDULER__|$rust_sched|g" \
+            "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"
+        deployer_audit_ensure_hook "$an" false || warn "Deploy audit hook not added to ${dh}/.deployer/deploy.php"
+        deployer_release_name_ensure_hook "$an" || warn "Release numbering guard not added to ${dh}/.deployer/deploy.php"
+        declare -f _node_recipe_config_write >/dev/null 2>&1 || source "${CIPI_LIB}/node.sh"
+        _node_recipe_config_write "$an"
+        return 0
+    fi
+
+    # Laravel Go: releases, go build, blue/green switch (lib/deployer/go.php)
+    if [[ "$type" == "go" ]]; then
+        local go_migrate go_sched go_ssr=false
+        if [[ "$(_deploy_cfg_bool "$an" deploy_migrate true)" == "true" ]]; then
+            go_migrate="'go:migrate',"
+        else
+            go_migrate="// migrations disabled (cipi app deploy-config $an --migrate)"
+        fi
+        if [[ "$(app_get "$an" go_scheduler)" == "true" ]]; then
+            go_sched="after('deploy:symlink', 'go:scheduler');"
+        else
+            go_sched="// scheduler off (cipi app edit $an --scheduler=on)"
+        fi
+        [[ "$(app_get "$an" go_ssr)" == "true" ]] && go_ssr=true
+        # The main package: the repository's root, or the directory of
+        # cipi app edit <app> --go-main=./cmd/server.
+        local go_main; go_main=$(app_get "$an" go_main)
+        [[ "$go_main" =~ ^\./[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$ && "$go_main" != *..* && "$go_main" != *//* ]] || go_main="."
+        sed -e "s|__CIPI_APP_USER__|$an|g" \
+            -e "s|__CIPI_DEPLOY_PATH__|$dh|g" \
+            -e "s|__CIPI_PHP_VERSION__|$v|g" \
+            -e "s|__CIPI_REPOSITORY__|$repo_safe|g" \
+            -e "s|__CIPI_BRANCH__|$branch_safe|g" \
+            -e "s|__CIPI_KEEP_RELEASES__|$(_deploy_cfg_keep_releases "$an")|g" \
+            -e "s|__CIPI_BUILD_TIMEOUT__|$(deploy_timeout_get "$an" build)|g" \
+            -e "s|__CIPI_STEP_TIMEOUT__|$(deploy_timeout_get "$an" step)|g" \
+            -e "s|__CIPI_NODE_VERSION__|$(app_get "$an" node_version)|g" \
+            -e "s|__CIPI_GO_SSR__|$go_ssr|g" \
+            -e "s|__CIPI_GO_MAIN__|$go_main|g" \
+            -e "s|__CIPI_GO_MIGRATE__|$go_migrate|g" \
+            -e "s|__CIPI_GO_SCHEDULER__|$go_sched|g" \
             "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"
         deployer_audit_ensure_hook "$an" false || warn "Deploy audit hook not added to ${dh}/.deployer/deploy.php"
         deployer_release_name_ensure_hook "$an" || warn "Release numbering guard not added to ${dh}/.deployer/deploy.php"
@@ -4718,6 +4990,7 @@ _create_deployer_config_for_app() {
     branch=$(app_get "$app" branch)
     php_ver=$(app_get "$app" php)
     if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]]; then type="rust"
+    elif [[ "$(app_get "$app" node_framework)" == "laravel-go" ]]; then type="go"
     elif [[ "$(app_get "$app" runtime)" == "node" ]]; then type="node"
     elif [[ -n "$(app_framework "$app")" ]]; then type="$(app_framework "$app")"
     elif [[ "$(app_get "$app" custom)" == "true" ]]; then type="custom"
@@ -4743,10 +5016,12 @@ app_deploy_config() {
         exit 1
     }
     app_exists "$app" || { error "Not found"; exit 1; }
-    local is_custom is_node=false is_rust=false fw; is_custom=$(app_get "$app" custom)
+    local is_custom is_node=false is_binary=false bin_kind="" bin_label="" fw; is_custom=$(app_get "$app" custom)
     [[ "$(app_get "$app" runtime)" == "node" ]] && is_node=true
-    # Laravel Rust: a Node-family app whose recipe also runs migrations.
-    [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && is_rust=true
+    # Laravel Rust: a Node-family app whose recipe also runs migrations. Laravel
+    # Go the same — what follows is for the two, each under its own name.
+    bin_kind=$(app_binary_kind "$app")
+    if [[ -n "$bin_kind" ]]; then is_binary=true; bin_label=$(binary_label "$bin_kind"); fi
     fw=$(app_framework "$app")
     [[ "$is_custom" == "true" && "$is_node" != true && -z "$fw" ]] && { error "Custom apps have no zero-downtime deploy.php recipe"; exit 1; }
 
@@ -4782,12 +5057,12 @@ app_deploy_config() {
             error "'${app}' is a WordPress app: there are no migrations to turn on or off."
             exit 1
         fi
-        if [[ "$is_rust" == true && -n "${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}${ARG_node_build+x}${ARG_no_node_build+x}" ]]; then
-            error "'${app}' is a Laravel Rust app: its recipe has no artisan hooks. It takes --keep-releases, --build-timeout, --step-timeout, --predeploy-snapshot and --migrate|--no-migrate."
+        if [[ "$is_binary" == true && -n "${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}${ARG_node_build+x}${ARG_no_node_build+x}" ]]; then
+            error "'${app}' is a ${bin_label} app: its recipe has no artisan hooks. It takes --keep-releases, --build-timeout, --step-timeout, --predeploy-snapshot and --migrate|--no-migrate."
             echo "  Its frontend build: cipi app edit ${app} --build=\"…\"   Worker and scheduler: cipi app edit ${app} --queue=on|off --scheduler=on|off"
             exit 1
         fi
-        if [[ "$is_node" == true && "$is_rust" != true && -n "${ARG_migrate+x}${ARG_no_migrate+x}${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}${ARG_node_build+x}${ARG_no_node_build+x}" ]]; then
+        if [[ "$is_node" == true && "$is_binary" != true && -n "${ARG_migrate+x}${ARG_no_migrate+x}${ARG_optimize+x}${ARG_no_optimize+x}${ARG_storage_link+x}${ARG_no_storage_link+x}${ARG_queue_restart+x}${ARG_no_queue_restart+x}${ARG_horizon_terminate+x}${ARG_no_horizon_terminate+x}${ARG_extra_artisan+x}${ARG_clear_extra_artisan+x}${ARG_node_build+x}${ARG_no_node_build+x}" ]]; then
             error "'${app}' is a Node app: its recipe has no artisan hooks. It takes --keep-releases, --build-timeout, --step-timeout and --predeploy-snapshot."
             echo "  Its build command: cipi app edit ${app} --build=\"…\""
             exit 1
@@ -4865,23 +5140,24 @@ app_deploy_config() {
     kr=$(_deploy_cfg_keep_releases "$app")
     t_build=$(deploy_timeout_get "$app" build)
     t_step=$(deploy_timeout_get "$app" step)
-    if [[ "$is_rust" == true ]]; then
+    if [[ "$is_binary" == true ]]; then
         snap=$(_deploy_cfg_bool "$app" predeploy_snapshot false)
         b_mig=$(_deploy_cfg_bool "$app" deploy_migrate true)
         if [[ "$want_json" == "true" ]]; then
             jq -n --arg app "$app" --argjson keep_releases "$kr" --argjson predeploy_snapshot "$snap" \
                 --argjson migrate "$b_mig" --argjson build_timeout "$t_build" --argjson step_timeout "$t_step" \
-                '{app: $app, runtime: "node", framework: "laravel-rust", keep_releases: $keep_releases,
+                --arg framework "$(app_get "$app" node_framework)" \
+                '{app: $app, runtime: "node", framework: $framework, keep_releases: $keep_releases,
                   migrate: $migrate, predeploy_snapshot: $predeploy_snapshot,
                   build_timeout: $build_timeout, step_timeout: $step_timeout}'
             return 0
         fi
-        echo -e "\n${BOLD}Deploy config — ${app}${NC} ${DIM}(Laravel Rust app)${NC}"
+        echo -e "\n${BOLD}Deploy config — ${app}${NC} ${DIM}(${bin_label} app)${NC}"
         echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
         printf "  %-20s %s\n" "keep_releases" "$kr"
         printf "  %-20s %s\n" "migrate" "${b_mig}  (bin/app migrate --force, before the switch)"
         printf "  %-20s %s\n" "predeploy_snapshot" "$snap"
-        printf "  %-20s %s\n" "build_timeout" "${t_build}s  (packages, frontend build and cargo build, each)"
+        printf "  %-20s %s\n" "build_timeout" "${t_build}s  (packages, frontend build and $([[ "$bin_kind" == go ]] && echo "go build" || echo "cargo build"), each)"
         printf "  %-20s %s\n" "step_timeout" "${t_step}s  (every other command)"
         echo -e "  ${DIM}Frontend build, worker, scheduler: cipi app edit ${app} --build=… --queue=on|off --scheduler=on|off${NC}"
         echo ""
@@ -5811,7 +6087,9 @@ _reverb_sync_env() {
     domain=$(app_get "$app" domain)
     host=$(domain_url_host "$domain")
     scheme="http"; pub_port="80"
-    if [[ -d "/etc/letsencrypt/live/$(domain_cert_name "$domain")" ]]; then
+    # Any certificate the app is served with: Let's Encrypt's, a Cloudflare
+    # Origin CA one, one of the operator's own.
+    if app_has_tls "$app"; then
         scheme="https"; pub_port="443"
     fi
 
@@ -5887,9 +6165,11 @@ _app_reverb_enable() {
     app_exists "$app" || { error "App '$app' not found"; exit 1; }
     # A Laravel Rust app has a Reverb server of its own, in its binary; it is
     # run beside the app's slots (cipi-node-switch) instead of by php artisan.
-    local is_rust=false
-    [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && is_rust=true
-    [[ "$is_rust" == false && "$(app_get "$app" custom)" == "true" ]] && { error "Reverb is only for Laravel and Laravel Rust apps"; exit 1; }
+    # A Laravel Go app the same.
+    local is_binary=false bin_kind
+    bin_kind=$(app_binary_kind "$app")
+    [[ -n "$bin_kind" ]] && is_binary=true
+    [[ "$is_binary" == false && "$(app_get "$app" custom)" == "true" ]] && { error "Reverb is only for Laravel, Laravel Rust and Laravel Go apps"; exit 1; }
     parse_args "$@"
     local restart="${ARG_restart_supervisor:-false}"
 
@@ -5920,7 +6200,7 @@ _app_reverb_enable() {
 
     app_set "$app" reverb "true"
     app_set "$app" reverb_port "$port"
-    if [[ "$is_rust" == true ]]; then
+    if [[ "$is_binary" == true ]]; then
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/node.sh"
         _node_state_write "$app"
@@ -5944,20 +6224,25 @@ _app_reverb_enable() {
         warn "'${domain}' is a wildcard: REVERB_HOST was set to $(domain_url_host "$domain")"
         echo -e "  ${DIM}A multi-tenant frontend has to pick its own host at runtime.${NC}"
     fi
-    if [[ ! -d "/etc/letsencrypt/live/$(domain_cert_name "$domain")" ]]; then
+    if ! app_has_tls "$app"; then
         echo -e "  ${DIM}No certificate yet, so REVERB_SCHEME is ${NC}http${DIM} on port 80."
         echo -e "  ${CYAN}cipi ssl install ${app}${NC}${DIM} switches it to wss:// automatically.${NC}"
     fi
     _reverb_ensure_capacity "$restart"
     echo ""
-    if [[ "$is_rust" == true ]]; then
+    if [[ "$is_binary" == true ]]; then
         warn "Laravel calls this server one for local development: a single process, connections and channels in memory."
         echo -e "  ${DIM}It suits one server with a moderate number of clients; every deploy and restart"
         echo -e "  drops the open connections (Echo reconnects). REVERB_* in the .env can point at"
         echo -e "  any other Reverb server instead.${NC}"
-        info "Add the \"reverb\" feature of laravel-rust in Cargo.toml, then: cipi deploy ${app}"
-        echo -e "  ${DIM}The server starts beside the app with that deploy (or, for a release that already"
-        echo -e "  has the feature: ${NC}cipi node restart ${app}${DIM}).${NC}"
+        if [[ "$bin_kind" == "go" ]]; then
+            # reverb:start is a command of every Laravel Go binary: nothing to add to the build.
+            info "The server starts beside the app with the next deploy — or now: cipi node restart ${app}"
+        else
+            info "Add the \"reverb\" feature of laravel-rust in Cargo.toml, then: cipi deploy ${app}"
+            echo -e "  ${DIM}The server starts beside the app with that deploy (or, for a release that already"
+            echo -e "  has the feature: ${NC}cipi node restart ${app}${DIM}).${NC}"
+        fi
     else
         info "Require laravel/reverb in the app, then: cipi deploy ${app}"
     fi
@@ -5972,16 +6257,16 @@ _app_reverb_disable() {
     php_ver=$(app_get "$app" php)
     domain=$(app_get "$app" domain)
     step "Disabling Reverb for '${app}'..."
-    local is_rust=false
-    [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]] && is_rust=true
+    local is_binary=false
+    [[ -n "$(app_binary_kind "$app")" ]] && is_binary=true
     supervisorctl stop "${app}-reverb" 2>/dev/null || true
-    if [[ "$is_rust" == false ]]; then
+    if [[ "$is_binary" == false ]]; then
         _supervisor_remove_program "$app" "${app}-reverb"
         reload_supervisor
     fi
     app_unset "$app" reverb
     app_unset "$app" reverb_port
-    if [[ "$is_rust" == true ]]; then
+    if [[ "$is_binary" == true ]]; then
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/node.sh"
         _node_state_write "$app"
@@ -6001,9 +6286,9 @@ _app_reverb_disable() {
     # Only the two keys Cipi owns are dropped. The credentials stay: they are
     # what a re-enable — or a frontend bundle already built — depends on.
     _env_remove_keys "$envf" REVERB_SERVER_HOST REVERB_SERVER_PORT
-    # Laravel Rust: a restart on the other slot takes the program out of
-    # Supervisor and gives the app the .env it no longer broadcasts from.
-    if [[ "$is_rust" == true && -L "/home/${app}/current" ]]; then
+    # Laravel Rust, Laravel Go: a restart on the other slot takes the program
+    # out of Supervisor and gives the app the .env it no longer broadcasts from.
+    if [[ "$is_binary" == true && -L "/home/${app}/current" ]]; then
         _node_switch "$app" current >/dev/null 2>&1 \
             || warn "The app was not restarted: cipi node restart ${app}"
     fi
@@ -6051,7 +6336,7 @@ _app_reverb_status() {
         # while nginx already serves wss:// — the browser then blocks the
         # connection as mixed content, with nothing in the Reverb log.
         local dom; dom=$(app_get "$app" domain)
-        if [[ -d "/etc/letsencrypt/live/$(domain_cert_name "$dom")" && "$scheme" != "https" ]]; then
+        if app_has_tls "$app" && [[ "$scheme" != "https" ]]; then
             warn "This app has a certificate but REVERB_SCHEME is '${scheme:-unset}'"
             echo -e "  ${DIM}Re-run ${NC}cipi app reverb enable ${app}${DIM} to move it to wss://.${NC}"
         fi
@@ -6547,6 +6832,11 @@ app_clone() {
     local create_args=(--user="$name" --domain="$domain" --repository="$repo" --branch="$branch" --env="$env_label" --php="$php_ver" --engine="$engine")
     if [[ -n "$(app_get "$src" octane)" ]]; then
         create_args+=(--octane=frankenphp)
+    else
+        # The clone runs the PHP files its source runs (cipi php entry): the
+        # same list, or every .php where the source has none.
+        local src_entry; src_entry=$(app_php_entry "$src")
+        create_args+=(--php-entry="${src_entry:-off}")
     fi
 
     info "Cloning '${src}' → '${name}' (${domain})..."

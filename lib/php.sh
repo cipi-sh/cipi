@@ -86,8 +86,94 @@ php_command() {
             # shellcheck source=/dev/null
             source "${CIPI_LIB}/opcache.sh"
             opcache_command "$@" ;;
-        *) error "Use: install remove switch upgrade list opcache"; exit 1 ;;
+        entry)   _php_entry "$@" ;;
+        *) error "Use: install remove switch upgrade list opcache entry"; exit 1 ;;
     esac
+}
+
+# cipi php entry <app>                       what the app runs
+# cipi php entry <app> index.php[,more.php]  PHP runs from these files alone
+# cipi php entry <app> off                   every .php under the document root, as before
+#
+# The list is php_entry in apps.json and a pair of locations in the vhost
+# (common.sh: app_php_entry, app.sh: _create_nginx_vhost_http). nginx is asked
+# before anything is served: a vhost it refuses puts the previous list back.
+_php_entry() {
+    local app="${1:-}"; shift || true
+    [[ -z "$app" || "$app" == --* ]] && { error "Usage: cipi php entry <app> [index.php[,other.php]|off] [--json]"; exit 1; }
+    app_exists "$app" || { error "App '${app}' not found"; exit 1; }
+    local want="" json=false a
+    for a in "$@"; do
+        case "$a" in
+            --json) json=true ;;
+            --*)    error "Unknown option: ${a}"; exit 1 ;;
+            *)      [[ -z "$want" ]] || { error "One list: index.php,admin/tool.php"; exit 1; }; want="$a" ;;
+        esac
+    done
+    local why cur
+    why=$(php_entry_unavailable "$app")
+    cur=$(app_php_entry "$app")
+
+    if [[ -z "$want" ]]; then
+        if [[ "$json" == true ]]; then
+            jq -n --arg app "$app" --arg cur "$cur" --arg why "$why" \
+                '{app: $app, available: ($why == ""), reason: (if $why == "" then null else $why end),
+                  restricted: ($why == "" and $cur != ""), entry: (if $why == "" and $cur != "" then ($cur | split(",")) else [] end)}'
+            return 0
+        fi
+        if [[ -n "$why" ]]; then
+            info "'${app}': ${why}"
+        elif [[ -n "$cur" ]]; then
+            printf "  %-14s ${CYAN}%s${NC}\n" "PHP runs from" "${cur//,/, }  ${DIM}— any other .php under the document root answers 404${NC}"
+            echo -e "  ${DIM}Change: cipi php entry ${app} index.php,other.php — every .php again: cipi php entry ${app} off${NC}"
+        else
+            printf "  %-14s ${CYAN}%s${NC}\n" "PHP runs from" "every .php under the document root"
+            echo -e "  ${DIM}A .php that gets past an upload form runs too. To run index.php alone: cipi php entry ${app} index.php${NC}"
+        fi
+        return 0
+    fi
+
+    [[ -z "$why" ]] || { error "'${app}' has no entry list to set: ${why}"; exit 1; }
+    local new=""
+    if [[ "$want" != "off" && "$want" != "all" && "$want" != "none" ]]; then
+        new=$(php_entry_normalize "$want") || {
+            error "Not a list of entry files: ${want}"
+            echo "  .php files under the document root, comma-separated: index.php,admin/tool.php (ten at most) — or off"
+            exit 1
+        }
+    fi
+    if [[ "$new" == "$cur" ]]; then
+        info "Nothing to change: $([[ -n "$cur" ]] && echo "PHP runs from ${cur//,/, }" || echo "every .php runs")"
+        return 0
+    fi
+    # The files named have to be there, or the site answers 404 on its own
+    # front page: said, not refused — the next deploy may be what brings them.
+    local root missing="" e
+    root="/home/${app}/current/public"
+    [[ "$(app_get "$app" custom)" == "true" ]] && root="/home/${app}/htdocs$(d=$(app_get "$app" docroot); [[ -n "$d" && "$d" != "/" ]] && echo "/${d#/}")"
+    if [[ -n "$new" && -d "$root" ]]; then
+        while IFS= read -r e; do [[ -f "${root}/${e}" ]] || missing+="${e} "; done < <(tr ',' '\n' <<< "$new")
+        [[ -z "$missing" ]] || warn "Not in ${root} now: ${missing% }"
+    fi
+
+    declare -f _create_nginx_vhost >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
+    local domain php_ver
+    domain=$(app_get "$app" domain); php_ver=$(app_get "$app" php)
+    if [[ -n "$new" ]]; then app_set "$app" php_entry "$new"; else app_unset "$app" php_entry; fi
+    _create_nginx_vhost "$app" "$domain" "$php_ver"
+    if ! reload_nginx; then
+        if [[ -n "$cur" ]]; then app_set "$app" php_entry "$cur"; else app_unset "$app" php_entry; fi
+        _create_nginx_vhost "$app" "$domain" "$php_ver" || true
+        reload_nginx || true
+        error "nginx refused the vhost — nothing changed"
+        exit 1
+    fi
+    log_action "PHP ENTRY: ${app} $([[ -n "$new" ]] && echo "$new" || echo off)"
+    if [[ -n "$new" ]]; then
+        success "'${app}': PHP runs from ${new//,/, } — any other .php under the document root answers 404"
+    else
+        success "'${app}': every .php under the document root runs again"
+    fi
 }
 
 # Daily cron + migration hook — idempotent root crontab entry.

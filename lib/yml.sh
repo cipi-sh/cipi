@@ -4031,9 +4031,10 @@ _yml_generate() {
             echo ""
             echo "# Node settings, read by each deploy before the build (needs: cipi yml auto ${app} on)."
             echo "node:"
-            if [[ "$(app_get "$app" node_framework)" == "laravel-rust" ]]; then
-                # A Laravel Rust app: the Node of its frontend build, the build
-                # and the health route. What kind of app it is is not a setting.
+            if [[ -n "$(app_binary_kind "$app")" ]]; then
+                # A Laravel Rust or a Laravel Go app: the Node of its frontend
+                # build, the build and the health route. What kind of app it is
+                # is not a setting.
                 echo "  version: $(app_get "$app" node_version)"
                 echo "  build: $(_yml_q "$(app_get "$app" node_build)")"
                 echo "  health_path: $(_yml_q "$(app_get "$app" node_health)")"

@@ -1223,7 +1223,19 @@ _api_show_versions() {
 # Request (or re-install) the certificate of the API domain and switch the
 # vhost to HTTPS. Returns 1 when certbot fails; the DNS check is the caller's.
 _api_ssl_issue() {
-    local domain="$1"
+    local domain="$1" pre=0 own=false
+    # A certificate of the operator's own (--cert= --key=, --pem-stdin) in
+    # place of Let's Encrypt's; one that is in use is replaced only when told
+    # to (--replace-custom). lib/custom-cert.sh — read only when one is given
+    # or on this server: without one, this is the Let's Encrypt path as it was.
+    if [[ -n "${ARG_cert:-}${ARG_key:-}${ARG_chain:-}${ARG_pem_stdin:-}" \
+        || -s "${CIPI_CUSTOM_CERT_DIR:-/etc/ssl/cipi-custom}/cipi-api/cert.pem" ]]; then
+        own=true
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/custom-cert.sh"
+        panel_custom_cert_before api "$domain" || pre=$?
+        case "$pre" in 1) return 1 ;; 2) return 0 ;; esac
+    fi
     step "Installing SSL for ${domain}..."
     echo ""
     if certbot --nginx -d "${domain}" \
@@ -1232,6 +1244,7 @@ _api_ssl_issue() {
         --agree-tos \
         --register-unsafely-without-email \
         --redirect 2>&1; then
+        [[ "$own" == true ]] && panel_custom_cert_after api 0
         nginx -t 2>&1 && systemctl reload nginx 2>/dev/null || true
         log_action "API SSL INSTALLED: $domain"
         cipi_notify \
@@ -1242,14 +1255,18 @@ _api_ssl_issue() {
         return 0
     fi
     echo ""
+    [[ "$own" == true ]] && panel_custom_cert_after api 1
     error "SSL failed for ${domain}. Check: the name points here, port 80 is open, no Let's Encrypt rate limit."
     echo -e "  ${DIM}Then: cipi api ssl${NC}"
     return 1
 }
 
-# cipi api ssl [--skip-dns-check]
+# cipi api ssl [--skip-dns-check]                               Let's Encrypt
+# cipi api ssl --cert=<file> --key=<file> [--chain=<file>]      a certificate of your own
+# cipi api ssl --pem-stdin                                      the same, on standard input
+# cipi api ssl --replace-custom                                 from one of your own to Let's Encrypt
 api_ssl() {
-    unset ARG_skip_dns_check
+    unset ARG_skip_dns_check ARG_cert ARG_key ARG_chain ARG_pem_stdin ARG_replace_custom
     parse_args "$@"
     [[ ! -f "${CIPI_API_CONFIG}" ]] && { error "API not configured. Run: cipi api <domain>"; exit 1; }
     local domain; domain=$(vault_read api.json | jq -r '.domain')
@@ -1417,6 +1434,8 @@ api_remove() {
     if [[ -n "$domain" ]]; then
         step "SSL..."
         panel_cert_delete "$domain" api
+        # One of the operator's own goes with the API: its key is not left behind.
+        rm -rf "${CIPI_CUSTOM_CERT_DIR:-/etc/ssl/cipi-custom}/cipi-api"
     fi
 
     # The upgrade backups hold the panel .env (APP_KEY) and the token database.
@@ -1721,7 +1740,7 @@ _api_ipwl_write() {
 
 _api_ipwl_public_ip_hint() {
     local ip=""
-    ip=$(curl -s --connect-timeout 3 --max-time 5 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]') || true
+    ip=$(server_public_ip) || true
     if [[ -n "$ip" ]] && _api_ipwl_valid_entry "$ip"; then
         echo "$ip"
     fi

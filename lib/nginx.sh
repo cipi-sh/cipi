@@ -735,6 +735,8 @@ nginx_wildcards_command() {
 #   cipi nginx real-ip status [--json]
 #   cipi nginx real-ip refresh        fetch Cloudflare's ranges again (also every night)
 #   cipi nginx real-ip off [--yes]
+#   cipi nginx real-ip lock [--yes] [--force]    80/443 from Cloudflare only
+#   cipi nginx real-ip unlock                    80/443 open to everyone again
 #
 # A domain proxied by Cloudflare (the orange cloud) reaches nginx from
 # Cloudflare's addresses: the access log, fail2ban, CrowdSec and the app all
@@ -781,7 +783,9 @@ nginx_realip_command() {
         off|disable)          _nginx_realip_disable "$@" ;;
         refresh)              _nginx_realip_refresh "$@" ;;
         status)               _nginx_realip_status "$@" ;;
-        *) error "Use: cipi nginx real-ip cloudflare|off|status|refresh"; exit 1 ;;
+        lock)                 _nginx_realip_lock "$@" ;;
+        unlock)               _nginx_realip_unlock "$@" ;;
+        *) error "Use: cipi nginx real-ip cloudflare|off|status|refresh|lock|unlock"; exit 1 ;;
     esac
 }
 
@@ -835,10 +839,206 @@ _nginx_realip_refresh() {
     _zt_refresh
 }
 
+# ── 80/443 from Cloudflare only (cipi nginx real-ip lock) ─────
+#
+# With a domain behind Cloudflare's proxy a visitor comes through Cloudflare —
+# its WAF, its DDoS protection — and whoever knows the server's address still
+# goes around it: 80 and 443 are open to the world. `cipi zt lock http` closes
+# them to everything but Cloudflare's ranges, and needs the Zero Trust tunnel.
+# This is that lock without the tunnel: the same UFW rules, written by the
+# same function, and the same state (zt.json: lock_http, cf-ips), so that
+# everything that knows of that lock knows of this one — `cipi ssl install`
+# refuses HTTP-01, the firewall's status shows it, a mesh's lock counts it,
+# and the refresh of every night writes the rules again with the ranges of
+# the day. lock_http_by says which command holds it.
+#
+# Off until someone turns it on, and before anything is closed:
+#   - real-ip is on (nginx knows the visitor behind Cloudflare);
+#   - no app or panel renews its certificate over HTTP-01: Let's Encrypt does
+#     not come from Cloudflare, and could not get in any more;
+#   - every name of every app goes through Cloudflare: one that does not
+#     would stop answering;
+#   - Cloudflare's ranges are known: with no list the ports would be closed
+#     to everyone.
+# --force goes on past the second and the third, which only the operator can
+# judge (a name that is not served any more, a certificate left to expire).
+
+_nginx_realip_lock_state() {   # → "<true|false> <real-ip|zero-trust|>"
+    local st on by=""
+    st=$(_zt_state)
+    on=$(jq -r '.lock_http // false' <<< "$st" 2>/dev/null || echo false)
+    if [[ "$on" == "true" ]]; then
+        by=$(jq -r 'if (.lock_http_by // "") == "real-ip" then "real-ip" else "zero-trust" end' <<< "$st" 2>/dev/null || echo zero-trust)
+    else
+        on=false
+    fi
+    echo "${on} ${by}"
+}
+
+# Names that would stop answering: they resolve, and not to Cloudflare. One
+# per line, "name → address".
+_nginx_realip_unproxied() {
+    local name ip
+    {
+        vault_read apps.json 2>/dev/null | jq -r 'to_entries[] | select((.value.suspended // "") != "true") | ([.value.domain] + (.value.aliases // []))[] | strings' 2>/dev/null || true
+        panel_domain api 2>/dev/null || true; echo
+        panel_domain gui 2>/dev/null || true; echo
+    } | awk 'NF && !seen[$0]++' | while IFS= read -r name; do
+        domain_is_wildcard "$name" && continue
+        while IFS= read -r ip; do
+            [[ -n "$ip" ]] || continue
+            ip_is_cloudflare "$ip" || { printf '%s → %s\n' "$name" "$ip"; break; }
+        done < <(dns_resolve_ips "$name")
+    done
+    return 0
+}
+
+# The panels whose certificate is Let's Encrypt's over HTTP-01 (certbot
+# --nginx): one line each. One served with a certificate of the operator's
+# own (cipi api ssl --cert=) renews nothing.
+_nginx_realip_panels_http01() {
+    local p d
+    for p in api gui; do
+        d=$(panel_domain "$p" 2>/dev/null) || continue
+        [[ -n "$d" ]] || continue
+        [[ -s "${CIPI_CUSTOM_CERT_DIR}/cipi-${p}/cert.pem" ]] && continue
+        [[ -d "${CIPI_LE_LIVE}/${d}" ]] && echo "the panel $([[ "$p" == api ]] && echo API || echo GUI) (${d})"
+    done
+    return 0
+}
+
+_nginx_realip_lock() {
+    parse_args "$@"
+    local state by lock lock_by
+    read -r state by <<< "$(_nginx_realip_state)"
+    read -r lock lock_by <<< "$(_nginx_realip_lock_state)"
+    if _zt_enabled 2>/dev/null; then
+        error "Zero Trust is enabled: the lock is its own — cipi zt lock http"
+        exit 1
+    fi
+    if [[ "$state" != "on" || "$by" == "other" ]]; then
+        error "real-ip is not on: cipi nginx real-ip cloudflare first"
+        echo -e "  ${DIM}With 80/443 open to Cloudflare alone, every request comes from Cloudflare: nginx has to be told the visitor behind it.${NC}"
+        exit 1
+    fi
+    if ! command -v ufw >/dev/null 2>&1 || ! ufw status 2>/dev/null | grep -q '^Status: active'; then
+        error "UFW is not active: there is no firewall for the lock to be written in"
+        exit 1
+    fi
+    if _zt_mesh_holds http; then
+        error "80/443 are already closed by the mesh's lock (cipi zt $(_zt_mesh_name) unlock http): it would be opened to Cloudflare"
+        exit 1
+    fi
+    if [[ "$lock" == "true" ]]; then
+        _zt_fetch_ips || true
+        [[ -n "$(_zt_each_cf_cidr)" ]] && _zt_lock_http_cf_ips
+        success "80/443 are already open to Cloudflare only — rules written again ($(_zt_each_cf_cidr | wc -l) ranges)"
+        return 0
+    fi
+
+    local http01 unproxied
+    http01=$(_nginx_realip_panels_http01)
+    if [[ "${ARG_force:-}" == "true" ]]; then
+        warn "--force: certificates that renew over HTTP-01 will not renew, and names outside Cloudflare will stop answering"
+    else
+        # Apps: Zero Trust's own check, and its words.
+        if ! _zt_lock_http_refuse_http01; then
+            echo "  Or a certificate of your own (a Cloudflare Origin certificate, pasted): cipi ssl custom <app> --cert=… --key=…"
+            exit 1
+        fi
+        if [[ -n "$http01" ]]; then
+            error "These still renew their certificate over HTTP-01, which Let's Encrypt cannot reach once 80 is open to Cloudflare only:"
+            printf '%s\n' "$http01" | sed 's/^/    /'
+            echo "  Give each a certificate of your own first (a Cloudflare Origin certificate): cipi api ssl --cert=… --key=…  (cipi gui ssl the same)"
+            echo "  Or pass --force if you accept that those certificates will not renew."
+            exit 1
+        fi
+        step "Checking that every name goes through Cloudflare..."
+        unproxied=$(_nginx_realip_unproxied)
+        if [[ -n "$unproxied" ]]; then
+            error "These names do not go through Cloudflare (DNS only, or another address): they would stop answering"
+            printf '%s\n' "$unproxied" | sed 's/^/    /'
+            echo "  Turn the proxy on for each (the orange cloud), or pass --force if they are not meant to be reached."
+            exit 1
+        fi
+    fi
+
+    step "Fetching Cloudflare's address ranges..."
+    _zt_fetch_ips || true
+    local n; n=$(_zt_each_cf_cidr | wc -l)
+    if [[ "${n:-0}" -lt 1 ]]; then
+        error "Cloudflare's ranges are not known (api.cloudflare.com did not answer, and none are saved): nothing changed"
+        echo -e "  ${DIM}Without the list the lock would close 80/443 to everyone.${NC}"
+        exit 1
+    fi
+    if [[ "${ARG_yes:-}" != "true" ]]; then
+        echo ""
+        echo -e "  ${BOLD}80 and 443 will answer Cloudflare only${NC} (${n} ranges, written again every night)."
+        echo -e "  A request that does not come through Cloudflare — the server's address typed in a browser, a"
+        echo -e "  monitor that calls it directly, Let's Encrypt's HTTP-01 — is dropped. SSH is not touched."
+        echo -e "  Back: ${CYAN}cipi nginx real-ip unlock${NC}"
+        echo ""
+        [[ -t 0 ]] || { error "Pass --yes to lock without a terminal"; exit 1; }
+        confirm "Lock 80/443 to Cloudflare?" || { info "Nothing changed"; return 0; }
+    fi
+    _zt_lock_http_cf_ips
+    # The rules are there, or the ports go back to what they were: a lock that
+    # wrote nothing has closed them to everyone.
+    if ! ufw status 2>/dev/null | grep -q 'cipi-zt-http'; then
+        _zt_unlock_http_apply
+        error "UFW did not take the rules — 80/443 are open as before"
+        exit 1
+    fi
+    local st
+    st=$(_zt_state)
+    st=$(jq '.lock_http = true | .lock_http_mode = "cf-ips" | .lock_http_by = "real-ip"' <<< "$st")
+    _zt_state_write "$st"
+    log_action "NGINX REAL-IP LOCK: 80/443 from Cloudflare only (${n} ranges)"
+    cipi_notify \
+        "Cipi locked HTTP on $(hostname) (Cloudflare only)" \
+        "Ports 80/443 answer Cloudflare's addresses only (cipi nginx real-ip lock). Let's Encrypt HTTP-01 cannot renew: DNS-01, or a certificate of your own.\nBack: cipi nginx real-ip unlock\nTime: $(notify_now)" \
+        zt_lock_http
+    success "80/443 answer Cloudflare only (${n} ranges, written again every night)"
+    echo -e "  ${DIM}Back: cipi nginx real-ip unlock${NC}"
+    if nginx_http3_enabled; then
+        info "HTTP/3 (cipi nginx http3): 443/udp is closed with them — behind Cloudflare, visitors get HTTP/3 from its edge"
+    fi
+}
+
+_nginx_realip_unlock() {
+    parse_args "$@"
+    local lock lock_by
+    read -r lock lock_by <<< "$(_nginx_realip_lock_state)"
+    if [[ "$lock" != "true" ]]; then
+        info "80/443 are not locked"
+        return 0
+    fi
+    if _zt_enabled 2>/dev/null; then
+        error "Zero Trust is enabled: the lock is its own now — cipi zt unlock http"
+        exit 1
+    fi
+    _zt_unlock_http_apply
+    local st
+    st=$(_zt_state)
+    st=$(jq '.lock_http = false | .lock_http_mode = "" | del(.lock_http_by)' <<< "$st")
+    _zt_state_write "$st"
+    log_action "NGINX REAL-IP UNLOCK"
+    if _zt_mesh_holds http; then
+        warn "Cloudflare's lock is off, but the mesh's holds: 80/443 stay closed (cipi zt $(_zt_mesh_name) unlock http)"
+        return 0
+    fi
+    success "80/443 are open to everyone again"
+}
+
 _nginx_realip_disable() {
     parse_args "$@"
     local state by
     read -r state by <<< "$(_nginx_realip_state)"
+    # Locked to Cloudflare, nginx has to keep knowing the visitor behind it.
+    if [[ "$(_nginx_realip_lock_state)" == "true real-ip" ]]; then
+        error "80/443 are locked to Cloudflare (cipi nginx real-ip lock): cipi nginx real-ip unlock first"
+        exit 1
+    fi
     if [[ "$state" == "off" ]]; then
         rm -f "$NGINX_REALIP_CRON"
         info "real-ip is already off"
@@ -897,10 +1097,15 @@ _nginx_realip_json() {
     if systemctl is-active --quiet crowdsec 2>/dev/null || systemctl is-active --quiet fail2ban 2>/dev/null; then
         bans=true
     fi
+    # locked — 80/443 answer Cloudflare only; lock_by — the command that holds
+    # it: "real-ip" (cipi nginx real-ip lock) or "zero-trust" (cipi zt lock http).
+    local lock lock_by
+    read -r lock lock_by <<< "$(_nginx_realip_lock_state)"
     jq -n -c --arg state "$state" --arg by "$by" --argjson ranges "${ranges:-0}" --arg refreshed "$refreshed" \
           --argjson nightly "$([[ -f "$NGINX_REALIP_CRON" || -f "$ZT_CRON" ]] && echo true || echo false)" \
-          --argjson bans "$bans" \
-          '{enabled: ($state == "on"), provider: (if $state == "on" and $by != "other" then "cloudflare" else null end),
+          --argjson bans "$bans" --argjson lock "${lock:-false}" --arg lock_by "${lock_by:-}" \
+          '{locked: $lock, lock_by: (if $lock_by == "" then null else $lock_by end)} +
+           {enabled: ($state == "on"), provider: (if $state == "on" and $by != "other" then "cloudflare" else null end),
             header: (if $state == "on" and $by != "other" then "CF-Connecting-IP" else null end),
             kept_by: (if $by == "" then null else $by end), ranges: $ranges,
             refreshed_at: (if $refreshed == "" then null else $refreshed end), nightly_refresh: $nightly,
@@ -930,7 +1135,15 @@ _nginx_realip_status() {
             printf "  %-14s %b\n" "real-ip" "${GREEN}on${NC} — Cloudflare (CF-Connecting-IP)"
             printf "  %-14s %s\n" "Ranges" "${ranges} trusted${refreshed:+, fetched ${refreshed/T/ }}"
             printf "  %-14s %s\n" "Kept by" "$(case "$by" in zero-trust) echo "Zero Trust (cipi zt)";; both) echo "cipi nginx real-ip and Zero Trust";; *) echo "cipi nginx real-ip";; esac)"
-            printf "  %-14s %s\n" "File" "$ZT_REALIP" ;;
+            printf "  %-14s %s\n" "File" "$ZT_REALIP"
+            local lock lock_by
+            read -r lock lock_by <<< "$(_nginx_realip_lock_state)"
+            if [[ "$lock" == "true" ]]; then
+                printf "  %-14s %b\n" "80/443" "${GREEN}Cloudflare only${NC} — $([[ "$lock_by" == "real-ip" ]] && echo "cipi nginx real-ip unlock opens them" || echo "Zero Trust's lock (cipi zt unlock http)")"
+            else
+                printf "  %-14s %b\n" "80/443" "${DIM}open to everyone${NC} — a visitor who knows this server's address goes around Cloudflare"
+                echo -e "  ${DIM}To let Cloudflare alone in:${NC} ${CYAN}cipi nginx real-ip lock${NC}"
+            fi ;;
     esac
     echo ""
 }

@@ -102,6 +102,7 @@ sudo|Security|Sudo elevation
 su|Security|su to root by cipi
 credentials_show|Security|Server credentials shown or exported (cipi credentials)
 gui_sso|Security|GUI single sign-on configured or disabled
+gui_basicauth|Security|Basic auth in front of the panel turned on or off
 crowdsec_enable|Security|CrowdSec enabled
 crowdsec_disable|Security|CrowdSec disabled
 crowdsec_rescue|Security|CrowdSec rescue token used or rotated

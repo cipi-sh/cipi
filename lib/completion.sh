@@ -341,7 +341,7 @@ _cipi_complete() {
 
         php)
             case $pos in
-                1) sub="list install switch upgrade opcache entry" ;;
+                1) sub="list install switch upgrade opcache"; sub+=" entry" ;;
                 2) case "$w1" in opcache) sub="tune 8.3 8.4 8.5 8.6 --json" ;; entry) sub="$(_cipi_apps)" ;; esac ;;
                 3) [[ "$w1" == opcache && "$w2" == tune ]] && sub="8.3 8.4 8.5 8.6" ;;
             esac ;;
@@ -511,7 +511,7 @@ _cipi_complete() {
                        default-server) sub="status on off" ;;
                        wildcards)      sub="status sync --json" ;;
                        http2|http3)    sub="on off status" ;;
-                       real-ip)        sub="cloudflare status refresh off lock unlock" ;;
+                       real-ip)        sub="cloudflare status refresh off"; sub+=" lock unlock" ;;
                        upgrade)        sub="--yes" ;;
                        show|edit|set|reset) sub="$(_cipi_apps)" ;;
                    esac ;;
@@ -530,10 +530,10 @@ _cipi_complete() {
                        ssl)          sub="--skip-dns-check --cert= --key= --chain= --pem-stdin --replace-custom" ;;
                        token)        sub="list create revoke" ;;
                        ip-whitelist) sub="show add remove set allow-all" ;;
-                       *.*)          sub="--no-ssl --no-token --skip-dns-check --cert= --key= --chain=" ;;
+                       *.*)          sub="--no-ssl --no-token --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
                    esac ;;
                 3) case "$w1" in
-                       move)  sub="--no-ssl --skip-dns-check --cert= --key= --chain=" ;;
+                       move)  sub="--no-ssl --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
                        token) [[ "$w2" == create ]] && sub="--full-access --name= --abilities= --expires=" ;;
                    esac ;;
                 *) [[ "$w1" == token && "$w2" == create ]] && sub="--full-access --name= --abilities= --expires=" ;;
@@ -546,10 +546,10 @@ _cipi_complete() {
                        remove) sub="--force" ;;
                        ssl)    sub="--skip-dns-check --cert= --key= --chain= --pem-stdin --replace-custom" ;;
                        sso)    sub="set status only disable" ;;
-                       *.*)    sub="--no-ssl --skip-dns-check --cert= --key= --chain=" ;;
+                       *.*)    sub="--no-ssl --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
                    esac ;;
                 3) case "$w1" in
-                       move) sub="--no-ssl --skip-dns-check --cert= --key= --chain=" ;;
+                       move) sub="--no-ssl --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
                        sso)  case "$w2" in set) sub="--issuer= --client-id= --client-secret= --label= --domains= --only --scopes=" ;; only) sub="on off" ;; esac ;;
                    esac ;;
                 *) [[ "$w1" == sso && "$w2" == set ]] && sub="--issuer= --client-id= --client-secret= --label= --domains= --only --scopes=" ;;

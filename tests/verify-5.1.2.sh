@@ -240,9 +240,10 @@ grep -q '_app_reverb_enable "\$name"' "${LIB}/app.sh" \
 
 # ── 9. SSL and domain changes re-derive the public endpoint ────
 # 5.5.1: both install paths end in _ssl_installed, which re-syncs Reverb.
-[[ $(grep -c '_ssl_installed "\$app"' "${LIB}/ssl.sh") -eq 2 ]] \
+# 5.25.0: a certificate of your own is the third, and ends there too.
+[[ $(grep -c '_ssl_installed "\$app"' "${LIB}/ssl.sh") -eq 3 ]] \
     && sed -n '/^_ssl_installed()/,/^}/p' "${LIB}/ssl.sh" | grep -q '_reverb_sync_env "\$app"' \
-    && pass "both SSL install paths re-sync Reverb (ws:// → wss://)" \
+    && pass "every SSL install path re-syncs Reverb (ws:// → wss://)" \
     || fail "an SSL install path does not re-sync Reverb"
 grep -q '_reverb_sync_env "\$app"' "${LIB}/app.sh" \
     && pass "a domain change re-syncs Reverb" || fail "domain change does not re-sync Reverb"

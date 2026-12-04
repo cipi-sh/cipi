@@ -287,7 +287,7 @@ grep -q "del(.lock_http_by)" <<< "$(sed -n '/^_zt_lock_http() {$/,/^}/p' "${ROOT
 grep -q '/usr/local/bin/cipi nginx real-ip lock --yes, \\' "${ROOT}/lib/cipi-api-sudoers.sh" && grep -q '/usr/local/bin/cipi nginx real-ip unlock, \\' "${ROOT}/lib/cipi-api-sudoers.sh" && ! grep -q 'real-ip lock --yes --force\|real-ip lock \*' "${ROOT}/lib/cipi-api-sudoers.sh" \
     && pass "sudoers: the panel may lock and unlock — never with --force" || fail "sudoers"
 grep -q 'if (.real_ip.lock_by // "") == "real-ip" then "cipi nginx real-ip lock" else "Zero Trust" end' "${ROOT}/lib/firewall.sh" && pass "cipi firewall status names the lock that holds" || fail "firewall label"
-grep -q 'real-ip)        sub="cloudflare status refresh off lock unlock"' "${ROOT}/lib/completion.sh" && pass "completion" || fail "completion real-ip"
+grep -q 'real-ip)        sub="cloudflare status refresh off"; sub+=" lock unlock"' "${ROOT}/lib/completion.sh" && pass "completion" || fail "completion real-ip"
 
 # ══ #586 — cipi scan and a site uploaded over SFTP ═══════════
 echo "--- #586 the claims"

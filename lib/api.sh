@@ -1223,14 +1223,19 @@ _api_show_versions() {
 # Request (or re-install) the certificate of the API domain and switch the
 # vhost to HTTPS. Returns 1 when certbot fails; the DNS check is the caller's.
 _api_ssl_issue() {
-    local domain="$1" pre=0
+    local domain="$1" pre=0 own=false
     # A certificate of the operator's own (--cert= --key=, --pem-stdin) in
     # place of Let's Encrypt's; one that is in use is replaced only when told
-    # to (--replace-custom). lib/custom-cert.sh.
-    # shellcheck source=/dev/null
-    source "${CIPI_LIB}/custom-cert.sh"
-    panel_custom_cert_before api "$domain" || pre=$?
-    case "$pre" in 1) return 1 ;; 2) return 0 ;; esac
+    # to (--replace-custom). lib/custom-cert.sh — read only when one is given
+    # or on this server: without one, this is the Let's Encrypt path as it was.
+    if [[ -n "${ARG_cert:-}${ARG_key:-}${ARG_chain:-}${ARG_pem_stdin:-}" \
+        || -s "${CIPI_CUSTOM_CERT_DIR:-/etc/ssl/cipi-custom}/cipi-api/cert.pem" ]]; then
+        own=true
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/custom-cert.sh"
+        panel_custom_cert_before api "$domain" || pre=$?
+        case "$pre" in 1) return 1 ;; 2) return 0 ;; esac
+    fi
     step "Installing SSL for ${domain}..."
     echo ""
     if certbot --nginx -d "${domain}" \
@@ -1239,7 +1244,7 @@ _api_ssl_issue() {
         --agree-tos \
         --register-unsafely-without-email \
         --redirect 2>&1; then
-        panel_custom_cert_after api 0
+        [[ "$own" == true ]] && panel_custom_cert_after api 0
         nginx -t 2>&1 && systemctl reload nginx 2>/dev/null || true
         log_action "API SSL INSTALLED: $domain"
         cipi_notify \
@@ -1250,7 +1255,7 @@ _api_ssl_issue() {
         return 0
     fi
     echo ""
-    panel_custom_cert_after api 1
+    [[ "$own" == true ]] && panel_custom_cert_after api 1
     error "SSL failed for ${domain}. Check: the name points here, port 80 is open, no Let's Encrypt rate limit."
     echo -e "  ${DIM}Then: cipi api ssl${NC}"
     return 1
@@ -1430,7 +1435,7 @@ api_remove() {
         step "SSL..."
         panel_cert_delete "$domain" api
         # One of the operator's own goes with the API: its key is not left behind.
-        rm -rf "${CIPI_CUSTOM_CERT_DIR:?}/cipi-api"
+        rm -rf "${CIPI_CUSTOM_CERT_DIR:-/etc/ssl/cipi-custom}/cipi-api"
     fi
 
     # The upgrade backups hold the panel .env (APP_KEY) and the token database.

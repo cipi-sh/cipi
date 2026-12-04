@@ -411,7 +411,7 @@ o=$(PN '_api_create_nginx_vhost other.example.com; _api_ssl_issue other.example.
     && pass "…to a name a wildcard certificate of your own still covers: it is put back on the new vhost, and Let's Encrypt is not asked" || fail "move wildcard: rc=${rc} ${o}"
 o=$(PN '_api_create_nginx_vhost x.example.com; ARG_cert="$1"; ARG_key="$2"; _api_ssl_issue x.example.com' "$P/wild.pem" "$P/wild.key"); rc=$?
 [[ $rc -eq 0 ]] && grep -q 'server_name x.example.com;' "$SITES/cipi-api" && grep -q 'listen 443 ssl;' "$SITES/cipi-api" && pass "cipi api <domain> --cert= --key= (and move): the same step installs it at setup" || fail "setup with cert: ${o}"
-grep -q 'rm -rf "${CIPI_CUSTOM_CERT_DIR:?}/cipi-api"' "${ROOT}/lib/api.sh" && grep -q 'rm -rf "${CIPI_CUSTOM_CERT_DIR:?}/cipi-gui"' "${ROOT}/lib/gui.sh" && pass "cipi api remove and cipi gui remove take theirs away" || fail "panel remove"
+grep -q 'rm -rf "${CIPI_CUSTOM_CERT_DIR:-/etc/ssl/cipi-custom}/cipi-api"' "${ROOT}/lib/api.sh" && grep -q 'rm -rf "${CIPI_CUSTOM_CERT_DIR:-/etc/ssl/cipi-custom}/cipi-gui"' "${ROOT}/lib/gui.sh" && pass "cipi api remove and cipi gui remove take theirs away" || fail "panel remove"
 o=$(PN 'ARG_cert=x; panel_dns_check api.example.com'); [[ "$o" == *"DNS check skipped: a certificate of your own"* ]] && o=$(PN 'panel_dns_check api.example.com'; echo "rc=$?") && [[ "$o" == *"points to 192.0.2.99"*"rc=1" ]] \
     && pass "the DNS check is skipped only when a certificate is given: Let's Encrypt still needs the name to point here" || fail "dns check: ${o}"
 

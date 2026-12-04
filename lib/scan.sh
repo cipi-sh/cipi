@@ -237,29 +237,28 @@ _scan_upload_paths_cfg() {   # <app>
 
 # Upload dirs only — the tree that is supposed to change at runtime: the
 # ones Cipi knows of, and the ones named for the app.
-_scan_upload_paths() {
-    { _scan_upload_paths_builtin "$1"; _scan_upload_paths_cfg "$1"; } | awk 'NF && !seen[$0]++'
-}
-
-_scan_upload_paths_builtin() {
+_scan_upload_paths() {   # <app> [builtin] — builtin: without the folders named with cipi scan paths
     # home on a line of its own: in one `local`, "${app}" is read before app
     # is set — and was the caller's variable of that name, where it had one.
-    local app="$1" home custom
+    local app="$1" only="${2:-}" home custom
     home="/home/${app}"
     custom=$(app_get "$app" custom 2>/dev/null || echo "")
-    # WordPress in releases: the uploads are in shared/ (classic, or Bedrock's web/app).
-    if [[ "$(app_framework "$app" 2>/dev/null || true)" == "wordpress" ]]; then
-        [[ -d "${home}/shared/wp-content/uploads" ]] && printf '%s\n' "${home}/shared/wp-content/uploads"
-        [[ -d "${home}/shared/web/app/uploads" ]] && printf '%s\n' "${home}/shared/web/app/uploads"
-        return 0
-    fi
-    if [[ "$custom" == "true" ]]; then
-        [[ -d "${home}/htdocs/wp-content/uploads" ]] && printf '%s\n' "${home}/htdocs/wp-content/uploads"
-        [[ -d "${home}/htdocs/storage/app" ]] && printf '%s\n' "${home}/htdocs/storage/app"
-        return 0
-    fi
-    [[ -d "${home}/shared/storage/app" ]] && printf '%s\n' "${home}/shared/storage/app"
+    {
+        # WordPress in releases: the uploads are in shared/ (classic, or Bedrock's web/app).
+        if [[ "$(app_framework "$app" 2>/dev/null || true)" == "wordpress" ]]; then
+            [[ -d "${home}/shared/wp-content/uploads" ]] && printf '%s\n' "${home}/shared/wp-content/uploads"
+            [[ -d "${home}/shared/web/app/uploads" ]] && printf '%s\n' "${home}/shared/web/app/uploads"
+        elif [[ "$custom" == "true" ]]; then
+            [[ -d "${home}/htdocs/wp-content/uploads" ]] && printf '%s\n' "${home}/htdocs/wp-content/uploads"
+            [[ -d "${home}/htdocs/storage/app" ]] && printf '%s\n' "${home}/htdocs/storage/app"
+        else
+            [[ -d "${home}/shared/storage/app" ]] && printf '%s\n' "${home}/shared/storage/app"
+        fi
+        # The folders the operator named, after the ones Cipi knows.
+        [[ "$only" == "builtin" ]] || _scan_upload_paths_cfg "$app" || true
+    } | awk 'NF && !seen[$0]++'
 }
+_scan_upload_paths_builtin() { _scan_upload_paths "$1" builtin; }
 
 # Errors from the hash pass. mktemp rather than a PID-predictable name under a
 # world-writable /tmp: root truncating a file an app user planted there first is

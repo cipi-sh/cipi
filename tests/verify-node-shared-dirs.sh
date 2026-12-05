@@ -7,8 +7,8 @@
 #    node.json, previews;
 #  - the recipe, with a real Deployer: files survive a deploy, a directory
 #    shared for the first time starts with the live release's files, and
-#    without the setting nothing changes. Needs php, git and a Deployer phar —
-#    `dep` in PATH or DEP=/path/to/deployer.phar; skipped without.
+#    without the setting nothing changes. Needs php, git and Deployer —
+#    /usr/local/bin/dep or CIPI_TEST_DEP=/path/to/deployer.phar; skipped without.
 # Run from repo root: bash tests/verify-node-shared-dirs.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -133,9 +133,9 @@ grep -q 'PREVIEW_ARGS+=(--shared-dirs="$v")' "${LIB}/preview.sh" && pass "a prev
 
 echo "--- the recipe"
 grep -q "run('cd {{release_path}} && sudo -n /usr/local/bin/cipi yml node-sync" "${LIB}/deployer/node.php" && pass "what node-sync refuses is shown: the command does not start with sudo" || fail "node-sync behind Deployer's sudo prompt"
-DEP="${DEP:-$(command -v dep || true)}"
+DEP=""; for c in /usr/local/bin/dep "${CIPI_TEST_DEP:-}"; do [[ -n "$c" && -f "$c" ]] && DEP="$c" && break; done
 if [[ -z "$DEP" ]] || ! command -v php >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
-    echo "  (skipped: needs php, git and Deployer — DEP=/path/to/deployer.phar)"
+    echo "  (skipped: needs php, git and Deployer — CIPI_TEST_DEP=/path/to/deployer.phar)"
 else
     D="${TMP}/dep"; R="${TMP}/repo"; mkdir -p "${D}/.deployer" "${D}/shared" "$R"; echo 'A=1' > "${D}/shared/.env"
     g() { git -C "$R" -c user.name=t -c user.email=t@t.test "$@" >/dev/null 2>&1; }
@@ -166,5 +166,6 @@ else
     [[ ! -L "${D}/current/media" && -f "${D}/shared/media/photo.jpg" ]] && pass "no longer shared: the files stay in ~/shared" || fail "unshare"
 fi
 
-echo; echo "OK: ${PASS}  FAIL: ${FAIL}"
+echo ""
+echo "=== ${PASS} passed, ${FAIL} failed ==="
 [[ $FAIL -eq 0 ]]

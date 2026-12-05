@@ -420,6 +420,8 @@ app_create() {
             error "--node cannot be combined with --custom or --octane"; exit 1; }
         _node_resolve_create_opts || exit 1
         app_type="node"
+    elif [[ -n "${ARG_shared_dirs:-}" ]]; then
+        error "--shared-dirs is for Node apps (--node=spa|static|ssr)"; exit 1
     fi
     # --php-entry: the PHP files the app runs (cipi php entry) — a list, or
     # off. Laravel and custom apps have one to set; the others do not.
@@ -1058,6 +1060,7 @@ ENV
             --arg php "$php_ver" --arg wt "$webhook_token" --arg mode "$NODE_OPT_MODE" \
             --arg ver "$NODE_OPT_VERSION" --arg fw "$NODE_OPT_FRAMEWORK" --arg build "$NODE_OPT_BUILD" \
             --arg start "$NODE_OPT_START" --arg output "$NODE_OPT_OUTPUT" --arg health "$NODE_OPT_HEALTH" \
+            --arg shared "${NODE_OPT_SHARED:-}" \
             --arg ports "$node_ports" --arg created "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '
             {user: $user, domain: $domain, aliases: [], repository: $repo, branch: $branch, env: $env, php: $php,
              custom: true, runtime: "node", node_mode: $mode, node_version: $ver, node_build: $build,
@@ -1065,7 +1068,8 @@ ENV
             + (if $fw != "" then {node_framework: $fw} else {} end)
             + (if $mode == "ssr" then {node_start: $start, node_health: $health,
                                         node_ports: ($ports | split(" ") | map(tonumber))}
-               else {node_output: $output} end)')"
+               else {node_output: $output} end)
+            + (if $shared != "" then {node_shared_dirs: $shared} else {} end)')"
         if [[ "$is_rust" == true ]]; then
             # The worker and the scheduler; migrations on deploy only with a
             # database; and an hour for the first release build of every crate.
@@ -1755,6 +1759,7 @@ app_show() {
         else
             printf "  %-14s ${CYAN}%s${NC}\n" "Output" "$(app_get "$app" node_output)"
         fi
+        [[ -n "$(app_get "$app" node_shared_dirs)" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "Shared dirs" "$(app_get "$app" node_shared_dirs)"
     else
         printf "  %-14s ${CYAN}%s${NC}\n" "Runtime" "PHP-FPM"
     fi
@@ -2352,9 +2357,12 @@ app_edit() {
         changed=true
     fi
 
-    if [[ -n "${ARG_build:-}${ARG_start:-}${ARG_output:-}${ARG_health_path:-}${ARG_node_version:-}" \
+    if [[ -n "${ARG_build:-}${ARG_start:-}${ARG_output:-}${ARG_health_path:-}${ARG_node_version:-}${ARG_shared_dirs+x}" \
           || ( -n "${ARG_node:-}" && "${ARG_node}" != "true" ) ]]; then
-        [[ "$(app_get "$app" runtime)" == "node" ]] || { error "--build/--start/--output/--health-path/--node-version/--node are for Node apps"; exit 1; }
+        [[ "$(app_get "$app" runtime)" == "node" ]] || { error "--build/--start/--output/--health-path/--node-version/--shared-dirs/--node are for Node apps"; exit 1; }
+        if [[ -n "${ARG_shared_dirs+x}" && -n "$(app_binary_kind "$app")" ]]; then
+            error "--shared-dirs is not for $(binary_label "$(app_binary_kind "$app")") apps: storage/ is shared already"; exit 1
+        fi
         if [[ "$(app_get "$app" node_framework)" == "laravel-rust" && ( -n "${ARG_start:-}${ARG_output:-}" || -n "${ARG_node:-}" ) ]]; then
             error "'${app}' is a Laravel Rust app: --node, --start and --output do not apply (it starts the binary Cipi builds)."
             echo "  It takes --build, --health-path, --node-version, --queue, --scheduler and --rust-bin."
@@ -2368,6 +2376,15 @@ app_edit() {
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/node.sh"
         local nmode; nmode=$(app_get "$app" node_mode)
+        # Against the mode and the output this command leaves the app with, and
+        # before anything is written.
+        local nshared nshared_old nshared_out=""
+        [[ "${ARG_shared_dirs:-}" != "true" ]] || { error "--shared-dirs needs a value: --shared-dirs=media (none: nothing shared)"; exit 1; }
+        nshared_old=$(app_get "$app" node_shared_dirs)
+        if [[ "${ARG_node:-$nmode}" != "ssr" ]]; then
+            nshared_out="${ARG_output:-$(app_get "$app" node_output)}"; nshared_out="${nshared_out:-dist}"
+        fi
+        nshared=$(_node_shared_dirs_clean "${ARG_shared_dirs-$nshared_old}" "$nshared_out") || exit 1
         if [[ -n "${ARG_node:-}" && "${ARG_node}" != "$nmode" ]]; then
             _node_valid_mode "${ARG_node}" || { error "--node must be spa, static or ssr"; exit 1; }
             if [[ "${ARG_node}" == "ssr" ]]; then
@@ -2398,6 +2415,15 @@ app_edit() {
         if [[ -n "${ARG_health_path:-}" ]]; then
             _node_valid_health "${ARG_health_path}" || { error "Invalid --health-path"; exit 1; }
             app_set "$app" node_health "${ARG_health_path}"; success "Health path → ${ARG_health_path}"
+        fi
+        if [[ -n "${ARG_shared_dirs+x}" ]]; then
+            if [[ -n "$nshared" ]]; then app_set "$app" node_shared_dirs "$nshared"; else app_unset "$app" node_shared_dirs; fi
+            success "Shared directories → ${nshared:-none}"
+            local nsd
+            while IFS= read -r nsd; do
+                [[ -z "$nsd" || ",${nshared}," == *",${nsd},"* ]] \
+                    || info "${nsd} is no longer shared: its files stay in /home/${app}/shared/${nsd}, new releases do not link them"
+            done <<< "${nshared_old//,/$'\n'}"
         fi
         if [[ -n "${ARG_node_version:-}" ]]; then
             _node_valid_major "${ARG_node_version}" || { error "--node-version must be an even (LTS) major such as 22 or 24"; exit 1; }

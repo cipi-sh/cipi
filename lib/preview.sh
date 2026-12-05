@@ -154,6 +154,7 @@ _preview_create_args() {   # <src> <name> <host> <branch> <db mode>
             else
                 v=$(app_get "$src" node_output); [[ -n "$v" ]] && PREVIEW_ARGS+=(--output="$v")
             fi
+            v=$(app_get "$src" node_shared_dirs); [[ -n "$v" ]] && PREVIEW_ARGS+=(--shared-dirs="$v")
             # A Node app has a database only when one was made with it.
             if [[ "$db_mode" != "none" && -n "$engine" ]]; then PREVIEW_ARGS+=(--db="$name" --engine="$engine"); else PREVIEW_ARGS+=(--no-db); fi ;;
         *) return 1 ;;

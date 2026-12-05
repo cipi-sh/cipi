@@ -740,7 +740,7 @@ class Validator:
         m = self.expect_map(node, "node")
         if m is None:
             return {}
-        self.unknown_keys(m, {"framework", "mode", "version", "build", "start", "output", "health_path"}, "node")
+        self.unknown_keys(m, {"framework", "mode", "version", "build", "start", "output", "health_path", "shared_dirs"}, "node")
         out = {}
         if "framework" in m:
             fw = self.as_str(m["framework"], "node.framework")
@@ -797,6 +797,28 @@ class Validator:
                     self.err("node.health_path", "must be a path such as / or /api/health")
                 else:
                     out["health_path"] = h
+        if "shared_dirs" in m:
+            lst = self.expect_list(m["shared_dirs"], "node.shared_dirs")
+            if lst is not None:
+                # One string, as apps.json has it. What overlaps what is
+                # checked with the app's output (_node_shared_dirs_clean).
+                dirs = []
+                for i, d in enumerate(lst):
+                    p = "node.shared_dirs[%d]" % i
+                    d = self.as_str(d, p)
+                    if d is None:
+                        continue
+                    d = d.rstrip("/")
+                    segs = d.split("/")
+                    if (not NODE_OUTPUT_RE.match(d) or ".." in d or "//" in d or "." in segs
+                            or d in (".next", ".nuxt", ".output")
+                            or any(sg in (".ssh", "node_modules") or sg.startswith((".git", ".env")) for sg in segs)):
+                        self.err(p, "a directory inside the repository that the app writes to, e.g. media")
+                    else:
+                        dirs.append(d)
+                if len(lst) > 10:
+                    self.err("node.shared_dirs", "at most 10 directories")
+                out["shared_dirs"] = ",".join(dirs)
         return out
 
     # ── nginx routes (lib/routes.sh)
@@ -2541,6 +2563,13 @@ _yml_node_sync_cmd() {
     want=$(_node_desired_from_yml "$app" "$(jq -c '.data.node' <<< "$result")") || exit 1
     local ver; ver=$(jq -r '.node_version' <<< "$want")
     node_is_installed "$ver" || { error "[cipi.yml] node.version ${ver} is not installed on this server — run: cipi node install ${ver}"; exit 1; }
+    # A recipe written before shared directories would build and publish
+    # without linking them, and the files written to this release would go with it.
+    # Looked at on every deploy, not only on the one that changes the setting.
+    if [[ -n "$(jq -r '.node_shared_dirs' <<< "$want")" ]] \
+        && ! grep -qE "^ +'node:shared'," <<< "$(app_read "$app" "/home/${app}/.deployer/deploy.php" || true)"; then
+        error "[cipi.yml] node.shared_dirs needs the current deploy recipe — run once: cipi app edit ${app} --shared-dirs=$(jq -r '.node_shared_dirs' <<< "$want")"; exit 1
+    fi
     local changes; changes=$(_node_desired_diff "$app" "$want")
     [[ -n "$changes" ]] || return 0
 
@@ -2552,7 +2581,7 @@ _yml_node_sync_cmd() {
         app_set_json "$app" node_ports "$(jq -nc --arg p "$ports" '$p | split(" ") | map(tonumber)')"
     fi
     local k v
-    for k in node_mode node_version node_build node_start node_output node_health node_framework; do
+    for k in node_mode node_version node_build node_start node_output node_health node_framework node_shared_dirs; do
         v=$(jq -r --arg k "$k" '.[$k] // ""' <<< "$want")
         if [[ -n "$v" ]]; then app_set "$app" "$k" "$v"; else app_unset "$app" "$k"; fi
     done
@@ -4053,6 +4082,11 @@ _yml_generate() {
             else
                 echo "  output: $(_yml_q "$(app_get "$app" node_output)")"
             fi
+            local nshared; nshared=$(app_get "$app" node_shared_dirs)
+            if [[ -n "$nmode" && -n "$nshared" ]]; then
+                echo "  shared_dirs:"
+                local sd; while IFS= read -r sd; do echo "    - $(_yml_q "$sd")"; done <<< "${nshared//,/$'\n'}"
+            fi
         fi
 
         # ── deploy branch, recipe options (cipi app deploy-config) + post-deploy steps
@@ -4522,6 +4556,7 @@ proxies:
 #   start: npx next start -H 127.0.0.1   # ssr: runs without a shell
 #   health_path: /         # ssr: must answer below 500 before nginx switches
 #   output: dist           # spa/static: the directory nginx serves
+#   shared_dirs: [media]   # what the app writes to (uploads): kept in ~/shared, linked into every release
 
 # Backup strategy for this app. Profile names must be ${app} or ${app}-*.
 backup:

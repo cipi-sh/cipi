@@ -2,7 +2,8 @@
 namespace Deployer;
 require 'recipe/common.php';
 
-// Node frontend app (cipi app create --node=spa|static|ssr): releases, shared .env,
+// Node frontend app (cipi app create --node=spa|static|ssr): releases, shared .env
+// and the directories the app writes to (--shared-dirs),
 // dependency install from the lockfile, build, then
 //   spa/static — nginx serves the build output from `current`;
 //   ssr        — cipi-node-switch starts the release on the idle blue/green slot
@@ -45,7 +46,9 @@ host('localhost')
 // anything is installed or built, so this commit builds with its own settings.
 task('node:config', function () {
     if (test('sudo -n -l /usr/local/bin/cipi yml node-sync __CIPI_APP_USER__ {{release_path}} >/dev/null 2>&1')) {
-        run('sudo -n /usr/local/bin/cipi yml node-sync __CIPI_APP_USER__ {{release_path}}');
+        // Not sudo first: Deployer takes a command that starts with it and fails for one
+        // that wants a password, asks for it, and what Cipi said is never shown.
+        run('cd {{release_path}} && sudo -n /usr/local/bin/cipi yml node-sync __CIPI_APP_USER__ {{release_path}}');
     }
     if (test('[ -f {{deploy_path}}/.deployer/node.json ]')) {
         $cfg = json_decode(run('cat {{deploy_path}}/.deployer/node.json'), true);
@@ -59,8 +62,36 @@ task('node:config', function () {
             if (preg_match('#^[A-Za-z0-9_.][A-Za-z0-9._/-]{0,120}$#', (string) ($cfg['output'] ?? ''))) {
                 set('cipi_node_output', $cfg['output']);
             }
+            $dirs = array_filter(explode(',', (string) ($cfg['shared_dirs'] ?? '')), 'strlen');
+            foreach ($dirs as $dir) {
+                if (!preg_match('#^[A-Za-z0-9_.][A-Za-z0-9._/-]{0,120}$#', $dir) || strpos($dir, '..') !== false) {
+                    throw new \RuntimeException('Invalid shared directory in node.json: ' . $dir);
+                }
+            }
+            set('shared_dirs', array_values($dirs));
         }
     }
+});
+
+// Directories the app writes to while it runs (--shared-dirs, node.shared_dirs):
+// deploy:shared again, now that node:config has read which — it ran in
+// deploy:prepare, before this release's cipi.yml was looked at. A directory
+// shared for the first time starts with the files of the live release: what
+// was uploaded there is in no checkout.
+task('node:shared', function () {
+    if (!get('shared_dirs')) {
+        return;
+    }
+    foreach (get('shared_dirs') as $dir) {
+        $live = '{{deploy_path}}/current/' . $dir;
+        $shared = '{{deploy_path}}/shared/' . $dir;
+        if (!test("[ -e $shared ]") && test("[ -d $live ] && [ ! -L $live ]")) {
+            // Whole or not at all: a copy that stops halfway is not taken for the directory.
+            run("mkdir -p $(dirname $shared) && rm -rf $shared.cipi-tmp && cp -a $live $shared.cipi-tmp && mv $shared.cipi-tmp $shared");
+            writeln("<info>$dir: files of the live release copied to shared/$dir</info>");
+        }
+    }
+    invoke('deploy:shared');
 });
 
 // After `current` moved: nginx follows a mode or output change from cipi.yml.
@@ -145,6 +176,7 @@ desc('Deploy a Node frontend app');
 task('deploy', [
     'deploy:prepare',
     'node:config',
+    'node:shared',
     'node:install',
     'node:build',
     'node:verify',

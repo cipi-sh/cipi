@@ -1723,7 +1723,7 @@ _update_apps_public() {
             octane, octane_port, reverb, reverb_port, horizon, schedule, node_build,
             cloned_from, predeploy_snapshot, limits, ini, health_url, health_expect,
             ssl_dns_provider, backup_profiles, search, databases, page_cache,
-            runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports,
+            runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports, node_shared_dirs,
             framework,
             preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on")
         })

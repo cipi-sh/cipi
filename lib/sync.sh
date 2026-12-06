@@ -1399,7 +1399,13 @@ _sync_update_app() {
         fi
         sed -i "s|/usr/bin/php[0-9]\.[0-9]|/usr/bin/php${php_ver}|g" "/etc/supervisor/conf.d/${app}.conf" 2>/dev/null
         reload_supervisor
-        crontab -u "$app" -l 2>/dev/null | sed "s|php${cur_php}|php${php_ver}|g" | crontab -u "$app" -
+        # An app with no crontab (a custom app): crontab -l fails, and under
+        # pipefail the whole pipeline did too — the import stopped there, with
+        # the apps after this one not imported (as cipi app edit --php did).
+        local cron_now=""
+        if cron_now=$(crontab -u "$app" -l 2>/dev/null); then
+            sed "s|php${cur_php}|php${php_ver}|g" <<< "$cron_now" | crontab -u "$app" -
+        fi
         # The app's own files, edited as the app's user.
         app_sed "$app" "${home}/.bashrc" "s|php${cur_php}|php${php_ver}|g" 2>/dev/null
         app_sed "$app" "${home}/.deployer/deploy.php" \
@@ -1410,7 +1416,10 @@ _sync_update_app() {
         if ! grep -q "bin/composer" <<< "$dp_now"; then
             app_sed "$app" "${home}/.deployer/deploy.php" "/set('bin\/php'/a set('bin/composer', '/usr/bin/php${php_ver} /usr/local/bin/composer');" 2>/dev/null
         fi
-        app_sed "$app" "${home}/shared/.env" "s|^CIPI_PHP_VERSION=.*|CIPI_PHP_VERSION=${php_ver}|" 2>/dev/null
+        # A custom app has no shared/.env.
+        if [[ -f "${home}/shared/.env" ]]; then
+            app_sed "$app" "${home}/shared/.env" "s|^CIPI_PHP_VERSION=.*|CIPI_PHP_VERSION=${php_ver}|" 2>/dev/null
+        fi
         success "PHP → ${php_ver}"
     fi
 

@@ -971,7 +971,7 @@ class Validator:
         self.unknown_keys(m, {"post", "post_on_failure", "keep_releases", "migrate",
                               "optimize", "storage_link", "queue_restart",
                               "horizon_terminate", "extra_artisan", "predeploy_snapshot",
-                              "build_timeout", "step_timeout",
+                              "build_timeout", "step_timeout", "shared_dirs",
                               "snapshot", "node_build", "branch"}, "deploy")
         out = {"post_on_failure": "warn", "post": []}
 
@@ -1026,6 +1026,34 @@ class Validator:
                 b = self.as_bool(m[key], "deploy." + key)
                 if b is not None:
                     out["predeploy_snapshot"] = b
+        # What the app writes beyond what its type shares (cipi app edit
+        # --shared-dirs): one string, as apps.json has it. What overlaps what
+        # is checked against the app's type at plan time (shared_dirs_clean).
+        if "shared_dirs" in m:
+            sd = m["shared_dirs"]
+            if sd is False or sd == "" or sd == []:
+                out["shared_dirs"] = ""
+            else:
+                lst = self.expect_list(sd, "deploy.shared_dirs")
+                if lst is not None:
+                    dirs = []
+                    for i, d in enumerate(lst):
+                        p = "deploy.shared_dirs[%d]" % i
+                        d = self.as_str(d, p)
+                        if d is None:
+                            continue
+                        d = d.strip().rstrip("/")
+                        if d.startswith("./"):
+                            d = d[2:]
+                        segs = d.split("/")
+                        if (not NODE_OUTPUT_RE.match(d) or ".." in d or "//" in d or "." in segs or d.startswith(".")
+                                or any(sg in (".ssh", "node_modules", "vendor") or sg.startswith((".git", ".env")) for sg in segs)):
+                            self.err(p, "a directory inside the repository that the app writes to, e.g. public/uploads")
+                        else:
+                            dirs.append(d)
+                    if len(lst) > 10:
+                        self.err("deploy.shared_dirs", "at most 10 directories")
+                    out["shared_dirs"] = ",".join(dirs)
         # The asset build of a Laravel app (cipi app deploy-config --node-build):
         # it runs inside the recipe, after composer install and before the
         # release goes live. false or "" removes it.
@@ -2223,6 +2251,26 @@ _yml_build_plan() {
         fi
     fi
 
+    # ── shared directories beyond the type's (cipi app edit --shared-dirs).
+    # A Node app declares its own as node.shared_dirs; a custom app has none.
+    if echo "$_YML_DATA" | jq -e '.deploy | has("shared_dirs")' &>/dev/null; then
+        local sd_kind sd_want sd_clean sd_cur
+        sd_kind=$(shared_kind_of_app "$app")
+        sd_want=$(echo "$_YML_DATA" | jq -r '.deploy.shared_dirs // ""')
+        case "$sd_kind" in
+            node)   _YML_BLOCKERS+=("deploy.shared_dirs is for apps with PHP's recipes — '${app}' is a Node app: declare them as node.shared_dirs") ;;
+            custom) _YML_BLOCKERS+=("deploy.shared_dirs is declared, but '${app}' is a custom app — it has no releases") ;;
+            *)
+                if sd_clean=$(shared_dirs_clean "$sd_kind" "$sd_want" "$(app_get "$app" docroot)" 2>&1); then
+                    sd_cur=$(app_get "$app" shared_dirs)
+                    [[ "$sd_clean" != "$sd_cur" ]] \
+                        && _YML_ACTIONS+=("shared-dirs||shared directories: ${sd_clean:-only what the type shares} — from the next deploy")
+                else
+                    _YML_BLOCKERS+=("deploy.shared_dirs: $(printf '%s' "$sd_clean" | sed 's/\x1b\[[0-9;]*m//g; s/^\[ERROR\] //' | head -n 1)")
+                fi ;;
+        esac
+    fi
+
     # ── force HTTPS (cipi ssl force). Only ever turned on from the file: no
     # cipi command turns the redirect back off, so a 'false' against an app
     # already forced is refused instead of silently ignored.
@@ -3207,6 +3255,15 @@ _yml_apply_action() {
             _create_deployer_config_for_app "$app"
             log_action "DEPLOY-CONFIG UPDATED (cipi.yml): ${app} ${pairs}"
             ;;
+        shared-dirs)
+            # Same checks as cipi app edit --shared-dirs; the recipe reads the list at each deploy.
+            local sdl; sdl=$(echo "$_YML_DATA" | jq -r '.deploy.shared_dirs // ""')
+            sdl=$(shared_dirs_clean "$(shared_kind_of_app "$app")" "$sdl" "$(app_get "$app" docroot)") || return 1
+            step "shared directories ${sdl:-(only what the type shares)}"
+            if [[ -n "$sdl" ]]; then app_set "$app" shared_dirs "$sdl"; else app_unset "$app" shared_dirs; fi
+            _deployer_shared_hook "$app"
+            log_action "SHARED DIRS (cipi.yml): ${app} ${sdl:-none}"
+            ;;
         node-build)
             # Same checks and the same script as cipi app deploy-config --node-build.
             local nb; nb=$(echo "$_YML_DATA" | jq -r '.deploy.node_build // ""')
@@ -4119,6 +4176,16 @@ _yml_generate() {
             echo "  # Seconds: the frontend build (60-3600), and every other command of the deploy (60-1800)."
             echo "  build_timeout: $(_yml_deploy_timeout "$app" build)"
             echo "  step_timeout: $(_yml_deploy_timeout "$app" step)"
+            if declare -f shared_kind_of_app >/dev/null && [[ "$(shared_kind_of_app "$app")" != "node" ]]; then
+                local gsd; gsd=$(app_get "$app" shared_dirs)
+                echo "  # What the app writes beyond what its type shares, kept in ~/shared:"
+                if [[ -n "$gsd" ]]; then
+                    echo "  shared_dirs:"
+                    local gd; while IFS= read -r gd; do echo "    - $(_yml_q "$gd")"; done <<< "${gsd//,/$'\n'}"
+                else
+                    echo "  # shared_dirs: [public/uploads]"
+                fi
+            fi
             if [[ "$is_node_rt" != true ]]; then
                 local nbuild; nbuild=$(app_get "$app" node_build)
                 echo "  # Asset build (npm, Vite…): runs inside the deploy, after composer install"
@@ -4477,6 +4544,7 @@ deploy:
   # node_build: "npm ci && npm run build"   # asset build, before the release goes live
   # build_timeout: 1800       # seconds the frontend build may run (60-3600)
   # step_timeout: 300         # seconds every other command may run (60-1800)
+  # shared_dirs: [public/uploads]   # what the app writes beyond its type's (storage/, var/log…), kept in ~/shared
   post:
     - artisan cache:clear
     - artisan scout:import --force

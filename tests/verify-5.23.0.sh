@@ -720,7 +720,7 @@ e=$(RSL 'rust_env blog blog.test production base64:K')
 [[ "$(RSL 'rust_bool on; rust_bool OFF; rust_bool yes; rust_bool 0' | paste -sd' ' -)" == "true false true false" ]] && ! RSL 'rust_bool maybe' >/dev/null && pass "on|off values" || fail "rust_bool"
 echo '{"blog":{"rust_scheduler":true,"node_framework":"laravel-rust"}}' > "$F/apps.json"
 RSL 'app_get() { vault_read | jq -r --arg a "$1" --arg k "$2" ".[\$a][\$k] // empty"; }; rust_crontab_write blog 8.4' >/dev/null
-grep -qxF '* * * * * cd /home/blog/current && ./bin/app schedule:run >> /dev/null 2>&1' "$F/crontab" && grep -q 'cipi-app-deploy blog 8.4 webhook' "$F/crontab" \
+grep -qF '* * * * * cd /home/blog/current && ./bin/app schedule:run >> /dev/null 2>&1; s=$?; echo' "$F/crontab" && grep -q 'cipi-app-deploy blog 8.4 webhook' "$F/crontab" \
     && pass "crontab: schedule:run of the release being served, started from it, and the deploy trigger" || fail "rust crontab: $(cat "$F/crontab")"
 echo '{"blog":{"rust_scheduler":false,"node_framework":"laravel-rust"}}' > "$F/apps.json"
 RSL 'app_get() { vault_read | jq -r --arg a "$1" --arg k "$2" ".[\$a][\$k] // empty"; }; rust_crontab_write blog 8.4' >/dev/null

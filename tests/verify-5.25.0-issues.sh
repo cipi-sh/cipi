@@ -94,6 +94,14 @@ if OLD=$(git -C "$ROOT" show f3027fe:lib/app.sh 2>/dev/null) && [[ -n "$OLD" ]];
     for a in shop site blog sym fast; do
         new=$(vh "$a")
         old=$(PATH="${B}:${PATH}" bash -c "${RUNC}"$'\nsource "$T/app-old.sh"\n_create_nginx_vhost "$1" "$(app_get "$1" domain)" 8.4 >/dev/null 2>&1; cat "$T/sites/$1"' O "$a" 2>&1)
+        # An Octane app's proxy_pass goes to an upstream with PHP-FPM behind it since 5.26.0
+        # (lib/common.sh, nginx_octane_upstream_write): that, and nothing else, is new.
+        if [[ "$a" == fast ]]; then
+            new=$(sed -e 's#proxy_pass http://cipi_octane_fast\$suffix;#proxy_pass http://127.0.0.1:8100$suffix;#' \
+                      -e '/# A request that never reached Octane (restarting) goes to PHP-FPM;/d' \
+                      -e '/# one that did is never sent twice, nor one Octane is slow to answer./d' \
+                      -e '/^        proxy_next_upstream error;$/d' <<< "$new")
+        fi
         [[ "$new" == "$old" ]] || fail "vhost of ${a} differs from the previous version's: $(diff <(echo "$old") <(echo "$new") | head -5)"
     done
     pass "…byte for byte the vhost the previous version writes — for a Laravel, a custom, a WordPress, a Symfony and an Octane app"

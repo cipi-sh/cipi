@@ -1723,7 +1723,7 @@ _update_apps_public() {
             octane, octane_port, reverb, reverb_port, horizon, schedule, node_build,
             cloned_from, predeploy_snapshot, limits, ini, health_url, health_expect,
             ssl_dns_provider, backup_profiles, search, databases, page_cache,
-            runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports, node_shared_dirs,
+            runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports, node_shared_dirs, shared_dirs, node_switch,
             framework,
             preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on")
         })
@@ -3570,6 +3570,231 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 EOF
+}
+
+# ── SCHEDULER HEARTBEAT ───────────────────────────────────────
+# What follows schedule:run in an app's crontab: the time it ended and its exit
+# status, in ~/logs/.schedule-last ("<epoch> <status>") — `cipi app status`
+# tells a scheduler that runs from one that is on in the crontab and never
+# gets anywhere. Written by the app's own cron, as the app; a failure to write
+# it is nobody's mail. Printed as it goes into the crontab: % escaped for cron.
+schedule_heartbeat() {   # <home>
+    printf '; s=$?; echo "$(date +\\%%s) $s" 2>/dev/null > %s/logs/.schedule-last' "$1"
+}
+schedule_heartbeat_file() { printf '/home/%s/logs/.schedule-last' "$1"; }
+
+# ── SHARED DIRECTORIES ────────────────────────────────────────
+# Every app deployed in releases keeps what it writes while it runs in
+# ~/shared, linked into each release: Laravel (PHP-FPM and Octane), Laravel
+# Rust and Laravel Go storage/, a Symfony app var/log and var/sessions, a
+# WordPress app its uploads. Whatever an app writes anywhere else — uploads
+# to public/uploads (Symfony's own guide, VichUploader's default), a SQLite
+# file in var/, a disk rooted outside storage/, the translations WordPress
+# downloads into wp-content/languages — was in the release, and the next
+# deploy started without it.
+#
+# `--shared-dirs=a,b` (cipi app create / edit, deploy.shared_dirs in
+# cipi.yml) names more of them: kept in ~/shared beside the ones of the type,
+# linked into every release before the build. A Node app has its own
+# (node_shared_dirs, lib/node.sh); this is every other type with releases.
+# The recipe reads ~/.deployer/shared.json at each deploy (cipi:shared-dirs,
+# lib/deployer/shared.php): a change needs no new deploy.php.
+
+# laravel | symfony | wordpress | rust | go | node | custom
+shared_kind_of_app() {   # <app>
+    local app="$1" k
+    k=$(app_binary_kind "$app")
+    [[ -n "$k" ]] && { echo "$k"; return 0; }
+    [[ "$(app_get "$app" runtime 2>/dev/null || true)" == "node" ]] && { echo node; return 0; }
+    k=$(app_framework "$app")
+    [[ -n "$k" ]] && { echo "$k"; return 0; }
+    [[ "$(app_get "$app" custom 2>/dev/null || true)" == "true" ]] && { echo custom; return 0; }
+    echo laravel
+}
+
+# What the type shares already, one per line.
+shared_default_dirs() {   # <kind> [docroot]
+    case "${1:-}" in
+        laravel|rust|go) echo storage ;;
+        symfony)         printf '%s\n' var/log var/sessions ;;
+        wordpress)       if [[ "${2:-}" == "web" ]]; then echo web/app/uploads; else echo wp-content/uploads; fi ;;
+    esac
+}
+
+# The directories of the code itself, and what each release builds or caches:
+# shared, they would stop following the repository. Their subdirectories are
+# fine (public/uploads, var/data).
+_shared_code_dirs() {   # <kind>
+    case "${1:-}" in
+        laravel)   echo "app bootstrap bootstrap/cache config database lang public public/build resources routes tests vendor" ;;
+        rust|go)   echo "bin bootstrap config database public public/build resources routes src target tests handlers models commands jobs events listeners services" ;;
+        symfony)   echo "assets bin config migrations public public/bundles src templates tests translations var var/cache vendor" ;;
+        wordpress) echo "wp-admin wp-includes wp-content wp-content/plugins wp-content/themes wp-content/mu-plugins web web/wp web/app web/app/plugins web/app/themes web/app/mu-plugins config vendor" ;;
+    esac
+}
+
+# "public/uploads/, var/data" → "public/uploads,var/data"; "" or none →
+# nothing. Prints the list, or refuses with error() and returns 1.
+shared_dirs_clean() {   # <kind> <list> [docroot]
+    local kind="$1" raw="$2" docroot="${3:-}" d o seg list=() parts=() code
+    [[ -z "$raw" || "$raw" == "none" ]] && return 0
+    case "$kind" in
+        laravel|symfony|wordpress|rust|go) ;;
+        *) error "--shared-dirs is for apps deployed in releases: Laravel, Symfony, WordPress, Laravel Rust, Laravel Go and Node"; return 1 ;;
+    esac
+    [[ "$raw" != *$'\n'* ]] || { error "Invalid shared directories: a list with commas, e.g. public/uploads,var/data"; return 1; }
+    code=" $(_shared_code_dirs "$kind") "
+    local IFS=,
+    read -r -a parts <<< "$raw"
+    for d in ${parts[@]+"${parts[@]}"}; do
+        d="${d#"${d%%[![:space:]]*}"}"; d="${d%"${d##*[![:space:]]}"}"; d="${d%/}"; d="${d#./}"
+        [[ -n "$d" ]] || continue
+        if ! [[ "$d" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]{0,120}$ ]] || [[ "$d" == *..* || "$d" == *//* || "/${d}/" == */./* ]]; then
+            error "Invalid shared directory '${d}': a directory inside the repository, e.g. public/uploads"; return 1
+        fi
+        local IFS=/
+        for seg in $d; do
+            case "$seg" in
+                .git|.git*|.env|.env*|.ssh|node_modules|vendor)
+                    error "Shared directory '${d}': not the repository, its secrets or its dependencies"; return 1 ;;
+            esac
+        done
+        IFS=,
+        if [[ "$code" == *" ${d} "* ]]; then
+            error "Shared directory '${d}' is code or a build of each release: a folder inside it (e.g. ${d}/uploads), not all of it"; return 1
+        fi
+        while IFS= read -r o; do
+            [[ -n "$o" ]] || continue
+            if [[ "${d}/" == "${o}/"* || "${o}/" == "${d}/"* ]]; then
+                error "Shared directory '${d}' overlaps ${o}, which every ${kind} app shares already"; return 1
+            fi
+        done < <(shared_default_dirs "$kind" "$docroot")
+        for o in ${list[@]+"${list[@]}"}; do
+            if [[ "${d}/" == "${o}/"* || "${o}/" == "${d}/"* ]]; then
+                error "Shared directories '${o}' and '${d}' overlap: name the outer one only"; return 1
+            fi
+        done
+        list+=("$d")
+    done
+    (( ${#list[@]} <= 10 )) || { error "At most 10 shared directories"; return 1; }
+    printf '%s' "${list[*]}"
+}
+
+# ~/.deployer/shared.json — what cipi:shared-dirs reads before deploy:shared.
+# Written by the app user, replaced in one rename (a deploy may be reading it).
+shared_dirs_recipe_write() {   # <app>
+    local app="$1" list json
+    [[ -d "/home/${app}/.deployer" ]] || return 0
+    list=$(app_get "$app" shared_dirs 2>/dev/null || true)
+    json=$(jq -cn --arg l "$list" '{dirs: ($l | split(",") | map(select(length > 0)))}') || return 1
+    printf '%s\n' "$json" | app_write "$app" "/home/${app}/.deployer/shared.json"
+}
+
+# What an app shares beyond its type, as the commands show it.
+app_shared_dirs() {   # <app>
+    if [[ "$(shared_kind_of_app "$1")" == "node" ]]; then
+        app_get "$1" node_shared_dirs 2>/dev/null || true
+    else
+        app_get "$1" shared_dirs 2>/dev/null || true
+    fi
+}
+
+# The recipe's hook: lib/deployer/shared.php appended to the deploy.php of an
+# app deployed in releases with PHP's Deployer recipes (Laravel, Octane,
+# Symfony, WordPress, Laravel Rust, Laravel Go), once. 0 added or present,
+# 1 cannot (no recipe, hand-closed PHP), 2 not an app of those.
+deployer_shared_ensure_hook() {   # <app>
+    local app="$1" df cur tpl kind
+    kind=$(shared_kind_of_app "$app")
+    case "$kind" in laravel|symfony|wordpress|rust|go) ;; *) return 2 ;; esac
+    df="/home/${app}/.deployer/deploy.php"
+    [[ -f "$df" ]] || return 1
+    cur=$(app_read "$app" "$df") || return 1
+    grep -q 'cipi:shared-dirs' <<< "$cur" && return 0
+    grep -qE "recipe/(laravel|common)\.php" <<< "$cur" || return 1
+    grep -qE '^[[:space:]]*\?>[[:space:]]*$' <<< "$cur" && return 1
+    tpl="${CIPI_LIB}/deployer/shared.php"
+    [[ -f "$tpl" ]] || return 1
+    app_append "$app" "$df" < "$tpl" || return 1
+    return 0
+}
+
+# ── OCTANE: PHP-FPM BEHIND THE SERVER ─────────────────────────
+# A deploy restarts an app's Octane server (cipi-worker restart, after
+# `current` moved): FrankenPHP is started with the release it was launched
+# from, and only a new process serves the new one. Between the stop and the
+# moment the new process listens, nginx had nothing to proxy to and every
+# request was an error page — the "zero-downtime" deploy was not.
+#
+# The vhost proxies to an upstream instead of the port: Octane first, and as
+# its backup a server of nginx's own, on a unix socket, that runs the same
+# app — `current`, the release that just went live — through the app's
+# PHP-FPM pool (every Laravel app has one). A request that never reached
+# Octane is answered there; one that did is never sent twice (nginx does not
+# pass a POST on to the next server once it was sent, and proxy_next_upstream
+# is `error` alone in the vhost: a slow Octane is not a dead one). max_fails=0
+# keeps Octane first for every request: the backup only answers while
+# nothing listens on its port.
+#
+# The backup sees what Octane sees: REMOTE_ADDR 127.0.0.1 (nginx) and the
+# Forwarded headers of the front server, so TrustProxies, the scheme and the
+# client address are the same. It runs public/index.php alone — the front
+# controller — and serves the rest of public/ as files.
+nginx_octane_upstream_name() { printf 'cipi_octane_%s' "$1"; }
+nginx_octane_upstream_file() { printf '/etc/nginx/conf.d/cipi-octane-app-%s.conf' "$1"; }
+nginx_octane_backup_socket() { printf '/run/cipi-octane-%s.sock' "$1"; }
+
+nginx_octane_upstream_write() {   # <app> <octane port>
+    local app="$1" port="$2" file tmp
+    [[ "$app" =~ ^[a-z][a-z0-9]{2,31}$ && "$port" =~ ^[0-9]{2,5}$ ]] || return 1
+    file=$(nginx_octane_upstream_file "$app")
+    mkdir -p /etc/nginx/conf.d 2>/dev/null || return 1
+    tmp=$(mktemp) || return 1
+    cat > "$tmp" <<EOF
+# Cipi — Octane of ${app}: the FrankenPHP server, and while it restarts the
+# same release through PHP-FPM (written by Cipi with the vhost of ${app}).
+upstream $(nginx_octane_upstream_name "$app") {
+    server 127.0.0.1:${port} max_fails=0;
+    server unix:$(nginx_octane_backup_socket "$app") backup;
+}
+
+server {
+    listen unix:$(nginx_octane_backup_socket "$app");
+    root /home/${app}/current/public;
+    index index.php;
+    access_log off;
+    error_log /var/log/cipi-apps/${app}/nginx-error.log;
+    client_max_body_size 256M;
+    location / {
+        try_files \$uri \$uri/ /index.php?\$query_string;
+    }
+    location = /index.php {
+        fastcgi_pass unix:/run/php/${app}.sock;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT \$realpath_root;
+        fastcgi_param REMOTE_ADDR 127.0.0.1;
+        fastcgi_hide_header X-Powered-By;
+        fastcgi_read_timeout 300;
+    }
+    location ~ \.php\$ { return 404; }
+    location ~ /\.(?!well-known) { deny all; }
+}
+EOF
+    if [[ -f "$file" ]] && cmp -s "$tmp" "$file"; then
+        rm -f "$tmp"; return 0
+    fi
+    install -m 644 -o root -g root "$tmp" "$file" 2>/dev/null || { mv -f "$tmp" "$file" && chmod 644 "$file"; } || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+    return 0
+}
+
+# Nothing for an app that does not run Octane (any more): the vhost of that
+# app proxies to nothing of this file, and the socket would answer for it.
+nginx_octane_upstream_remove() {   # <app>
+    [[ "${1:-}" =~ ^[a-z][a-z0-9]{2,31}$ ]] || return 0
+    rm -f "$(nginx_octane_upstream_file "$1")" 2>/dev/null || true
+    return 0
 }
 
 # ── WEBSOCKET CAPACITY ────────────────────────────────────────

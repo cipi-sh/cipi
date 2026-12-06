@@ -11,6 +11,17 @@
 #   3. point the nginx upstream at it (nginx -t, then reload);
 #   4. give in-flight requests a moment, then stop the old slot.
 #
+# An app that cannot run twice at once — one holding a session, a lock or a
+# connection only one process may have (a client of an outside service that
+# allows one session, a socket to a device, an SQLite file opened in
+# exclusive mode) — switches
+# "recreate" instead (cipi app edit <app> --switch=recreate, `switch` in the
+# state file): the release that is serving is stopped first — with the
+# programs beside it, which hold the same — then the new one is started and
+# has to answer on the health path. Until it does, nginx answers 502: that is
+# the price of never having two of them. If it never answers, it is stopped
+# and the previous release is started again on its slot.
+#
 # If the new process never answers, it is stopped and the old slot keeps
 # serving: the deploy fails with nothing published. Nothing here trusts the
 # caller beyond the release path, which must be a release of this app. The
@@ -66,6 +77,8 @@ if [[ "$MODE" != "ssr" ]]; then
 fi
 
 VERSION=$(st '.version'); START=$(st '.start'); HEALTH=$(st '.health // "/"')
+STRATEGY=$(st '.switch // "bluegreen"')
+[[ "$STRATEGY" == "recreate" ]] || STRATEGY="bluegreen"
 TIMEOUT=$(st '.health_timeout // 60'); DOMAIN=$(st '.domain // ""')
 PORTS=( "$(st '.ports[0]')" "$(st '.ports[1]')" )
 [[ "$VERSION" =~ ^[0-9]{2}$ ]] || { echo "cipi-node-switch: bad Node version in state" >&2; exit 1; }
@@ -205,6 +218,7 @@ WORKER_DIR=""
 
 case "$TARGET" in
     --status)
+        [[ "$STRATEGY" == "recreate" ]] && echo "switch: recreate — the serving release stops before the new one starts"
         for i in 0 1; do
             printf '%-6s port %-5s %-9s %s%s\n' "${SLOTS[$i]}" "${PORTS[$i]}" "$(prog_state "$i" || echo -)" \
                 "${REL[$i]:--}" "$([[ "$ACTIVE" == "$i" ]] && echo '  ← serving')"
@@ -263,6 +277,18 @@ if ss -ltn 2>/dev/null | grep -qE "127\.0\.0\.1:${PORTS[$NEXT]}\s|\*:${PORTS[$NE
     exit 1
 fi
 
+# recreate: the release that is serving stops first, with what runs beside
+# it; nothing of the app runs while the new one starts.
+STOPPED_FIRST=false
+if [[ "$STRATEGY" == "recreate" && ( "$ACTIVE" == 0 || "$ACTIVE" == 1 ) ]]; then
+    say "recreate: stopping ${SLOTS[$ACTIVE]} (release $(basename "${REL[$ACTIVE]:-?}")) before the new one starts"
+    supervisorctl stop "$(prog "$ACTIVE")" >/dev/null 2>&1 || true
+    if [[ "$BINARY" == true ]]; then
+        for s in "${ALL_SIDES[@]}"; do supervisorctl stop "${APP}-${s}" >/dev/null 2>&1 || true; done
+    fi
+    STOPPED_FIRST=true
+fi
+
 new_rel=( "${REL[0]}" "${REL[1]}" ); new_rel[$NEXT]="$TARGET"
 new_auto=( "${AUTO[0]}" "${AUTO[1]}" ); new_auto[$NEXT]=true
 write_conf "${new_rel[0]}" "${new_rel[1]}" "${new_auto[0]}" "${new_auto[1]}" "$WORKER_DIR"
@@ -281,6 +307,14 @@ fail_new() {
     write_conf "${REL[0]}" "${REL[1]}" "${AUTO[0]}" "${AUTO[1]}" "$WORKER_DIR"
     supervisorctl reread >/dev/null 2>&1 || true
     supervisorctl update "$(prog "$NEXT")" >/dev/null 2>&1 || true
+    if [[ "$STOPPED_FIRST" == true ]]; then
+        # recreate: the previous release was stopped for this one — it starts again.
+        supervisorctl start "$(prog "$ACTIVE")" >/dev/null 2>&1 || true
+        if [[ "$BINARY" == true ]]; then
+            for s in ${SIDES[@]+"${SIDES[@]}"}; do supervisorctl start "${APP}-${s}" >/dev/null 2>&1 || true; done
+        fi
+        echo "cipi-node-switch: ${SLOTS[$ACTIVE]} (the previous release) started again" >&2
+    fi
     exit 1
 }
 
@@ -314,7 +348,8 @@ jq --argjson a "$NEXT" --arg r0 "${new_rel[0]}" --arg r1 "${new_rel[1]}" --arg t
 chmod 600 "$STATE"
 
 if [[ "$ACTIVE" == 0 || "$ACTIVE" == 1 ]]; then
-    sleep "$(st '.drain // 5')"
+    # Nothing to drain from a slot that was stopped before this one started.
+    [[ "$STOPPED_FIRST" == true ]] || sleep "$(st '.drain // 5')"
     supervisorctl stop "$(prog "$ACTIVE")" >/dev/null 2>&1 || true
     final_auto=( false false ); final_auto[$NEXT]=true
     write_conf "${new_rel[0]}" "${new_rel[1]}" "${final_auto[0]}" "${final_auto[1]}" "$TARGET"

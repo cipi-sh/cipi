@@ -159,6 +159,9 @@ _preview_create_args() {   # <src> <name> <host> <branch> <db mode>
             if [[ "$db_mode" != "none" && -n "$engine" ]]; then PREVIEW_ARGS+=(--db="$name" --engine="$engine"); else PREVIEW_ARGS+=(--no-db); fi ;;
         *) return 1 ;;
     esac
+    # Beyond what the type shares (cipi app edit --shared-dirs): the preview
+    # keeps the same directories, in its own home (they start empty).
+    v=$(app_get "$src" shared_dirs); [[ -n "$v" && "$kind" != "node" ]] && PREVIEW_ARGS+=(--shared-dirs="$v")
     return 0
 }
 

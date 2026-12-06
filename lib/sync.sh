@@ -85,6 +85,38 @@ _sync_typed_shared_dirs() {   # <kind> <docroot>
     if [[ "${2:-}" == "web" ]]; then echo "web/app/uploads"; else echo "wp-content/uploads"; fi
 }
 
+# The directories an app shares beyond its type (cipi app edit
+# --shared-dirs): shared-extra.tar.gz, made by the app's user, with the paths
+# as they are under ~/shared. Restored into ~/shared on the target, where the
+# app was created with the same list.
+_sync_export_extra_shared() {   # <app> <archive dir of the app>
+    local app="$1" ad="$2" list d dirs=() sz
+    list=$(app_get "$app" shared_dirs 2>/dev/null || true)
+    [[ -n "$list" ]] || return 0
+    while IFS= read -r d; do
+        [[ -n "$d" && -d "/home/${app}/shared/${d}" ]] && dirs+=("$d")
+    done <<< "${list//,/$'\n'}"
+    (( ${#dirs[@]} )) || return 0
+    step "  Shared ${dirs[*]}..."
+    if app_as "$app" tar -czf - -C "/home/${app}/shared" "${dirs[@]}" > "${ad}/shared-extra.tar.gz" 2>/dev/null < /dev/null; then
+        sz=$(du -h "${ad}/shared-extra.tar.gz" | cut -f1)
+        success "  ${dirs[*]} (${sz})"
+    else
+        warn "  ${dirs[*]} could not be archived (skipping)"
+        rm -f "${ad}/shared-extra.tar.gz"
+    fi
+    return 0
+}
+
+_sync_import_extra_shared() {   # <app> <archive dir of the app>
+    local app="$1" ad="$2"
+    [[ -f "${ad}/shared-extra.tar.gz" ]] || return 0
+    step "Shared directories..."
+    app_as "$app" tar -xzpf - -C "/home/${app}/shared/" < "${ad}/shared-extra.tar.gz" 2>/dev/null \
+        && success "Shared directories restored" || warn "Shared directories could not be restored"
+    return 0
+}
+
 _sync_export_typed() {   # <app> <archive dir of the app> <kind> <with db> <with storage>
     local app="$1" ad="$2" kind="$3" with_db="$4" with_storage="$5" name eng d docroot sz
     name=$(vault_read apps.json | jq -r --arg a "$app" '.[$a].databases[0].name // empty')
@@ -211,6 +243,7 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
         step "Storage..."
         _sync_import_storage "$app" "${ad}/storage.tar.gz" && success "Storage restored" || warn "Storage could not be restored"
     fi
+    _sync_import_extra_shared "$app" "$ad"
     if [[ -f "${ad}/wp-config.php" && "$kind" == "wordpress" && -f "${home}/shared/wp-config.php" ]]; then
         app_write "$app" "${home}/shared/wp-config.php" 640 < "${ad}/wp-config.php" || warn "wp-config.php could not be restored"
     fi
@@ -355,6 +388,7 @@ _sync_typed_create_args() {   # <entry json> <kind> <domain> <repository> <branc
             v=$(jq -r '.node_build // empty' <<< "$e");   [[ -n "$v" ]] && printf '%s\n' "--build=${v}"
             v=$(jq -r '.node_health // empty' <<< "$e");  [[ -n "$v" ]] && printf '%s\n' "--health-path=${v}" ;;
     esac
+    v=$(jq -r '.shared_dirs // empty' <<< "$e"); [[ -n "$v" ]] && printf '%s\n' "--shared-dirs=${v}"
     return 0
 }
 
@@ -557,6 +591,8 @@ _sync_export() {
             else
                 info "  No storage directory"
             fi
+            # The directories the app shares beyond its type (--shared-dirs).
+            _sync_export_extra_shared "$app" "$ad"
         fi
 
         success "'${app}'"
@@ -1087,6 +1123,10 @@ BASH
         step "Storage..."
         tar -xzf "${ad}/storage.tar.gz" -C "${home}/shared/" 2>/dev/null && success "Storage restored" || warn "Storage failed"
     fi
+    if [[ -f "${ad}/shared-extra.tar.gz" ]]; then
+        step "Shared directories..."
+        tar -xzf "${ad}/shared-extra.tar.gz" -C "${home}/shared/" 2>/dev/null && success "Shared directories restored" || warn "Shared directories failed"
+    fi
 
     # 9. Ownership
     chown -R "${app}:${app}" "$home"
@@ -1175,7 +1215,7 @@ BASH
 "
     if [[ "$sync_schedule" != "off" ]]; then
         schedule_block="# Laravel Scheduler
-* * * * * /usr/bin/php${php_ver} ${home}/current/artisan schedule:run >> /dev/null 2>&1
+* * * * * /usr/bin/php${php_ver} ${home}/current/artisan schedule:run >> /dev/null 2>&1$(schedule_heartbeat "$home")
 "
     fi
     cat <<CRON | crontab -u "$app" -
@@ -1217,6 +1257,8 @@ CRON
         deployer_flow_ensure_hook "$app" || true
         deployer_build_timeout_ensure_hook "$app" || true
         chown -R "${app}:${app}" "${home}/.deployer"
+        deployer_shared_ensure_hook "$app" || true
+        shared_dirs_recipe_write "$app" || true
         success "Deployer (restored)"
     else
         _create_deployer_config_for_app "$app"
@@ -1342,6 +1384,7 @@ _sync_update_app() {
         laravel_logs_unify "$app" >/dev/null || true
         ensure_app_logs_permissions "$app"
     fi
+    _sync_import_extra_shared "$app" "$ad"
 
     # 5. PHP version change
     if [[ "$php_ver" != "$cur_php" ]]; then

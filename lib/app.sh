@@ -420,8 +420,6 @@ app_create() {
             error "--node cannot be combined with --custom or --octane"; exit 1; }
         _node_resolve_create_opts || exit 1
         app_type="node"
-    elif [[ -n "${ARG_shared_dirs:-}" ]]; then
-        error "--shared-dirs is for Node apps (--node=spa|static|ssr)"; exit 1
     fi
     # --php-entry: the PHP files the app runs (cipi php entry) — a list, or
     # off. Laravel and custom apps have one to set; the others do not.
@@ -597,6 +595,28 @@ app_create() {
             error "A WordPress app is served from the root of its repository, or from web/ (Bedrock): --docroot=web"
             exit 1
         fi
+    fi
+
+    # --shared-dirs: directories the app writes to while it runs, kept in
+    # ~/shared beside the ones its type shares (lib/common.sh). A Node app's
+    # are its own (node_shared_dirs, read above); a custom app has no releases.
+    local shared_new=""
+    if [[ -n "${ARG_shared_dirs+x}" && ( "$app_type" != "node" || "$is_rust" == true || "$is_go" == true ) ]]; then
+        [[ "${ARG_shared_dirs}" != "true" ]] || { error "--shared-dirs needs a value: --shared-dirs=public/uploads"; exit 1; }
+        local shared_kind="laravel"
+        [[ -n "$php_fw" ]] && shared_kind="$php_fw"
+        [[ "$is_rust" == true ]] && shared_kind="rust"
+        [[ "$is_go" == true ]] && shared_kind="go"
+        [[ "$app_type" == "custom" ]] && shared_kind="custom"
+        shared_new=$(shared_dirs_clean "$shared_kind" "${ARG_shared_dirs}" "$docroot") || exit 1
+    fi
+    # --switch=recreate: an app with a server of its own that cannot run twice.
+    local switch_new=""
+    if [[ -n "${ARG_switch+x}" ]]; then
+        switch_new=$(_app_switch_normalize "${ARG_switch}") || {
+            error "--switch must be bluegreen or recreate"; exit 1; }
+        [[ "$app_type" == "node" && "${NODE_OPT_MODE:-}" == "ssr" ]] || {
+            error "--switch is for apps that run a server of their own: --node=ssr, --rust, --go"; exit 1; }
     fi
 
     # A new database for a custom or a Node app: --db=NAME (--db alone: the
@@ -1093,6 +1113,7 @@ ENV
             [[ -n "$go_main" ]] && app_set "$app_user" go_main "$go_main"
             [[ -n "$db_new" ]] || app_set "$app_user" deploy_migrate "false"
         fi
+        [[ "$switch_new" == "recreate" ]] && app_set "$app_user" node_switch recreate
         _node_state_write "$app_user"
         _node_webhook_config "$app_user"
     elif [[ -n "$php_fw" ]]; then
@@ -1277,12 +1298,16 @@ CRON
     elif [[ "$app_type" == "laravel" ]]; then
         cat <<CRON | crontab -u "$app_user" -
 # Laravel Scheduler
-* * * * * /usr/bin/php${php_ver} ${home}/current/artisan schedule:run >> /dev/null 2>&1
+* * * * * /usr/bin/php${php_ver} ${home}/current/artisan schedule:run >> /dev/null 2>&1$(schedule_heartbeat "$home")
 # Cipi deploy trigger (written by cipi/agent webhook)
 * * * * * test -f ${home}/.deploy-trigger && mv -f ${home}/.deploy-trigger ${home}/.deploy-trigger.run && /usr/local/bin/cipi-app-deploy ${app_user} ${php_ver} webhook >/dev/null 2>&1
 CRON
         success "Scheduler + deploy trigger"
     fi
+
+    # The shared directories beyond the type's: in apps.json before the recipe,
+    # which writes ~/.deployer/shared.json from it.
+    [[ -n "$shared_new" ]] && app_set "$app_user" shared_dirs "$shared_new"
 
     # 11. Deployer config (dedicated template per app type)
     step "Deployer..."
@@ -1762,6 +1787,16 @@ app_show() {
         [[ -n "$(app_get "$app" node_shared_dirs)" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "Shared dirs" "$(app_get "$app" node_shared_dirs)"
     else
         printf "  %-14s ${CYAN}%s${NC}\n" "Runtime" "PHP-FPM"
+    fi
+    # Beyond what the type shares (cipi app edit --shared-dirs); a Node app's above.
+    [[ -n "$(app_get "$app" shared_dirs)" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "Shared dirs" "$(app_get "$app" shared_dirs)"
+    # How a deploy moves to the new release (cipi app edit --switch).
+    if [[ "$(app_get "$app" runtime)" == "node" && "$(app_get "$app" node_mode)" == "ssr" ]]; then
+        if [[ "$(app_get "$app" node_switch)" == "recreate" ]]; then
+            printf "  %-14s ${CYAN}%s${NC} ${DIM}(the serving release stops before the new one starts)${NC}\n" "Switch" "recreate"
+        else
+            printf "  %-14s ${CYAN}%s${NC}\n" "Switch" "blue/green"
+        fi
     fi
     if [[ "$is_custom" != "true" ]]; then
         local eng; eng=$(app_get "$app" engine); [[ -z "$eng" ]] && eng="mariadb"
@@ -2357,6 +2392,49 @@ app_edit() {
         changed=true
     fi
 
+    # --switch: how a deploy of an app with a server of its own (Node SSR,
+    # Laravel Rust, Laravel Go) moves to the new release — blue/green, the
+    # new one started beside the one serving; or recreate, the one serving
+    # stopped first, for an app that cannot run twice (lib/cipi-node-switch.sh).
+    if [[ -n "${ARG_switch+x}" ]]; then
+        local sw; sw=$(_app_switch_normalize "${ARG_switch}") || {
+            error "--switch must be bluegreen (the new release starts beside the one serving) or recreate (the one serving stops first)"; exit 1; }
+        if [[ "$(app_get "$app" runtime)" != "node" || "$(app_get "$app" node_mode)" != "ssr" ]]; then
+            error "--switch is for apps that run a server of their own: Node SSR, Laravel Rust, Laravel Go"; exit 1
+        fi
+        if [[ "$sw" == "recreate" ]]; then app_set "$app" node_switch recreate; else app_unset "$app" node_switch; fi
+        declare -f _node_state_write >/dev/null 2>&1 || source "${CIPI_LIB}/node.sh"
+        _node_state_write "$app"
+        if [[ "$sw" == "recreate" ]]; then
+            success "Switch → recreate: at each deploy the serving release stops, then the new one starts (nginx answers 502 meanwhile)"
+        else
+            success "Switch → blue/green: the new release starts beside the one serving, and takes over once it answers"
+        fi
+        changed=true
+    fi
+
+    # --shared-dirs of an app with PHP's recipes — Laravel, Octane, Symfony,
+    # WordPress, Laravel Rust, Laravel Go (lib/common.sh). A Node app's are
+    # its own, read with its other settings below.
+    local sh_kind; sh_kind=$(shared_kind_of_app "$app")
+    if [[ -n "${ARG_shared_dirs+x}" && "$sh_kind" != "node" ]]; then
+        [[ "${ARG_shared_dirs}" != "true" ]] || { error "--shared-dirs needs a value: --shared-dirs=public/uploads (none: only what the type shares)"; exit 1; }
+        local sh_doc sh_old sh_new sh_d
+        sh_doc=$(app_get "$app" docroot)
+        sh_old=$(app_get "$app" shared_dirs)
+        sh_new=$(shared_dirs_clean "$sh_kind" "${ARG_shared_dirs}" "$sh_doc") || exit 1
+        if [[ -n "$sh_new" ]]; then app_set "$app" shared_dirs "$sh_new"; else app_unset "$app" shared_dirs; fi
+        _deployer_shared_hook "$app"
+        success "Shared directories → $(printf '%s\n' $(shared_default_dirs "$sh_kind" "$sh_doc") ${sh_new//,/ } | paste -sd, - | sed 's/,/, /g')"
+        while IFS= read -r sh_d; do
+            [[ -z "$sh_d" || ",${sh_new}," == *",${sh_d},"* ]] \
+                || info "${sh_d} is no longer shared: its files stay in /home/${app}/shared/${sh_d}, new releases do not link them"
+        done <<< "${sh_old//,/$'\n'}"
+        info "Takes effect on the next deploy: cipi deploy ${app}"
+        changed=true
+        unset ARG_shared_dirs
+    fi
+
     if [[ -n "${ARG_build:-}${ARG_start:-}${ARG_output:-}${ARG_health_path:-}${ARG_node_version:-}${ARG_shared_dirs+x}" \
           || ( -n "${ARG_node:-}" && "${ARG_node}" != "true" ) ]]; then
         [[ "$(app_get "$app" runtime)" == "node" ]] || { error "--build/--start/--output/--health-path/--node-version/--shared-dirs/--node are for Node apps"; exit 1; }
@@ -2507,7 +2585,7 @@ app_delete() {
     # reload: a zone nothing uses is harmless, a vhost that names a zone that
     # is gone would stop every reload of nginx.
     declare -f cache_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/cache.sh" 2>/dev/null || true
-    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}" "/etc/nginx/cipi-webhooks/${app}.conf"; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
+    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}" "/etc/nginx/cipi-webhooks/${app}.conf"; nginx_octane_upstream_remove "$app"; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
     step "PHP-FPM...";     rm -f "/etc/php/${p}/fpm/pool.d/${app}.conf"; jit_fpm_global_sync "$p" "" "$app" >/dev/null 2>&1 || true; reload_php_fpm "$p" 2>/dev/null||true
     if [[ -n "$(app_get "$app" octane)" ]]; then
         rm -rf "${OCTANE_APP_INI_ROOT:?}/${app}"
@@ -4531,6 +4609,20 @@ EOF
     local octane_server octane_port
     octane_server=$(app_get "$app" octane)
     octane_port=$(app_get "$app" octane_port)
+    # Octane goes through an upstream whose backup is the app's PHP-FPM pool:
+    # while the Octane server restarts at a deploy, requests are answered by
+    # the same release over PHP-FPM instead of nginx's 502 (lib/common.sh).
+    local octane_target="127.0.0.1:${octane_port}"
+    if [[ -n "$octane_server" && -n "$octane_port" && "$vhost_type" != "custom" \
+          && "$vhost_type" != "wordpress" && "$vhost_type" != "symfony" ]]; then
+        if nginx_octane_upstream_write "$app" "$octane_port"; then
+            octane_target=$(nginx_octane_upstream_name "$app")
+        else
+            warn "Could not write the Octane upstream of '${app}' — a deploy may answer 502 while Octane restarts"
+        fi
+    else
+        nginx_octane_upstream_remove "$app"
+    fi
     local reverb_block="" cipi_yml_deny=""
     reverb_block=$(_nginx_reverb_location_block "$app")
     cipi_yml_deny=$(_nginx_cipi_yml_deny_block)
@@ -4552,7 +4644,7 @@ EOF
     local agent_block=""
     if [[ -n "$agent_prefix" ]]; then
         if [[ -n "$octane_server" && -n "$octane_port" ]]; then
-            agent_block=$(_basicauth_agent_location "$app" "$agent_prefix" octane "$octane_port")
+            agent_block=$(_basicauth_agent_location "$app" "$agent_prefix" octane "$octane_target")
         else
             agent_block=$(_basicauth_agent_location "$app" "$agent_prefix" fpm)
         fi
@@ -4693,7 +4785,10 @@ ${auth_block}        set \$suffix "";
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection \$connection_upgrade;
-        proxy_pass http://127.0.0.1:${octane_port}\$suffix;
+        proxy_pass http://${octane_target}\$suffix;
+        # A request that never reached Octane (restarting) goes to PHP-FPM;
+        # one that did is never sent twice, nor one Octane is slow to answer.
+        proxy_next_upstream error;
         proxy_read_timeout 300;
 ${cache_proxy}    }
 ${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
@@ -4775,6 +4870,25 @@ _deploy_cfg_extra_artisan_body() {
     done < <(vault_read apps.json | jq -r --arg a "$app" '.[$a].extra_artisan // [] | .[]?' 2>/dev/null || true)
 }
 
+# bluegreen | recreate, from what --switch takes; 1 for anything else.
+_app_switch_normalize() {   # <value>
+    case "${1:-}" in
+        bluegreen|blue-green|blue/green|default) echo bluegreen ;;
+        recreate|stop-start|stop-then-start)     echo recreate ;;
+        *) return 1 ;;
+    esac
+}
+
+# The shared directories of an app with releases (lib/common.sh): the hook in
+# its recipe, and the list the hook reads at each deploy.
+_deployer_shared_hook() {   # <app>
+    local rc=0
+    deployer_shared_ensure_hook "$1" || rc=$?
+    [[ $rc -eq 1 ]] && warn "Shared directories hook not added to /home/${1}/.deployer/deploy.php (edited by hand?)"
+    shared_dirs_recipe_write "$1" || warn "Could not write /home/${1}/.deployer/shared.json"
+    return 0
+}
+
 # Deployer: dedicated template per app type (lib/deployer/{laravel,custom}.php)
 _create_deployer_config_from_template() {
     local type="$1" an="$2" repo="$3" branch="$4" v="$5"
@@ -4845,6 +4959,7 @@ _create_deployer_config_from_template() {
             "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"
         deployer_audit_ensure_hook "$an" false || warn "Deploy audit hook not added to ${dh}/.deployer/deploy.php"
         deployer_release_name_ensure_hook "$an" || warn "Release numbering guard not added to ${dh}/.deployer/deploy.php"
+        _deployer_shared_hook "$an"
         declare -f _node_recipe_config_write >/dev/null 2>&1 || source "${CIPI_LIB}/node.sh"
         _node_recipe_config_write "$an"
         return 0
@@ -4884,6 +4999,7 @@ _create_deployer_config_from_template() {
             "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"
         deployer_audit_ensure_hook "$an" false || warn "Deploy audit hook not added to ${dh}/.deployer/deploy.php"
         deployer_release_name_ensure_hook "$an" || warn "Release numbering guard not added to ${dh}/.deployer/deploy.php"
+        _deployer_shared_hook "$an"
         declare -f _node_recipe_config_write >/dev/null 2>&1 || source "${CIPI_LIB}/node.sh"
         _node_recipe_config_write "$an"
         return 0
@@ -4921,6 +5037,7 @@ _create_deployer_config_from_template() {
             "$tpl" | app_write "$an" "${dh}/.deployer/deploy.php"
         deployer_audit_ensure_hook "$an" false || warn "Deploy audit hook not added to ${dh}/.deployer/deploy.php"
         deployer_release_name_ensure_hook "$an" || warn "Release numbering guard not added to ${dh}/.deployer/deploy.php"
+        _deployer_shared_hook "$an"
         return 0
     fi
 
@@ -5004,6 +5121,7 @@ _create_deployer_config_from_template() {
     rm -f "$tmp"
     deployer_audit_ensure_hook "$an" false || warn "Deploy audit hook not added to ${dh}/.deployer/deploy.php"
     deployer_release_name_ensure_hook "$an" || warn "Release numbering guard not added to ${dh}/.deployer/deploy.php"
+    _deployer_shared_hook "$an"
     # The recipe just written has the three hooks: the flow always goes with it.
     deployer_flow_ensure_hook "$an" || warn "Deploy flow not added to ${dh}/.deployer/deploy.php — storage:link, optimize and migrate run twice"
 }
@@ -5674,9 +5792,12 @@ _basicauth_agent_prefix() {
 # handed to the pool as /index.php inside this location (rewrite … break: no
 # second location lookup, so the auth_basic of another location never
 # applies); REQUEST_URI keeps the original path, which Laravel routes on.
-_basicauth_agent_location() {   # <app> <prefix> fpm|octane [port]
+_basicauth_agent_location() {   # <app> <prefix> fpm|octane [port|upstream]
     local app="$1" prefix="$2" kind="$3" port="${4:-}"
     [[ -n "$prefix" ]] || return 0
+    # A port is Octane's on localhost; anything else is the name of its
+    # upstream (nginx_octane_upstream_name), PHP-FPM behind it.
+    [[ "$port" =~ ^[0-9]+$ ]] && port="127.0.0.1:${port}"
     if [[ "$kind" == octane ]]; then
         cat <<EOF
     # cipi-agent-public:/${prefix}/ — cipi/agent authenticates its own routes (cipi basicauth agent ${app})
@@ -5689,7 +5810,8 @@ _basicauth_agent_location() {   # <app> <prefix> fpm|octane [port]
         proxy_set_header REMOTE_ADDR \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_pass http://127.0.0.1:${port};
+        proxy_pass http://${port};
+        proxy_next_upstream error;
         proxy_read_timeout 300;
     }
 EOF
@@ -6392,7 +6514,7 @@ _schedule_crontab_write() {
     local schedule_line=""
     if [[ "$schedule_on" == "on" ]]; then
         schedule_line="# Laravel Scheduler
-* * * * * /usr/bin/php${php_ver} ${home}/current/artisan schedule:run >> /dev/null 2>&1
+* * * * * /usr/bin/php${php_ver} ${home}/current/artisan schedule:run >> /dev/null 2>&1$(schedule_heartbeat "$home")
 "
     else
         schedule_line="# Laravel Scheduler (disabled by cipi schedule off)
@@ -6840,7 +6962,21 @@ app_clone() {
     app_exists "$name" && { error "App '${name}' already exists"; exit 1; }
     id "$name" &>/dev/null && { error "User '${name}' already exists"; exit 1; }
 
-    [[ "$(app_get "$src" custom)" == "true" ]] && { error "Cloning custom apps is not supported"; exit 1; }
+    # A custom app — files in htdocs, linked databases — has a clone of its
+    # own (_app_clone_custom); a Node app has releases and a preview of a branch.
+    local src_custom=false src_fw
+    if [[ "$(app_get "$src" custom)" == "true" ]]; then
+        [[ "$(app_get "$src" runtime)" == "node" ]] && { error "A Node app is cloned as a preview of a branch: cipi preview create ${src} <branch>"; exit 1; }
+        # WordPress and Symfony are releases of a repository, not a folder:
+        # their copy with the data is the preview of a branch.
+        src_fw=$(app_framework "$src")
+        if [[ -n "$src_fw" ]]; then
+            [[ "$src_fw" == "wordpress" ]] && src_fw="WordPress" || src_fw="Symfony"
+            error "A ${src_fw} app is cloned as a preview of a branch, with a copy of its database: cipi preview create ${src} <branch> --db=copy"
+            exit 1
+        fi
+        src_custom=true
+    fi
 
     local branch php_ver engine repo with_db="true" env_label
     branch="${ARG_branch:-$(app_get "$src" branch)}"
@@ -6854,6 +6990,10 @@ app_clone() {
     repo=$(app_get "$src" repository)
     [[ "${ARG_no_db:-}" == "true" ]] && with_db="false"
     [[ "${ARG_with_db:-}" == "true" ]] && with_db="true"
+    if [[ "$src_custom" == true ]]; then
+        _app_clone_custom "$src" "$name" "$domain" "$env_label" "$with_db"
+        return 0
+    fi
 
     local create_args=(--user="$name" --domain="$domain" --repository="$repo" --branch="$branch" --env="$env_label" --php="$php_ver" --engine="$engine")
     if [[ -n "$(app_get "$src" octane)" ]]; then
@@ -6864,6 +7004,8 @@ app_clone() {
         local src_entry; src_entry=$(app_php_entry "$src")
         create_args+=(--php-entry="${src_entry:-off}")
     fi
+    local src_shared; src_shared=$(app_get "$src" shared_dirs)
+    [[ -n "$src_shared" ]] && create_args+=(--shared-dirs="$src_shared")
 
     info "Cloning '${src}' → '${name}' (${domain})..."
     app_create "${create_args[@]}"
@@ -6942,6 +7084,154 @@ app_clone() {
 
     log_action "APP CLONE: $src → $name domain=$domain"
     success "Cloned '${src}' → '${name}'. Deploy when ready: cipi deploy ${name}"
+}
+
+# ── CLONE OF A CUSTOM APP ─────────────────────────────────────
+# A custom app (cipi app create --custom) is its files in ~/htdocs — uploaded
+# over SFTP, or deployed from a repository — and the databases linked to it.
+# Its clone (a demo, a staging copy) is a custom app of its own: the same PHP,
+# document root and PHP entry list, a copy of htdocs, and for each database a
+# new one, with the data unless --no-db.
+#
+# What must not happen is a clone that writes into the source's database: its
+# files name it. Cipi does not keep those passwords — the app's own config
+# does — so the clone's database user is given the password of the source's
+# (db_user_auth_copy: its hash), and in the copied files the lines that set
+# the database and its user (wp-config.php's DB_NAME and DB_USER, an .env's
+# DB_DATABASE, a DSN's dbname=…) are pointed at the clone's. What is still
+# found naming the source's database afterwards is listed, as is a password
+# that could not be carried over.
+
+# Run as the clone's user (app_call), in the copy: the files of the database
+# settings, each line that names the database or the user rewritten. Prints
+# "changed <file>" and, after, "left <file>:<line>" for what still names the
+# source's database on a line about databases.
+_app_clone_db_refs() {   # <dir> <old db> <new db> <old user> <new user>
+    local dir="$1" od="$2" nd="$3" ou="$4" nu="$5" f key script t
+    key='([Dd][Bb]|DATABASE|[Dd]atabase|[Dd][Bb][Nn]ame|USER|[Uu]ser|USERNAME|[Uu]sername|mysql:|pgsql:|postgres|mariadb:|sqlsrv:)'
+    script=""
+    for t in "${od}:${nd}" "${ou}:${nu}"; do
+        local o="${t%%:*}" n="${t#*:}"
+        [[ -n "$o" && "$o" != "$n" ]] || continue
+        script+="s/(['\"])${o}(['\"])/\\1${n}\\2/g; "
+        script+="s/(=[[:space:]]*)${o}([[:space:]]*(#.*)?)\$/\\1${n}\\2/; "
+        script+="s/(dbname=)${o}([^A-Za-z0-9_]|\$)/\\1${n}\\2/g; "
+        script+="s#(://)${o}([:@])#\\1${n}\\2#g; "
+        script+="s#(@[^/[:space:]'\"]*/)${o}([?'\"[:space:]]|\$)#\\1${n}\\2#g; "
+    done
+    [[ -n "$script" ]] || return 0
+    while IFS= read -r -d '' f; do
+        grep -qE "$key" "$f" 2>/dev/null || continue
+        grep -qE "(^|[^A-Za-z0-9_])(${od}|${ou})([^A-Za-z0-9_]|\$)" "$f" 2>/dev/null || continue
+        cp -p "$f" "${f}.cipi-clone" 2>/dev/null || continue
+        sed -E -i "/${key}/{ ${script} }" "$f" 2>/dev/null || { mv -f "${f}.cipi-clone" "$f"; continue; }
+        if cmp -s "$f" "${f}.cipi-clone"; then rm -f "${f}.cipi-clone"; else rm -f "${f}.cipi-clone"; echo "changed ${f#"${dir}/"}"; fi
+    done < <(find "$dir" \( -name vendor -o -name node_modules -o -name .git -o -name uploads -o -name cache \) -prune -o \
+                -type f -size -1024k \( -name '*.php' -o -name '*.inc' -o -name '*.ini' -o -name '*.env' -o -name '.env*' -o -name '*.yml' \
+                -o -name '*.yaml' -o -name '*.json' -o -name '*.conf' -o -name '*.cfg' -o -name '*.py' -o -name '*.js' \) -print0 2>/dev/null)
+    grep -rnE --include='*.php' --include='*.inc' --include='*.ini' --include='.env*' --include='*.env' --include='*.yml' --include='*.yaml' \
+        --include='*.json' --include='*.conf' --include='*.cfg' --exclude-dir=vendor --exclude-dir=node_modules --exclude-dir=.git \
+        "${key}.*(['\"=/]${od}(['\"?[:space:]]|\$))" "$dir" 2>/dev/null | head -n 5 | sed "s#^${dir}/#left #; s#:\\([0-9]*\\):.*#:\\1#"
+    return 0
+}
+
+_app_clone_custom() {   # <src> <name> <domain> <env label> <with db>
+    local src="$1" name="$2" domain="$3" env_label="$4" with_db="$5"
+    local php_ver docroot repo branch entry
+    php_ver=$(app_get "$src" php); docroot=$(app_get "$src" docroot)
+    repo=$(app_get "$src" repository); branch=$(app_get "$src" branch)
+    entry=$(app_php_entry "$src")
+    local -a dbs=()
+    mapfile -t dbs < <(vault_read apps.json | jq -r --arg a "$src" '(.[$a].databases // [])[] | "\(.engine // "mariadb")\t\(.name)"' 2>/dev/null || true)
+
+    local create_args=(--custom --user="$name" --domain="$domain" --php="$php_ver" --env="$env_label" --docroot="${docroot:-/}" --no-db --php-entry="${entry:-off}")
+    if [[ -n "$repo" && "$(app_get "$src" git_public)" != "true" ]]; then
+        create_args+=(--repository="$repo" --branch="$branch")
+    elif [[ -n "$repo" ]]; then
+        create_args+=(--repository="$repo" --branch="$branch" --public)
+    else
+        create_args+=(--repository=)   # SFTP only, like its source: nothing asked
+    fi
+    info "Cloning '${src}' → '${name}' (${domain}): a custom app — its files, $(( ${#dbs[@]} )) database(s)..."
+    app_create "${create_args[@]}"
+    app_set "$name" cloned_from "$src"
+
+    # The files: read as the source's user, written as the clone's — root
+    # walks neither tree, and a link in the source stays a link.
+    step "Copying htdocs ${src} → ${name}..."
+    if app_as "$src" tar -C "/home/${src}/htdocs" -cf - . 2>/dev/null \
+        | app_as "$name" tar -C "/home/${name}/htdocs" -xpf - --no-same-owner 2>/dev/null; then
+        success "Files copied ($(du -sh "/home/${name}/htdocs" 2>/dev/null | cut -f1))"
+    else
+        warn "The copy of htdocs did not finish — check /home/${name}/htdocs"
+    fi
+
+    # The databases: one of the clone's own for each one of the source's.
+    # shellcheck source=/dev/null
+    declare -f db_create_database >/dev/null 2>&1 || source "${CIPI_LIB}/db.sh"
+    local row eng old new olduser pass i=0 refs auth_note=()
+    for row in ${dbs[@]+"${dbs[@]}"}; do
+        eng="${row%%$'\t'*}"; old="${row#*$'\t'}"; i=$((i + 1))
+        new="$name"; [[ $i -gt 1 ]] && new="${name}${i}"
+        while db_database_exists "$eng" "$new" 2>/dev/null; do new="${new}x"; done
+        olduser=$(_db_meta_user "$eng" "$old"); [[ -n "$olduser" ]] || olduser="$old"
+        pass=$(generate_password 40)
+        step "Database ${old} → ${new} ($(db_engine_label "$eng"))..."
+        if ! db_create_database "$eng" "$new" "$new" "$pass"; then
+            warn "Could not create '${new}' — the clone has no copy of '${old}'"; continue
+        fi
+        _db_meta_set "$eng" "$new" "$new"
+        _db_link_set "$name" "$eng" "$new"
+        if db_user_auth_copy "$eng" "$olduser" "$new"; then
+            auth_note+=("${new}: user ${new}, the password of ${olduser}")
+        else
+            auth_note+=("${new}: user ${new}, password ${pass} — a new one: set it in the clone's files")
+        fi
+        if [[ "$with_db" == "true" ]]; then
+            local dump; dump="/var/log/cipi/backups/${eng}_${old}_clone_$(date +%Y%m%d_%H%M%S).sql.gz"
+            mkdir -p /var/log/cipi/backups
+            if db_dump_database "$eng" "$old" "$dump" && db_restore_database "$eng" "$new" "$dump"; then
+                success "Data of ${old} copied"
+            else
+                warn "The data of ${old} could not be copied — '${new}' is empty"
+            fi
+            rm -f "$dump"
+        fi
+        refs=$(app_call "$name" "_app_clone_db_refs" _app_clone_db_refs "/home/${name}/htdocs" "$old" "$new" "$olduser" "$new" || true)
+        if grep -q '^changed ' <<< "$refs"; then
+            success "Pointed at ${new}: $(grep '^changed ' <<< "$refs" | sed 's/^changed //' | paste -sd, - | sed 's/,/, /g')"
+        else
+            warn "No file of the copy names '${old}' on a database line: if the app reads its settings from elsewhere, point them at '${new}'"
+        fi
+        if grep -q '^left ' <<< "$refs"; then
+            warn "Still naming '${old}' (check, the clone must not write there): $(grep '^left ' <<< "$refs" | sed 's/^left //' | paste -sd, - | sed 's/,/, /g')"
+        fi
+    done
+
+    # WordPress keeps its address in its database: with wp-cli on the server
+    # (cipi package install wp-cli) the copy answers on the clone's domain.
+    local wpdir=""
+    for wpdir in "/home/${name}/htdocs/${docroot}" "/home/${name}/htdocs"; do
+        [[ -f "${wpdir%/}/wp-config.php" ]] && break
+        wpdir=""
+    done
+    if [[ -n "$wpdir" && "$with_db" == "true" && ${#dbs[@]} -gt 0 ]]; then
+        local from_host to_host; from_host=$(domain_url_host "$(app_get "$src" domain)"); to_host=$(domain_url_host "$domain")
+        if command -v wp >/dev/null 2>&1 && app_as "$name" wp --path="${wpdir%/}" search-replace "//${from_host}" "//${to_host}" --all-tables --skip-columns=guid --quiet >/dev/null 2>&1; then
+            success "WordPress: //${from_host} → //${to_host} in the database"
+        else
+            info "WordPress keeps its address in the database: as ${name}, wp search-replace '//${from_host}' '//${to_host}' --all-tables --skip-columns=guid"
+        fi
+    fi
+
+    local lim; lim=$(vault_read apps.json | jq -c --arg a "$src" '.[$a].limits // empty')
+    [[ -n "$lim" && "$lim" != "null" ]] && app_set_json "$name" limits "$lim"
+    log_action "APP CLONE (custom): $src → $name domain=$domain dbs=${#dbs[@]}"
+    if (( ${#auth_note[@]} )); then
+        echo -e "  ${BOLD}Databases${NC}"
+        printf '    %s\n' "${auth_note[@]}"
+    fi
+    success "Cloned '${src}' → '${name}'$([[ -n "$repo" ]] && echo ". Deploy when ready: cipi deploy ${name}")"
 }
 
 # Recreate the provider webhook (optionally rotate CIPI_WEBHOOK_TOKEN).
@@ -7024,6 +7314,10 @@ app_command() {
         delete)  app_delete "$@" ;;
         convert) app_convert "$@" ;;
         clone)   app_clone "$@" ;;
+        status)
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/app-status.sh"
+            app_status_cmd "$@" ;;
         reverb)  app_reverb "$@" ;;
         limits)  app_limits "$@" ;;
         jit)     app_jit "$@" ;;

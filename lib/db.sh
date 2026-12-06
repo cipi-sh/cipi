@@ -393,6 +393,46 @@ SQL
     esac
 }
 
+# <to_user> signs in with the password of <from_user>: its stored hash, copied
+# — the password itself is nowhere on the server. For the clone of a custom
+# app (cipi app clone): its files name the source's password, and only the
+# database and the user they name have to change. MariaDB (and MySQL with
+# mysql_native_password) keep a hash of the password alone; PostgreSQL's
+# SCRAM-SHA-256 verifier does not include the role's name either. A hash that
+# cannot be moved (MySQL's caching_sha2_password, PostgreSQL's md5, which
+# hashes the name too) is 1: the caller keeps the new user's own password.
+db_user_auth_copy() {   # <engine> <from_user> <to_user>
+    local engine="$1" from="$2" to="$3" row plugin auth ver h
+    [[ "$from" =~ ^[A-Za-z0-9_]{1,64}$ && "$to" =~ ^[A-Za-z0-9_]{1,64}$ ]] || return 1
+    case "$engine" in
+        mariadb)
+            row=$(_db_mariadb_exec -N -B -e "SELECT plugin, authentication_string FROM mysql.user WHERE User='${from}' AND Host IN ('localhost','127.0.0.1') ORDER BY Host='localhost' DESC LIMIT 1" 2>/dev/null) || return 1
+            IFS=$'\t' read -r plugin auth <<< "$row"
+            [[ -n "$auth" && "$auth" =~ ^[A-Za-z0-9*./\$]+$ ]] || return 1
+            ver=$(_db_mariadb_exec -N -B -e "SELECT VERSION()" 2>/dev/null) || return 1
+            if [[ "$ver" == *MariaDB* ]]; then
+                [[ "$plugin" =~ ^(mysql_native_password|ed25519)$ ]] || return 1
+                for h in localhost 127.0.0.1; do
+                    _db_mariadb_exec -e "ALTER USER '${to}'@'${h}' IDENTIFIED VIA ${plugin} USING '${auth}'" >/dev/null 2>&1 || return 1
+                done
+            else
+                [[ "$plugin" == "mysql_native_password" ]] || return 1
+                for h in localhost 127.0.0.1; do
+                    _db_mariadb_exec -e "ALTER USER '${to}'@'${h}' IDENTIFIED WITH mysql_native_password AS '${auth}'" >/dev/null 2>&1 || return 1
+                done
+            fi
+            _db_mariadb_exec -e "FLUSH PRIVILEGES" >/dev/null 2>&1 || true
+            ;;
+        pgsql)
+            auth=$(_db_pgsql_exec -tAc "SELECT rolpassword FROM pg_authid WHERE rolname='${from}'" 2>/dev/null) || return 1
+            [[ "$auth" == SCRAM-SHA-256\$* && "$auth" =~ ^[A-Za-z0-9+/=:\$-]+$ ]] || return 1
+            _db_pgsql_exec -c "ALTER USER \"${to}\" WITH PASSWORD '${auth}';" >/dev/null 2>&1 || return 1
+            ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
 db_drop_database() {
     local engine="$1" name="$2" user="${3:-$2}"
     case "$engine" in

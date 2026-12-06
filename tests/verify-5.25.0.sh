@@ -101,7 +101,7 @@ grep -qx 'INERTIA_SSR=true' <<< "$e" && grep -qx 'INERTIA_SSR_URL=http://127.0.0
 [[ "$(GSL 'go_bool on; go_bool OFF; go_bool yes; go_bool 0' | paste -sd' ' -)" == "true false true false" ]] && ! GSL 'go_bool maybe' >/dev/null && pass "on|off values" || fail "go_bool"
 echo '{"blog":{"go_scheduler":true,"node_framework":"laravel-go"}}' > "$F/apps.json"
 GSL 'go_crontab_write blog 8.4' >/dev/null
-grep -qx '\* \* \* \* \* cd /home/blog/current && ./bin/app schedule:run >> /dev/null 2>&1' "$F/crontab" && grep -q 'test -f /home/blog/.deploy-trigger .* /usr/local/bin/cipi-app-deploy blog 8.4 webhook' "$F/crontab" \
+grep -q '^\* \* \* \* \* cd /home/blog/current && ./bin/app schedule:run >> /dev/null 2>&1; s=\$?; echo .* > /home/blog/logs/.schedule-last$' "$F/crontab" && grep -q 'test -f /home/blog/.deploy-trigger .* /usr/local/bin/cipi-app-deploy blog 8.4 webhook' "$F/crontab" \
     && pass "crontab: schedule:run of the release being served, started from it, and the deploy trigger" || fail "go crontab: $(cat "$F/crontab")"
 echo '{"blog":{"go_scheduler":false,"node_framework":"laravel-go"}}' > "$F/apps.json"
 GSL 'go_crontab_write blog 8.4' >/dev/null
@@ -788,7 +788,7 @@ J() { jq -r "$1" "${TMP}/cfg/apps.json"; }
 o=$(G 'app_edit gopher --scheduler=on --queue=off')
 [[ "$o" == *"Queue worker → off"*"Scheduler → on (schedule:run every minute)"*"RECIPE gopher"*"cipi node restart gopher"* && "$(J '.gopher | "\(.go_queue) \(.go_scheduler)"')" == "false true" && "$(J '.gopher | has("rust_queue") or has("rust_scheduler")')" == "false" ]] \
     && pass "cipi app edit --queue=off --scheduler=on: go_queue and go_scheduler in the entry, the recipe written again" || fail "edit queue/scheduler: ${o} $(J '.gopher')"
-grep -q '# Laravel Go scheduler' "$F/crontab" && grep -qx '\* \* \* \* \* cd /home/gopher/current && ./bin/app schedule:run >> /dev/null 2>&1' "$F/crontab" && pass "…the crontab has schedule:run" || fail "edit crontab: $(cat "$F/crontab")"
+grep -q '# Laravel Go scheduler' "$F/crontab" && grep -q '^\* \* \* \* \* cd /home/gopher/current && ./bin/app schedule:run >> /dev/null 2>&1; s=\$?; echo .* > /home/gopher/logs/.schedule-last$' "$F/crontab" && pass "…the crontab has schedule:run" || fail "edit crontab: $(cat "$F/crontab")"
 jq -e '.framework == "laravel-go" and .queue == false' "${TMP}/nstate/gopher.json" >/dev/null && pass "…the state file the switch reads follows" || fail "edit state: $(cat "${TMP}/nstate/gopher.json")"
 mkdir -p "${TMP}/eh/gopher/shared"; printf 'APP_NAME=gopher\nINERTIA_SSR=false\n' > "${TMP}/eh/gopher/shared/.env"
 GE_() { G 'eval "$(declare -f app_edit | sed "s|/home/|'"${TMP}"'/eh/|g")"; '"$1"; }

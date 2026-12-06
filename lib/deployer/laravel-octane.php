@@ -49,7 +49,9 @@ after('deploy:symlink', 'workers:restart');
 // `cipi deploy <app> --unlock`. A deploy refused because another one is
 // running is not a failure for Deployer, and releases nothing.
 after('deploy:failed', 'deploy:unlock');
-after('deploy:symlink', 'octane:reload');
+// Octane is restarted by workers:restart above, on the release that just went
+// live (a FrankenPHP server serves the release it was started from). No
+// octane:reload after it: it reloaded a server that was still starting.
 
 task('cipi:chmod_storage_logs_dir', function () {
     run('chmod 775 {{release_path}}/storage/logs 2>/dev/null || true');
@@ -106,7 +108,8 @@ task('horizon:terminate', function () {
     run('[ ! -L {{deploy_path}}/current ] || [ ! -f {{deploy_path}}/current/vendor/laravel/horizon/composer.json ] || {{bin/php}} {{deploy_path}}/current/artisan horizon:terminate 2>/dev/null || true');
 });
 
-// Graceful Octane worker reload after symlink — only if laravel/octane is present.
+// Graceful Octane worker reload — only if laravel/octane is present. Not part of
+// the deploy (see above): kept for `dep octane:reload` by hand.
 task('octane:reload', function () {
     run('[ ! -L {{deploy_path}}/current ] || [ ! -f {{deploy_path}}/current/vendor/laravel/octane/composer.json ] || {{bin/php}} {{deploy_path}}/current/artisan octane:reload 2>/dev/null || true');
 });

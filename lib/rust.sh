@@ -454,7 +454,7 @@ rust_crontab_write() {   # <app> <php version>
     {
         if [[ "$(app_get "$app" rust_scheduler 2>/dev/null || true)" == "true" ]]; then
             echo "# Laravel Rust scheduler"
-            echo "* * * * * cd ${home}/current && ./${RUST_START} schedule:run >> /dev/null 2>&1"
+            echo "* * * * * cd ${home}/current && ./${RUST_START} schedule:run >> /dev/null 2>&1$(schedule_heartbeat "$home")"
         fi
         echo "# Cipi deploy trigger (written by the webhook receiver)"
         echo "* * * * * test -f ${home}/.deploy-trigger && mv -f ${home}/.deploy-trigger ${home}/.deploy-trigger.run && /usr/local/bin/cipi-app-deploy ${app} ${php_ver} webhook >/dev/null 2>&1"

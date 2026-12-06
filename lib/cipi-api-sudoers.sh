@@ -5,6 +5,12 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.26.0 adds `app status` (read-only: the scheduler's last run, the
+# processes, the size of the databases and of the Valkey, the checks on the
+# .env — the panel's Health section). `app clone *` was here already; it now
+# takes a custom app too. `gui export|import` stay the server's: an archive
+# with every token of the panel is not made or read for the panel itself.
+#
 # 5.25.0 adds a certificate of the operator's own for an app (`ssl custom
 # <app>`: what is installed, --json; --remove; and the install itself, which
 # from www-data takes the certificate and its key on standard input only —
@@ -166,6 +172,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi app delete *, \
                                /usr/local/bin/cipi app convert *, \
                                /usr/local/bin/cipi app clone *, \
+                               /usr/local/bin/cipi app status *, \
                                /usr/local/bin/cipi app reverb *, \
                                /usr/local/bin/cipi app limits *, \
                                /usr/local/bin/cipi app jit *, \

@@ -371,12 +371,44 @@ _node_valid_output() {
     return 0
 }
 
+# Directories a Node app writes to while it runs (uploads, a SQLite file): kept
+# in ~/shared and linked into every release. "media, public/uploads/" →
+# "media,public/uploads"; "" or "none" → nothing. $2 = the build output nginx
+# serves (spa/static), which is each release's own. Prints the list, or
+# refuses with error() and returns 1.
+_node_shared_dirs_clean() {   # <list> [output]
+    local raw="$1" output="${2%/}" d o list=() parts=()
+    [[ -z "$raw" || "$raw" == "none" ]] && return 0
+    [[ "$raw" != *$'\n'* ]] || { error "Invalid shared directories: a list with commas, e.g. media,public/uploads"; return 1; }
+    local IFS=,
+    read -r -a parts <<< "$raw"
+    for d in ${parts[@]+"${parts[@]}"}; do
+        d="${d#"${d%%[![:space:]]*}"}"; d="${d%"${d##*[![:space:]]}"}"; d="${d%/}"
+        # The rules of --output: inside the repository, never secrets or
+        # dependencies. No "." segment either: media and ./media are one folder.
+        if ! _node_valid_output "$d" || [[ "/${d}/" == */./* || "$d" =~ ^\.(next|nuxt|output)$ ]]; then
+            error "Invalid shared directory '${d}': a directory inside the repository that the app writes to, e.g. media"; return 1
+        fi
+        if [[ -n "$output" && ( "${d}/" == "${output}/"* || "${output}/" == "${d}/"* ) ]]; then
+            error "Shared directory '${d}' overlaps the build output '${output}': every release has its own"; return 1
+        fi
+        for o in ${list[@]+"${list[@]}"}; do
+            if [[ "${d}/" == "${o}/"* || "${o}/" == "${d}/"* ]]; then
+                error "Shared directories '${o}' and '${d}' overlap: name the outer one only"; return 1
+            fi
+        done
+        list+=("$d")
+    done
+    (( ${#list[@]} <= 10 )) || { error "At most 10 shared directories"; return 1; }
+    printf '%s' "${list[*]}"
+}
+
 _node_valid_health() { [[ "$1" =~ ^/[A-Za-z0-9._~/-]{0,200}$ ]]; }
 
 _node_valid_mode() { [[ "$1" =~ ^(spa|static|ssr)$ ]]; }
 
 # Resolve --node / --framework / --build / --start / --output / --health-path /
-# --node-version into NODE_OPT_* (create), refusing anything invalid.
+# --node-version / --shared-dirs into NODE_OPT_* (create), refusing anything invalid.
 _node_resolve_create_opts() {
     local mode="${ARG_node:-}" fw="${ARG_framework:-}" preset=""
     [[ "$mode" == "true" ]] && mode=""
@@ -398,6 +430,8 @@ _node_resolve_create_opts() {
         [[ "$NODE_OPT_MODE" == "ssr" ]] || { error "A ${bin_label} app is a server: --node=${NODE_OPT_MODE} does not apply"; return 1; }
         [[ -z "${ARG_start:-}" && -z "${ARG_output:-}" ]] \
             || { error "--start and --output are not for ${bin_label} apps: the app starts the binary Cipi builds (bin/app)"; return 1; }
+        # Its --shared-dirs are the ones of the apps with PHP's recipes, on top of
+        # storage/ (app_create, lib/common.sh), not the Node recipe's.
         NODE_OPT_START="bin/app"
         NODE_OPT_HEALTH="${ARG_health_path:-/up}"
     fi
@@ -416,6 +450,11 @@ _node_resolve_create_opts() {
     else
         _node_valid_output "$NODE_OPT_OUTPUT" || { error "Invalid --output: a directory inside the repository, e.g. dist"; return 1; }
         NODE_OPT_START=""
+    fi
+    NODE_OPT_SHARED=""
+    if [[ -z "$(binary_kind_of "$fw")" ]]; then
+        [[ "${ARG_shared_dirs:-}" != "true" ]] || { error "--shared-dirs needs a value: --shared-dirs=media"; return 1; }
+        NODE_OPT_SHARED=$(_node_shared_dirs_clean "${ARG_shared_dirs:-}" "$NODE_OPT_OUTPUT") || return 1
     fi
     return 0
 }
@@ -449,6 +488,7 @@ _node_state_write() {
         health: (.node_health // "/"),
         health_timeout: ((.node_health_timeout // 60) | tonumber),
         drain: 5,
+        switch: (if .node_switch == "recreate" then "recreate" else "bluegreen" end),
         ports: ((.node_ports // []) | map(tonumber)),
         domain: $h,
         active: ($cur.active // -1),
@@ -628,7 +668,7 @@ EOF
 }
 
 # ~/.deployer/node.json — what the recipe reads right before install and build:
-# the mode, the Node major and the build output. Rewritten whenever those change
+# the mode, the Node major, the build output and the shared directories. Rewritten whenever those change
 # (create, app edit, cipi.yml at deploy time). The build command itself lives in
 # node-build.sh; start command and ports stay in the root-only state file.
 _node_recipe_config_write() {
@@ -645,7 +685,8 @@ _node_recipe_config_write() {
         if [[ -z "$(app_get "$app" node_version)" ]]; then app_rm "$app" "$f"; return 0; fi
     fi
     json=$(vault_read apps.json | jq -c --arg a "$app" '.[$a] | if .runtime == "node" then {
-        mode: (.node_mode // "spa"), version: (.node_version // "" | tostring), output: (.node_output // "")
+        mode: (.node_mode // "spa"), version: (.node_version // "" | tostring), output: (.node_output // ""),
+        shared_dirs: (.node_shared_dirs // "")
     } else {version: (.node_version | tostring)} end') || json=""
     if [[ -n "$json" ]]; then
         # Still replaced in one rename: a deploy may be reading it.
@@ -659,7 +700,7 @@ _node_recipe_config_write() {
 # app has: framework preset first, explicit keys on top, current values for the
 # rest. $1=app $2=the validated `node` object (JSON). Prints the result as JSON
 # ({node_mode, node_version, node_build, node_start, node_output, node_health,
-# node_framework}) or refuses with error() and returns 1.
+# node_framework, node_shared_dirs}) or refuses with error() and returns 1.
 _node_desired_from_yml() {
     local app="$1" nj="$2" cur fw preset="" p_mode="" p_build="" p_start="" p_output=""
     cur=$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')
@@ -669,7 +710,7 @@ _node_desired_from_yml() {
     local bin_kind; bin_kind=$(binary_kind_of "$(jq -r '.node_framework // empty' <<< "$cur")")
     if [[ -n "$bin_kind" ]]; then
         local bad
-        bad=$(jq -r '[keys[] | select(. == "mode" or . == "start" or . == "output" or . == "framework")] | join(", ")' <<< "$nj")
+        bad=$(jq -r '[keys[] | select(. == "mode" or . == "start" or . == "output" or . == "framework" or . == "shared_dirs")] | join(", ")' <<< "$nj")
         [[ -z "$bad" ]] || { error "node.${bad%%,*} is not for a $(binary_label "$bin_kind") app (version, build and health_path are)"; return 1; }
     fi
     fw=$(jq -r '.framework // empty' <<< "$nj")
@@ -686,7 +727,7 @@ _node_desired_from_yml() {
         v=$(jq -r --arg k "$3" '.[$k] // empty | tostring' <<< "$cur")
         printf '%s' "${v:-$4}"
     }
-    local mode version build start output health
+    local mode version build start output health shared
     mode=$(pick mode "$p_mode" node_mode spa)
     version=$(pick version "" node_version "$NODE_DEFAULT_MAJOR")
     build=$(pick build "$p_build" node_build "npm run build")
@@ -694,6 +735,8 @@ _node_desired_from_yml() {
     output=$(pick output "$p_output" node_output dist)
     health=$(pick health_path "" node_health /)
     unset -f pick
+    # Not pick: an empty list is an answer here (nothing shared), not a gap.
+    shared=$(jq -r --argjson c "$cur" 'if has("shared_dirs") then .shared_dirs else ($c.node_shared_dirs // "") end' <<< "$nj")
 
     _node_valid_mode "$mode" || { error "node.mode must be spa, static or ssr"; return 1; }
     _node_valid_major "$version" || { error "node.version must be an even (LTS) major such as 22 or 24"; return 1; }
@@ -705,10 +748,11 @@ _node_desired_from_yml() {
     else
         _node_valid_output "$output" || { error "node.output: a directory inside the repository, e.g. dist"; return 1; }
     fi
+    shared=$(_node_shared_dirs_clean "$shared" "$([[ "$mode" == "ssr" ]] || printf '%s' "$output")") || return 1
     [[ -z "$fw" ]] && fw=$(jq -r '.node_framework // empty' <<< "$cur")
     jq -nc --arg m "$mode" --arg v "$version" --arg b "$build" --arg s "$start" --arg o "$output" \
-        --arg h "$health" --arg f "$fw" \
-        '{node_mode: $m, node_version: $v, node_build: $b, node_start: $s, node_output: $o, node_health: $h, node_framework: $f}'
+        --arg h "$health" --arg f "$fw" --arg sd "$shared" \
+        '{node_mode: $m, node_version: $v, node_build: $b, node_start: $s, node_output: $o, node_health: $h, node_framework: $f, node_shared_dirs: $sd}'
 }
 
 # "key: old → new" lines between the app's node settings and a desired object.
@@ -718,7 +762,7 @@ _node_desired_diff() {
     vault_read apps.json | jq -r --arg a "$app" --argjson w "$want" '
         .[$a] as $c
         | ($w.node_mode) as $m
-        | ["node_mode", "node_version", "node_build", "node_framework"]
+        | ["node_mode", "node_version", "node_build", "node_framework", "node_shared_dirs"]
           + (if $m == "ssr" then ["node_start", "node_health"] else ["node_output"] end)
         | .[]
         | . as $k
@@ -767,6 +811,7 @@ _node_status_cmd() {
     else
         printf "  %-10s ${CYAN}%s${NC}\n" "Output" "$(app_get "$app" node_output)"
     fi
+    [[ -n "$(app_get "$app" node_shared_dirs)" ]] && printf "  %-10s ${CYAN}%s${NC}\n" "Shared" "$(app_get "$app" node_shared_dirs)"
     [[ -L "/home/${app}/current" ]] && printf "\n  %-10s ${CYAN}%s${NC}\n" "Release" "$(basename "$(readlink -f "/home/${app}/current")")"
     echo ""
 }

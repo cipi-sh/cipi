@@ -430,7 +430,8 @@ _node_resolve_create_opts() {
         [[ "$NODE_OPT_MODE" == "ssr" ]] || { error "A ${bin_label} app is a server: --node=${NODE_OPT_MODE} does not apply"; return 1; }
         [[ -z "${ARG_start:-}" && -z "${ARG_output:-}" ]] \
             || { error "--start and --output are not for ${bin_label} apps: the app starts the binary Cipi builds (bin/app)"; return 1; }
-        [[ -z "${ARG_shared_dirs:-}" ]] || { error "--shared-dirs is not for ${bin_label} apps: storage/ is shared already"; return 1; }
+        # Its --shared-dirs are the ones of the apps with PHP's recipes, on top of
+        # storage/ (app_create, lib/common.sh), not the Node recipe's.
         NODE_OPT_START="bin/app"
         NODE_OPT_HEALTH="${ARG_health_path:-/up}"
     fi
@@ -450,8 +451,11 @@ _node_resolve_create_opts() {
         _node_valid_output "$NODE_OPT_OUTPUT" || { error "Invalid --output: a directory inside the repository, e.g. dist"; return 1; }
         NODE_OPT_START=""
     fi
-    [[ "${ARG_shared_dirs:-}" != "true" ]] || { error "--shared-dirs needs a value: --shared-dirs=media"; return 1; }
-    NODE_OPT_SHARED=$(_node_shared_dirs_clean "${ARG_shared_dirs:-}" "$NODE_OPT_OUTPUT") || return 1
+    NODE_OPT_SHARED=""
+    if [[ -z "$(binary_kind_of "$fw")" ]]; then
+        [[ "${ARG_shared_dirs:-}" != "true" ]] || { error "--shared-dirs needs a value: --shared-dirs=media"; return 1; }
+        NODE_OPT_SHARED=$(_node_shared_dirs_clean "${ARG_shared_dirs:-}" "$NODE_OPT_OUTPUT") || return 1
+    fi
     return 0
 }
 
@@ -484,6 +488,7 @@ _node_state_write() {
         health: (.node_health // "/"),
         health_timeout: ((.node_health_timeout // 60) | tonumber),
         drain: 5,
+        switch: (if .node_switch == "recreate" then "recreate" else "bluegreen" end),
         ports: ((.node_ports // []) | map(tonumber)),
         domain: $h,
         active: ($cur.active // -1),

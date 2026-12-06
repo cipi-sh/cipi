@@ -57,9 +57,11 @@ echo "--- cipi app create"
 [[ -z "$(H 'ARG_framework=next; _node_resolve_create_opts && echo "$NODE_OPT_SHARED"')" ]] && pass "…and shares nothing unless told" || fail "create default"
 H 'ARG_framework=next; ARG_shared_dirs=true; _node_resolve_create_opts' >/dev/null && fail "--shared-dirs without a value" || pass "--shared-dirs needs a value"
 H 'ARG_framework=vite; ARG_shared_dirs=dist; _node_resolve_create_opts' >/dev/null && fail "the output was shared" || pass "the build output is not shared"
+# A Laravel Rust or Laravel Go app takes them as an app with PHP's recipes
+# does, beside storage/ (shared_dirs, verify-5.26.0.sh): not the Node recipe's.
 for fw in laravel-rust laravel-go; do
-    out=$(H "ARG_framework=${fw}; ARG_shared_dirs=media; _node_resolve_create_opts"); rc=$?
-    [[ $rc -eq 1 && "$out" == *"storage/ is shared already"* ]] && pass "${fw}: refused" || fail "${fw}: rc=${rc} ${out}"
+    out=$(H "ARG_framework=${fw}; ARG_shared_dirs=media; _node_resolve_create_opts && echo \"[\$NODE_OPT_SHARED]\""); rc=$?
+    [[ $rc -eq 0 && "$out" == *"[]"* ]] && pass "${fw}: not a Node app's shared directory" || fail "${fw}: rc=${rc} ${out}"
 done
 
 echo "--- cipi.yml"
@@ -121,7 +123,10 @@ for v in none ''; do
     [[ $rc -eq 0 && "$(sd)" == - && "$out" == *"media is no longer shared"* && "$out" == *"data is no longer shared"* ]] && pass "--shared-dirs=${v}: nothing shared, the files stay" || fail "edit '${v}': rc=${rc} ${out}"
 done
 echo "$before" | jq '.shop.node_framework = "laravel-go"' > "${TMP}/apps.json"
-E '--shared-dirs=x' >/dev/null; [[ $? -eq 1 ]] && pass "refused for a Laravel Go app" || fail "edit go"
+E '--shared-dirs=storage/x' >/dev/null; [[ $? -eq 1 ]] && pass "Laravel Go: inside storage/, which it shares already, refused" || fail "edit go storage"
+out=$(E '--shared-dirs=uploads'); rc=$?
+[[ $rc -eq 0 && "$(jq -r '.shop.shared_dirs' "${TMP}/apps.json")" == uploads && "$(jq -r '.shop.node_shared_dirs // "-"' "${TMP}/apps.json")" == "media,data" ]] \
+    && pass "Laravel Go: kept as an app with PHP's recipes keeps them, not in node_shared_dirs" || fail "edit go: rc=${rc} ${out}"
 
 echo "--- cipi yml generate"
 echo "$before" > "${TMP}/apps.json"; H '_yml_generate shop' > "$Y"

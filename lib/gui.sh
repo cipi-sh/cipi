@@ -1568,6 +1568,170 @@ gui_sso_command() {
     esac
 }
 
+# ── MOVING THE PANEL TO ANOTHER SERVER (cipi gui export | import) ──
+# The panel keeps everything it knows in its SQLite database — its users and
+# their 2FA and passkeys, the servers it manages and their API tokens, teams,
+# connectors, notifications — and the tokens and secrets in it are encrypted
+# with its APP_KEY. Installing it on another server and adding every API
+# again is what moving it meant: with twenty servers, an afternoon.
+#
+#   cipi gui export [--output=FILE] [--passphrase=…|--passphrase-stdin]
+#   cipi gui import FILE [--passphrase=…|--passphrase-stdin] [--yes]
+#
+# The archive: the database as SQL (sqlite3 .dump, read by www-data — the
+# panel's tree is its, and root opens nothing in it), the APP_KEY (and
+# APP_PREVIOUS_KEYS) that decrypts what is in it, the single sign-on
+# settings, and the version of cipi/gui that wrote it — encrypted as cipi
+# sync encrypts its archives (AES-256, a key from the passphrase), the
+# passphrase in openssl's environment, never on a command line.
+#
+# The import goes on a server where the panel is installed already (cipi gui
+# <domain>: its domain, its certificate, its admin): that panel's database and
+# key are kept aside in storage/app/cipi-import-backup-<time>, replaced, and
+# migrated to its own cipi/gui. The servers it lists keep their addresses —
+# an API that admits clients by IP (cipi api ip-whitelist) has to admit the
+# new one. The old panel keeps working until it is removed (cipi gui remove).
+
+GUI_EXPORT_ENV_KEYS="APP_KEY APP_PREVIOUS_KEYS ${GUI_SSO_KEYS:-}"
+
+_gui_db_path() {
+    local envtext raw
+    envtext=$(panel_env_read "${CIPI_GUI_ROOT}/.env") || envtext=""
+    grep -q '^DB_CONNECTION=sqlite' <<< "$envtext" || return 1
+    raw=$(grep '^DB_DATABASE=' <<< "$envtext" | head -1 | cut -d= -f2- | tr -d '[:space:]"\r' || true)
+    [[ -z "$raw" || "$raw" == "null" ]] && raw="database/database.sqlite"
+    [[ "$raw" =~ ^/ ]] && printf '%s' "$raw" || printf '%s' "${CIPI_GUI_ROOT}/${raw}"
+}
+
+_gui_passphrase() {   # <export|import> → the passphrase on stdout
+    local mode="$1" p="${ARG_passphrase:-}" p2=""
+    if [[ "${ARG_passphrase_stdin:-}" == "true" ]]; then IFS= read -r p || true; fi
+    if [[ -z "$p" ]]; then
+        [[ -t 0 ]] || { error "A passphrase is needed: --passphrase=… or --passphrase-stdin"; return 1; }
+        read -rsp "  Passphrase ($([[ "$mode" == export ]] && echo "8 characters at least, to encrypt the archive" || echo "of the archive")): " p; echo >&2
+        if [[ "$mode" == export ]]; then
+            read -rsp "  Confirm passphrase: " p2; echo >&2
+            [[ "$p" == "$p2" ]] || { error "Passphrases do not match"; return 1; }
+        fi
+    fi
+    [[ ${#p} -ge 8 ]] || { error "The passphrase must be at least 8 characters"; return 1; }
+    printf '%s' "$p"
+}
+
+gui_export() {
+    parse_args "$@"
+    _gui_is_installed && [[ -f "${CIPI_GUI_ROOT}/artisan" ]] || { error "The panel is not installed on this server"; exit 1; }
+    command -v sqlite3 >/dev/null 2>&1 || { error "sqlite3 is needed: apt-get install -y sqlite3"; exit 1; }
+    local db; db=$(_gui_db_path) || { error "The panel does not use SQLite (DB_CONNECTION in ${CIPI_GUI_ROOT}/.env): nothing to export here"; exit 1; }
+    local out="${ARG_output:-/root/cipi-gui-$(hostname -s 2>/dev/null || echo server)-$(date +%Y%m%d_%H%M%S).tar.gz.enc}"
+    [[ "$out" == /* ]] || out="$(pwd)/${out}"
+    [[ -e "$out" ]] && { error "${out} exists"; exit 1; }
+    local pass; pass=$(_gui_passphrase export) || exit 1
+
+    local work; work=$(mktemp -d /tmp/cipi-gui-export.XXXXXXXXXX) && chmod 700 "$work" || { error "Cannot create a temporary directory"; exit 1; }
+    mkdir -p "${work}/panel"
+    step "Database..."
+    if ! app_as www-data sqlite3 "$db" .dump > "${work}/panel/database.sql" 2>/dev/null < /dev/null || [[ ! -s "${work}/panel/database.sql" ]]; then
+        rm -rf "$work"; error "Could not read ${db} as www-data"; exit 1
+    fi
+    success "Database ($(du -h "${work}/panel/database.sql" | cut -f1) of SQL)"
+    step "Key and settings..."
+    local envtext k line
+    envtext=$(panel_env_read "${CIPI_GUI_ROOT}/.env") || envtext=""
+    for k in $GUI_EXPORT_ENV_KEYS; do
+        line=$(grep -E "^${k}=" <<< "$envtext" | tail -n 1 || true)
+        [[ -n "$line" ]] && printf '%s\n' "$line" >> "${work}/panel/env"
+    done
+    grep -q '^APP_KEY=.' "${work}/panel/env" 2>/dev/null || { rm -rf "$work"; error "The panel has no APP_KEY: what it encrypted could not be read anywhere else"; exit 1; }
+    jq -n --arg v "$(_gui_pkg_version 2>/dev/null || echo unknown)" --arg h "$(hostname -f 2>/dev/null || hostname)" \
+        --arg d "$(vault_read gui.json 2>/dev/null | jq -r '.domain // empty' 2>/dev/null)" --arg c "$(cat "${CIPI_DIR:-/opt/cipi}/version.md" 2>/dev/null | tr -d '[:space:]')" \
+        '{format: 1, exported_at: (now | todate), host: $h, domain: $d, gui_version: $v, cipi_version: $c}' > "${work}/panel/meta.json"
+    success "APP_KEY$(grep -q '^APP_PREVIOUS_KEYS=' "${work}/panel/env" && echo ", APP_PREVIOUS_KEYS")$(grep -q '^CIPI_GUI_SSO_' "${work}/panel/env" && echo ", single sign-on")"
+
+    step "Encrypting..."
+    (umask 077; tar -C "$work" -czf - panel | CIPI_GUI_PASSPHRASE="$pass" openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -pass env:CIPI_GUI_PASSPHRASE -out "$out") \
+        || { rm -rf "$work" "$out"; error "Encryption failed"; exit 1; }
+    rm -rf "$work"; unset pass
+    chmod 600 "$out"
+    log_action "GUI EXPORTED: ${out}"
+    success "Panel exported: ${out} ($(du -h "$out" | cut -f1))"
+    echo -e "  ${DIM}On the new server, with the panel installed (sudo cipi gui <domain>): sudo cipi gui import ${out##*/}${NC}"
+    echo -e "  ${DIM}It holds the API tokens of every server the panel manages: keep it as you keep them.${NC}"
+}
+
+gui_import() {
+    local file="${1:-}"; shift || true
+    [[ -n "$file" && "$file" != --* ]] || { error "Usage: cipi gui import <archive> [--passphrase=…|--passphrase-stdin] [--yes]"; exit 1; }
+    parse_args "$@"
+    [[ -f "$file" ]] || { error "${file}: no such file"; exit 1; }
+    _gui_is_installed && [[ -f "${CIPI_GUI_ROOT}/artisan" ]] || { error "Install the panel here first: sudo cipi gui <domain> — then import into it"; exit 1; }
+    command -v sqlite3 >/dev/null 2>&1 || { error "sqlite3 is needed: apt-get install -y sqlite3"; exit 1; }
+    local db; db=$(_gui_db_path) || { error "This panel does not use SQLite (DB_CONNECTION in ${CIPI_GUI_ROOT}/.env)"; exit 1; }
+    local pass; pass=$(_gui_passphrase import) || exit 1
+
+    local work; work=$(mktemp -d /tmp/cipi-gui-import.XXXXXXXXXX) && chmod 700 "$work" || { error "Cannot create a temporary directory"; exit 1; }
+    if ! CIPI_GUI_PASSPHRASE="$pass" openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CIPI_GUI_PASSPHRASE -in "$file" 2>/dev/null \
+        | tar -C "$work" -xzf - --no-same-owner panel/database.sql panel/env panel/meta.json 2>/dev/null; then
+        rm -rf "$work"; error "Not a panel archive, or a wrong passphrase"; exit 1
+    fi
+    unset pass
+    local meta="${work}/panel/meta.json"
+    jq -e '.format == 1' "$meta" >/dev/null 2>&1 && [[ -s "${work}/panel/database.sql" ]] && grep -q '^APP_KEY=.' "${work}/panel/env" \
+        || { rm -rf "$work"; error "The archive is not complete (meta.json, database.sql, APP_KEY)"; exit 1; }
+    # Only the keys an export writes are taken from it.
+    local k bad=""
+    while IFS= read -r line; do
+        k="${line%%=*}"
+        [[ " ${GUI_EXPORT_ENV_KEYS} " == *" ${k} "* ]] || bad+="${k} "
+    done < "${work}/panel/env"
+    [[ -z "$bad" ]] || { rm -rf "$work"; error "Unexpected keys in the archive: ${bad}"; exit 1; }
+
+    echo -e "  From ${CYAN}$(jq -r '.host + (if .domain != "" then " (" + .domain + ")" else "" end)' "$meta")${NC}, exported $(jq -r .exported_at "$meta"), cipi/gui $(jq -r .gui_version "$meta")"
+    echo -e "  ${YELLOW}This panel's users, servers and settings are replaced by the archive's.${NC}"
+    if [[ "${ARG_yes:-}" != "true" ]]; then
+        [[ -t 0 ]] || { rm -rf "$work"; error "Run it again with --yes"; exit 1; }
+        confirm "Replace this panel's data?" || { rm -rf "$work"; info "Cancelled"; return 0; }
+    fi
+
+    local ts bk; ts=$(date +%Y%m%d_%H%M%S); bk="${CIPI_GUI_ROOT}/storage/app/cipi-import-backup-${ts}"
+    step "Keeping this panel's data aside..."
+    panel_sh 'set -e; mkdir -p "$1"; chmod 700 "$1"; cp -p "$2" "$1/database.sqlite"; [ ! -f "$2-wal" ] || cp -p "$2-wal" "$1/"; cp -p "$3/.env" "$1/env"' \
+        "$bk" "$db" "$CIPI_GUI_ROOT" < /dev/null || { rm -rf "$work"; error "Could not keep a copy of this panel's data"; exit 1; }
+    success "${bk}"
+
+    step "Database..."
+    # A new file, filled by www-data from the SQL, then put in place in one rename.
+    if ! app_as www-data sqlite3 "${db}.cipi-import" < "${work}/panel/database.sql" >/dev/null 2>&1 \
+        || ! panel_sh 'set -e; rm -f "$1-wal" "$1-shm"; mv -f "$1.cipi-import" "$1"' "$db" < /dev/null; then
+        panel_sh 'rm -f "$1.cipi-import"' "$db" < /dev/null || true
+        rm -rf "$work"; error "Could not load the database — this panel is as it was"; exit 1
+    fi
+    success "Database loaded"
+    step "Key and settings..."
+    local v
+    for k in $GUI_EXPORT_ENV_KEYS; do
+        line=$(grep -E "^${k}=" "${work}/panel/env" | tail -n 1 || true)
+        if [[ -n "$line" ]]; then
+            v="${line#*=}"; [[ "$v" == \"*\" ]] && v="${v:1:${#v}-2}"
+            _gui_env_set "$k" "$v" || { error "Cannot write ${CIPI_GUI_ROOT}/.env — the archive's key is in ${work}"; exit 1; }
+        elif [[ "$k" == CIPI_GUI_SSO_* || "$k" == APP_PREVIOUS_KEYS ]]; then
+            _gui_env_unset "$k" 2>/dev/null || true
+        fi
+    done
+    rm -rf "$work"
+    success "APP_KEY and the panel's settings"
+    step "Migrations..."
+    panel_sh 'cd "$1" && php artisan migrate --force --no-interaction >/dev/null 2>&1 && php artisan optimize:clear >/dev/null 2>&1' "$CIPI_GUI_ROOT" < /dev/null \
+        && success "Migrated to this server's cipi/gui" || warn "php artisan migrate did not finish — run: sudo cipi gui repair"
+    _gui_apply_sqlite_pragmas
+    ensure_cipi_gui_permissions
+    reload_php_fpm "$(php_app_default 2>/dev/null || true)" >/dev/null 2>&1 || true
+    log_action "GUI IMPORTED: ${file}"
+    success "Panel imported: sign in with the users of the old one"
+    echo -e "  ${DIM}This panel's own data before the import: ${bk}${NC}"
+    echo -e "  ${DIM}An API that admits clients by IP (cipi api ip-whitelist) must admit this server's address: $(server_public_ip 2>/dev/null || echo '…')${NC}"
+}
+
 gui_command() {
     local sub="${1:-}"
     shift || true
@@ -1581,6 +1745,7 @@ gui_command() {
             echo "       cipi gui reset-user [--email=] [--password=] [--name=]"
             echo "       cipi gui sso set|status|only on|off|disable"
             echo "       cipi gui basicauth enable [--user=] [--password=] | status | disable"
+            echo "       cipi gui export [--output=FILE] | import FILE [--yes]   (move the panel to another server)"
             exit 1
             ;;
         ssl) gui_ssl "$@" ;;
@@ -1591,6 +1756,8 @@ gui_command() {
         fix-permissions|repair) gui_fix_permissions ;;
         refresh-theme) gui_refresh_theme ;;
         remove|uninstall) gui_remove "$@" ;;
+        export) gui_export "$@" ;;
+        import) gui_import "$@" ;;
         reset-user|reset-password) gui_reset_user "$@" ;;
         sso) gui_sso_command "$@" ;;
         basicauth) gui_basicauth_command "$@" ;;

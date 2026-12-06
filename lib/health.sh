@@ -296,8 +296,13 @@ _health_postdeploy_cmd() {
 
     if [[ "${ARG_auto:-}" == "true" ]]; then
         declare -f deploy_post_release_verify >/dev/null 2>&1 || source "${CIPI_LIB}/deploy.sh"
-        deploy_post_release_verify "$app" "deploy"
-        return $?
+        # The status is the answer (2: no healthcheck set, which the deploy
+        # reports as such), not a failure of Cipi's: a non-zero `return` here
+        # went through the ERR trap and the deploy log said "Stopped
+        # unexpectedly at health.sh" for an app that simply has none.
+        local auto_rc=0
+        deploy_post_release_verify "$app" "deploy" || auto_rc=$?
+        exit "$auto_rc"
     fi
 
     local rc=0

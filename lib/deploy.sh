@@ -1288,6 +1288,25 @@ _deploy_history_json() {   # stdin: rows
     printf '%s\n' "$out"
 }
 
+# The runs of an app (a JSON array of _deploy_history_json) with the commit
+# each release that went live was made of — the deploy audit ledger names it
+# (lib/cipi-deploy-audit.sh) — and its title, read from the app's clone
+# (_deploy_commit_subjects): {commit, subject} on each run whose release is
+# known. A failed run published nothing: it has neither.
+_deploy_runs_with_commits() {   # <app> <runs json>
+    local app="$1" runs="$2" ledger="${CIPI_LOG}/deploys.jsonl" commits subjects
+    [[ -f "$ledger" ]] || { printf '%s\n' "$runs"; return 0; }
+    commits=$(jq -c --arg a "$app" 'select(.app == $a and (.event // "") != "failed" and (.release // "") != ""
+                and ((.commit // "") | test("^[0-9a-f]{7,40}$"))) | {key: (.release | tostring), value: .commit}' "$ledger" 2>/dev/null \
+        | jq -cs 'from_entries' 2>/dev/null) || commits='{}'
+    jq -e 'type == "object"' <<< "${commits:-}" >/dev/null 2>&1 || commits='{}'
+    runs=$(jq -c --argjson c "$commits" 'map(if .result == "ok" and .release != null and ($c[.release | tostring] // "") != ""
+                then . + {commit: $c[.release | tostring]} else . end)' <<< "$runs" 2>/dev/null) || { printf '%s\n' "$2"; return 0; }
+    subjects=$(jq -r '[.[].commit // empty] | unique | .[]' <<< "$runs" 2>/dev/null | _deploy_commit_subjects "$app" 2>/dev/null || true)
+    jq -e 'type == "object"' <<< "${subjects:-}" >/dev/null 2>&1 || subjects='{}'
+    jq -c --argjson s "$subjects" 'map(if (.commit // "") != "" and ($s[.commit] // "") != "" then . + {subject: $s[.commit]} else . end)' <<< "$runs"
+}
+
 # cipi deploy <app> --history [--limit=N] [--json]
 # cipi deploy --history <app> …   the same, flag first: a Cipi that does not
 #                                 know the flag answers "App '--history' not
@@ -1299,7 +1318,7 @@ _deploy_history() {
     rows=$(_deploy_history_rows "$app" "$limit")
     if [[ "${ARG_json:-}" == "true" ]]; then
         jq -n --arg app "$app" --arg log "$(deploy_log_file "$app")" \
-            --argjson runs "$(_deploy_history_json <<< "$rows")" \
+            --argjson runs "$(_deploy_runs_with_commits "$app" "$(_deploy_history_json <<< "$rows")")" \
             '{app: $app, count: ($runs | length), runs: $runs, log: $log}'
         return 0
     fi
@@ -1308,13 +1327,17 @@ _deploy_history() {
         echo -e "  ${DIM}No deploy recorded yet${NC}\n"; return 0
     fi
     tbl_start
-    tbl_head "FINISHED" "RESULT" "RELEASE" "TOOK" "TRIGGER" "BRANCH"
-    local fin kind result rel dur ex st tr br from verdict
+    # The commit of each release that went live, and its title (the ledger, the clone).
+    local hruns; hruns=$(_deploy_runs_with_commits "$app" "$(_deploy_history_json <<< "$rows")")
+    tbl_head "FINISHED" "RESULT" "RELEASE" "TOOK" "TRIGGER" "BRANCH" "COMMIT"
+    local fin kind result rel dur ex st tr br from verdict hc i=0
     while IFS=$'\x1f' read -r fin kind result rel dur ex st tr br from; do
         [[ -n "$fin" ]] || continue
         verdict="${GREEN}OK${NC}"; [[ "$result" == "failed" ]] && verdict="${RED}FAILED${NC} ${DIM}(exit ${ex})${NC}"
         [[ "$kind" == "rollback" ]] && verdict="rollback ${verdict}"
-        tbl_row "$fin" "$verdict" "$rel" "$(_deploy_fmt_secs "$dur")" "$tr" "$br"
+        hc=$(jq -r --argjson i "$i" '.[$i] | if (.commit // "") == "" then "-" else ((.commit[0:7]) + (if (.subject // "") != "" then " " + (.subject | .[0:48]) else "" end)) end' <<< "$hruns" 2>/dev/null || echo -)
+        tbl_row "$fin" "$verdict" "$rel" "$(_deploy_fmt_secs "$dur")" "$tr" "$br" "$hc"
+        i=$((i + 1))
     done <<< "$rows"
     tbl_print
     echo ""
@@ -1336,7 +1359,7 @@ _deploy_last() {
         while IFS= read -r app; do
             [[ -n "$app" ]] || continue
             row=$(_deploy_history_rows "$app" 1)
-            one=$(_deploy_history_json <<< "$row" | jq -c '.[0] // null')
+            one=$(_deploy_runs_with_commits "$app" "$(_deploy_history_json <<< "$row")" | jq -c '.[0] // null')
             obj=$(jq -c --arg a "$app" --argjson v "$one" '.[$a] = $v' <<< "$obj")
         done <<< "$names"
         jq -n --argjson apps "$obj" '{apps: $apps}'

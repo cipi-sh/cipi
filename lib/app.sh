@@ -2121,7 +2121,12 @@ app_edit() {
             fi
             sed -i "s|/usr/bin/php[0-9]\.[0-9]|/usr/bin/php${np}|g" "/etc/supervisor/conf.d/${app}.conf" 2>/dev/null
             reload_supervisor
-            crontab -u "$app" -l 2>/dev/null | sed "s|php${cur_php}|php${np}|g" | crontab -u "$app" -
+            # An app with no crontab: crontab -l fails, and under pipefail the
+            # whole pipeline did too, before anything after it ran.
+            local cron_now=""
+            if cron_now=$(crontab -u "$app" -l 2>/dev/null); then
+                sed "s|php${cur_php}|php${np}|g" <<< "$cron_now" | crontab -u "$app" -
+            fi
             # The app's own files, edited as the app user (app_as in common.sh).
             _app_own_check "$app" "/home/${app}/.bashrc"; _app_own_check "$app" "/home/${app}/.deployer/deploy.php"
             app_as "$app" sed -i "s|php${cur_php}|php${np}|g" "/home/${app}/.bashrc" "/home/${app}/.deployer/deploy.php" 2>/dev/null < /dev/null
@@ -2132,7 +2137,10 @@ app_edit() {
             if ! grep -q "bin/composer" <<< "$dp_now"; then
                 app_sed "$app" "/home/${app}/.deployer/deploy.php" "/set('bin\/php'/a set('bin/composer', '/usr/bin/php${np} /usr/local/bin/composer');" 2>/dev/null
             fi
-            app_sed "$app" "/home/${app}/shared/.env" "s|^CIPI_PHP_VERSION=.*|CIPI_PHP_VERSION=${np}|"
+            # A custom app has none (a WordPress installed on one, say).
+            if [[ -f "/home/${app}/shared/.env" ]]; then
+                app_sed "$app" "/home/${app}/shared/.env" "s|^CIPI_PHP_VERSION=.*|CIPI_PHP_VERSION=${np}|"
+            fi
             app_set "$app" php "$np"; success "PHP → $np"; changed=true
             if [[ -n "$(app_get "$app" octane)" ]]; then
                 # The PHP that answers requests is the one inside the FrankenPHP

@@ -82,7 +82,8 @@ _sync_typed_kind() {   # <entry json>
 # The folders of shared/ an export takes for a type, beside shared/storage.
 _sync_typed_shared_dirs() {   # <kind> <docroot>
     [[ "$1" == "wordpress" ]] || return 0
-    if [[ "${2:-}" == "web" ]]; then echo "web/app/uploads"; else echo "wp-content/uploads"; fi
+    declare -f fw_wp_content_dir >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+    echo "$(fw_wp_content_dir "${2:-}")/uploads"
 }
 
 # The directories an app shares beyond its type (cipi app edit
@@ -233,13 +234,16 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
     fi
 
     # 4. shared/: WordPress's uploads, a Laravel Rust or Laravel Go app's
-    # storage, and Cipi's wp-config.php as it was. Unpacked by the app's user.
+    # storage, Acorn's storage of a Radicle app (the only WordPress app with a
+    # shared/storage), and Cipi's wp-config.php as it was. Unpacked by the
+    # app's user.
     if [[ -f "${ad}/shared.tar.gz" ]]; then
         step "Shared files..."
         app_as "$app" tar -xzpf - -C "${home}/shared/" < "${ad}/shared.tar.gz" 2>/dev/null \
             && success "Shared files restored" || warn "Shared files could not be restored"
     fi
-    if [[ -f "${ad}/storage.tar.gz" && ( "$kind" == "rust" || "$kind" == "go" ) ]]; then
+    if [[ -f "${ad}/storage.tar.gz" && ( "$kind" == "rust" || "$kind" == "go" ) ]] \
+        || [[ -f "${ad}/storage.tar.gz" && "$kind" == "wordpress" && -d "${home}/shared/storage" ]]; then
         step "Storage..."
         _sync_import_storage "$app" "${ad}/storage.tar.gz" && success "Storage restored" || warn "Storage could not be restored"
     fi

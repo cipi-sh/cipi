@@ -576,14 +576,17 @@ app_create() {
         }
     fi
 
-    # WordPress: the root of the repository, or web/ (Bedrock). Symfony: public/.
+    # WordPress: the root of the repository, web/ (Bedrock) or public/
+    # (Radicle). Symfony: public/.
     if [[ -n "$php_fw" ]]; then
         if [[ "$php_fw" == "wordpress" && -z "${ARG_docroot+x}" && -t 0 ]]; then
             local wp_layout
             read_choice "WordPress layout" "classic" wp_layout \
                 "classic|WordPress at the root of the repository (wp-config.php written by Cipi)" \
-                "bedrock|Bedrock (roots.io) — served from web/, configured by .env"
+                "bedrock|Bedrock (roots.io) — served from web/, configured by .env" \
+                "radicle|Radicle (roots.io) — served from public/, WordPress in public/wp, configured by .env"
             [[ "$wp_layout" == "bedrock" ]] && ARG_docroot="web"
+            [[ "$wp_layout" == "radicle" ]] && ARG_docroot="public"
         fi
         if [[ -n "${ARG_docroot+x}" && "${ARG_docroot}" != "true" ]]; then
             docroot=$(_app_docroot_clean "${ARG_docroot}") || {
@@ -591,8 +594,8 @@ app_create() {
         else
             docroot=$(fw_default_docroot "$php_fw")
         fi
-        if [[ "$php_fw" == "wordpress" && -n "$docroot" ]] && ! fw_wp_is_bedrock "$docroot"; then
-            error "A WordPress app is served from the root of its repository, or from web/ (Bedrock): --docroot=web"
+        if [[ "$php_fw" == "wordpress" && -n "$docroot" ]] && ! fw_wp_reads_dotenv "$docroot"; then
+            error "A WordPress app is served from the root of its repository, from web/ (Bedrock): --docroot=web, or from public/ (Radicle): --docroot=public"
             exit 1
         fi
     fi
@@ -987,13 +990,13 @@ ENV
         if [[ "$php_fw" == "wordpress" ]]; then
             fw_wordpress_env "$app_user" "$url_host" "$env_label" "$docroot" "${db_new:-}" "${db_new_pass:-}" "" "$php_ver" "$branch" \
                 | app_write "$app_user" "${home}/shared/.env" 640
-            if ! fw_wp_is_bedrock "$docroot"; then
+            if ! fw_wp_reads_dotenv "$docroot"; then
                 fw_wordpress_config "$app_user" "$docroot" | app_write "$app_user" "${home}/shared/wp-config.php" 640
             fi
             # `wp` (cipi package install wp-cli) on the live release, from anywhere.
             app_mkdir "$app_user" "${home}/.wp-cli"
             fw_wp_cli_config "$app_user" "$docroot" | app_write "$app_user" "${home}/.wp-cli/config.yml"
-            success "shared/: .env$(fw_wp_is_bedrock "$docroot" || echo ", wp-config.php"), $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
+            success "shared/: .env$(fw_wp_reads_dotenv "$docroot" || echo ", wp-config.php"), $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
         else
             # A Valkey of its own, as a Laravel app gets (lib/valkey.sh); the
             # server's shared one with --valkey=shared or when an instance
@@ -1394,7 +1397,7 @@ SUDO
         fi
     elif [[ -n "$php_fw" ]]; then
         echo -e "  Runtime:    ${CYAN}$(fw_label "$php_fw") — PHP-FPM, zero-downtime releases${NC}"
-        echo -e "  Docroot:    ${CYAN}${home}/current${docroot:+/${docroot}}${NC}  ${DIM}($(fw_wp_is_bedrock "$docroot" && [[ "$php_fw" == wordpress ]] && echo "Bedrock" || echo "the release being served"))${NC}"
+        echo -e "  Docroot:    ${CYAN}${home}/current${docroot:+/${docroot}}${NC}  ${DIM}($([[ "$php_fw" == wordpress ]] && fw_wp_reads_dotenv "$docroot" && fw_wp_layout_label "$docroot" || echo "the release being served"))${NC}"
     else
         echo -e "  Runtime:    ${CYAN}PHP-FPM${NC}"
     fi
@@ -1452,8 +1455,9 @@ SUDO
         _app_summary_repo_access "$app_user" "$branch"
         echo ""
         if [[ "$php_fw" == "wordpress" ]]; then
-            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — DB, salts, WP_HOME (cipi app env ${app_user}); uploads in ~/shared/$(fw_shared_dirs wordpress "$docroot")${NC}"
-            fw_wp_is_bedrock "$docroot" || echo -e "              ${DIM}~/shared/wp-config.php reads that .env and replaces any wp-config.php of the repository${NC}"
+            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — DB, salts, WP_HOME (cipi app env ${app_user}); uploads in ~/shared/$(fw_wp_content_dir "$docroot")/uploads${NC}"
+            [[ "$(fw_wp_layout "$docroot")" == "radicle" ]] && echo -e "              ${DIM}Acorn's logs and sessions in ~/shared/storage; its caches are each release's own (acorn optimize at every deploy)${NC}"
+            fw_wp_reads_dotenv "$docroot" || echo -e "              ${DIM}~/shared/wp-config.php reads that .env and replaces any wp-config.php of the repository${NC}"
             echo -e "              ${DIM}Plugins, themes and core come from Git (or Composer): wp-admin does not install or update them${NC}"
             if [[ -x /usr/local/bin/wp ]]; then
                 echo -e "  ${BOLD}WP-CLI${NC}      ${DIM}wp, as ${app_user}, works on the live release from any folder${NC}"
@@ -1733,7 +1737,7 @@ app_show() {
         printf "  %-14s ${CYAN}%s${NC}\n" "Type" "Node — $(app_get "$app" node_mode)$(f=$(app_get "$app" node_framework); [[ -n "$f" ]] && echo " (${f})")"
     elif [[ -n "$fw_show" ]]; then
         declare -f fw_label >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
-        printf "  %-14s ${CYAN}%s${NC} ${DIM}(zero-downtime releases)${NC}\n" "Type" "$(fw_label "$fw_show")$([[ "$fw_show" == wordpress ]] && fw_wp_is_bedrock "$docroot_show" && echo " — Bedrock")"
+        printf "  %-14s ${CYAN}%s${NC} ${DIM}(zero-downtime releases)${NC}\n" "Type" "$(fw_label "$fw_show")$([[ "$fw_show" == wordpress ]] && fw_wp_reads_dotenv "$docroot_show" && echo " — $(fw_wp_layout_label "$docroot_show")")"
     elif [[ "$is_custom" == "true" ]]; then
         printf "  %-14s ${CYAN}%s${NC}\n" "Type" "Custom"
     fi
@@ -3103,9 +3107,11 @@ app_env() {
 #   laravel        ~/shared/storage/logs/*.log
 #   symfony        ~/shared/var/log/*.log                    (prod.log, …)
 #   wordpress      wp-content/debug.log of the release being served (Bedrock:
-#                  web/app/debug.log) — written with WP_DEBUG_LOG=true — and
-#                  ~/logs/wordpress*.log, for a WP_DEBUG_LOG that names a file
-#                  there; PHP's own errors are the php type
+#                  web/app/debug.log, Radicle: public/content/debug.log) —
+#                  written with WP_DEBUG_LOG=true — ~/logs/wordpress*.log, for
+#                  a WP_DEBUG_LOG that names a file there, and Radicle's
+#                  ~/shared/storage/logs/*.log (Acorn); PHP's own errors are
+#                  the php type
 #   node           ~/logs/node-*.log — the output of the process, both slots
 #   laravel-rust   the same (LOG_CHANNEL=stderr), and ~/shared/storage/logs
 #   laravel-go     the same two
@@ -3131,9 +3137,11 @@ _app_log_own_patterns() {   # <app> → one glob per line
         laravel)   printf '%s\n' "${home}/shared/storage/logs/*.log" ;;
         symfony)   printf '%s\n' "${home}/shared/var/log/*.log" ;;
         wordpress)
+            declare -f fw_wp_content_dir >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
             docroot=$(app_get "$app" docroot)
-            if [[ "$docroot" == "web" ]]; then printf '%s\n' "${home}/current/web/app/debug.log"
-            else printf '%s\n' "${home}/current/${docroot:+${docroot}/}wp-content/debug.log"; fi
+            printf '%s\n' "${home}/current/$(fw_wp_content_dir "$docroot")/debug.log"
+            # Radicle: Acorn's own log, in shared/.
+            [[ "$(fw_wp_layout "$docroot")" == "radicle" ]] && printf '%s\n' "${home}/shared/storage/logs/*.log"
             printf '%s\n' "${home}/logs/wordpress*.log" ;;
         node)         printf '%s\n' "${home}/logs/node-*.log" ;;
         laravel-rust) printf '%s\n' "${home}/logs/node-*.log" "${home}/shared/storage/logs/*.log" ;;
@@ -4671,7 +4679,7 @@ ${cache_header}    client_max_body_size 256M;
 ${fw_webhook}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
-    location ~* ^/(?:wp-content|app)/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }
+    location ~* ^/(?:wp-content|app|content)/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }
     location ~ \.php$ {
 ${auth_block}        try_files \$uri =404;
         fastcgi_pass unix:/run/php/${app}.sock;
@@ -5009,12 +5017,13 @@ _create_deployer_config_from_template() {
     # (lib/deployer/{wordpress,symfony}.php, lib/frameworks.sh).
     if [[ "$type" == "wordpress" || "$type" == "symfony" ]]; then
         declare -f fw_shared_dirs >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
-        local fw_doc fw_dirs fw_files="[]" fw_migrate
+        local fw_doc fw_dirs fw_files="[]" fw_migrate fw_core=""
         fw_doc=$(app_get "$an" docroot)
         [[ -n "$fw_doc" || "$type" != symfony ]] || fw_doc="public"
         fw_dirs=$(fw_shared_dirs "$type" "$fw_doc" | jq -R . | jq -s -c .)
         if [[ "$type" == "wordpress" ]]; then
-            if fw_wp_is_bedrock "$fw_doc"; then fw_files="['.env']"; else fw_files="['wp-config.php']"; fi
+            if fw_wp_reads_dotenv "$fw_doc"; then fw_files="['.env']"; else fw_files="['wp-config.php']"; fi
+            fw_core=$(fw_wp_core_dir "$fw_doc")
         fi
         fw_dirs="${fw_dirs//\"/\'}"
         if [[ "$(_deploy_cfg_bool "$an" deploy_migrate true)" == "true" ]]; then
@@ -5031,6 +5040,7 @@ _create_deployer_config_from_template() {
             -e "s|__CIPI_BUILD_TIMEOUT__|$(deploy_timeout_get "$an" build)|g" \
             -e "s|__CIPI_STEP_TIMEOUT__|$(deploy_timeout_get "$an" step)|g" \
             -e "s|__CIPI_DOCROOT__|$fw_doc|g" \
+            -e "s|__CIPI_WP_CORE__|$fw_core|g" \
             -e "s|__CIPI_SHARED_FILES__|$fw_files|g" \
             -e "s|__CIPI_SHARED_DIRS__|$fw_dirs|g" \
             -e "s|__CIPI_SYMFONY_MIGRATE__|$fw_migrate|g" \

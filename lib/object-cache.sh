@@ -225,7 +225,7 @@ _ocache_dropin() {   # <app> [wp-config.php]
     local app="$1" cfg="${2:-}" root c head
     root=$(_ocache_root "$app")
     [[ -n "$cfg" ]] || cfg=$(ocache_wp_config "$app" 2>/dev/null || true)
-    for c in "${root}/wp-content/object-cache.php" "${root}/app/object-cache.php" ${cfg:+"$(dirname -- "$cfg")/wp-content/object-cache.php"}; do
+    for c in "${root}/wp-content/object-cache.php" "${root}/app/object-cache.php" "${root}/content/object-cache.php" ${cfg:+"$(dirname -- "$cfg")/wp-content/object-cache.php"}; do
         head=$(app_as "$app" head -c 8192 -- "$c" 2>/dev/null) || continue
         [[ -n "$head" ]] || continue
         if grep -qi 'Redis Object Cache' <<< "$head"; then echo redis-cache

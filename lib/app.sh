@@ -1517,7 +1517,8 @@ SUDO
         elif [[ -n "$php_fw" ]]; then
             echo -e "  ${BOLD}Next:${NC} cipi deploy ${app_user}"
             echo -e "        cipi ssl install ${app_user}"
-            [[ "$php_fw" == "wordpress" ]] && echo -e "  ${DIM}After the first deploy: https://${url_host}/wp-admin/install.php${NC}"
+            # Bedrock and Radicle keep WordPress itself in /wp.
+            [[ "$php_fw" == "wordpress" ]] && echo -e "  ${DIM}After the first deploy: https://${url_host}$(fw_wp_reads_dotenv "$docroot" && echo /wp)/wp-admin/install.php${NC}"
             echo -e "  ${DIM}Each deploy builds a new release beside the live one and switches only once it is complete.${NC}"
         else
             echo -e "  ${BOLD}Next:${NC} cipi app env ${app_user}      ${DIM}(build and runtime variables)${NC}"
@@ -4670,7 +4671,12 @@ EOF
     if [[ "$vhost_type" == "wordpress" ]]; then
         # WordPress from the release: every path WordPress does not find as a
         # file goes to index.php; robots.txt too, which WordPress writes
-        # itself. Nothing in the uploads runs as PHP — classic or Bedrock.
+        # itself. Nothing in the uploads runs as PHP — classic or Bedrock, and
+        # Radicle, whose content folder (/content) is named in its own vhost
+        # only: the vhost of an app that exists is written as it was.
+        local wp_uploads="wp-content|app"
+        declare -f fw_wp_layout >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+        [[ "$(fw_wp_layout "$docroot")" == "radicle" ]] && wp_uploads+="|content"
         cat > "/etc/nginx/sites-available/${app}" <<EOF
 ${www_redirect_block}server {
     listen 80;
@@ -4687,7 +4693,7 @@ ${cache_header}    client_max_body_size 256M;
 ${fw_webhook}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
-    location ~* ^/(?:wp-content|app|content)/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }
+    location ~* ^/(?:${wp_uploads})/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }
     location ~ \.php$ {
 ${auth_block}        try_files \$uri =404;
         fastcgi_pass unix:/run/php/${app}.sock;

@@ -134,6 +134,10 @@ for u in /content/uploads/2026/12/x.php /wp-content/uploads/x.phtml /app/uploads
     perl -e 'exit(($ARGV[1] =~ /$ARGV[0]/i) ? 0 : 1)' "$deny" "$u" || { ok=false; fail "PHP not denied in ${u} (${deny})"; }
 done
 [[ "$ok" == true ]] && perl -e 'exit(($ARGV[1] =~ /$ARGV[0]/i) ? 1 : 0)' "$deny" /content/themes/radicle/x.php && pass "no PHP from the uploads: Radicle's content/uploads, wp-content and app as before; the themes untouched" || fail "deny too wide"
+vc=$(vhost shop '{"shop":{"domain":"shop.test","aliases":[],"custom":true,"framework":"wordpress","docroot":"","php":"8.4"}}')
+vb=$(vhost shop '{"shop":{"domain":"shop.test","aliases":[],"custom":true,"framework":"wordpress","docroot":"web","php":"8.4"}}')
+grep -qF '    location ~* ^/(?:wp-content|app)/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }' <<< "$vc" && grep -qF '    location ~* ^/(?:wp-content|app)/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }' <<< "$vb" && grep -qF '^/(?:wp-content|app|content)/uploads/' <<< "$r" \
+    && pass "…/content is named in a Radicle vhost only: a classic and a Bedrock app keep the vhost they have, line for line" || fail "the vhost of a classic or a Bedrock app changed: $(grep 'uploads/' <<< "$vc") / $(grep 'uploads/' <<< "$vb")"
 
 echo "--- app create, logs, sync, scan, object cache"
 c=$(fn app.sh app_create)
@@ -157,6 +161,20 @@ grep -qx 'public/content/languages 0' <<< "$sh" && grep -q "ERR Shared directory
     && pass "…a folder inside public/content is taken, public/content itself is code, storage/logs is shared already; a classic app may still share public/uploads" || fail "shared_dirs_clean: ${sh}"
 grep -qF '"${home}/shared/public/content/uploads"' <<< "$(fn scan.sh _scan_upload_paths)" && pass "the malware scan reads Radicle's uploads" || fail "scan"
 grep -qF '"${root}/content/object-cache.php"' <<< "$(fn object-cache.sh _ocache_dropin)" && pass "the object cache finds Radicle's drop-in" || fail "dropin"
+# cipi cache <app> object: Cipi's lines go in a wp-config.php of its own. A
+# Radicle app has none, as a Bedrock one: said, with where its configuration is.
+OCJ='{"shop":{"custom":true,"framework":"wordpress","docroot":""},"bed":{"custom":true,"framework":"wordpress","docroot":"web"},"rad":{"custom":true,"framework":"wordpress","docroot":"public"},"api":{"custom":true,"framework":"symfony","docroot":"public"},"site":{"custom":true,"docroot":"public"}}'
+OC() { PATH="${B}:${PATH}" bash -c "${RUNC}"$'\n'"vault_read() { printf '%s' '${OCJ}'; }"$'\n''source "$CIPI_LIB/object-cache.sh"'$'\n'"$1" 2>&1; }
+[[ "$(OC 'for a in shop bed rad api site; do ocache_supported $a && printf "%s " $a; done; echo')" == "shop site " ]] \
+    && pass "the object cache: classic WordPress and custom apps (docroot public too); not Radicle, as not Bedrock" || fail "ocache_supported: $(OC 'for a in shop bed rad api site; do ocache_supported $a && printf "%s " $a; done; echo')"
+o=$(OC '( _ocache_need_wordpress rad ) || echo "rc=$?"; ( _ocache_need_wordpress bed ) || echo "rc=$?"')
+grep -q "'rad' is a Radicle app: its configuration is in Git (bedrock/application.php)" <<< "$o" && grep -q "'bed' is a Bedrock app: its configuration is in Git (config/application.php)" <<< "$o" && [[ "$(grep -c '^rc=1$' <<< "$o")" == 2 ]] && ! grep -q 'No WordPress in' <<< "$o" \
+    && pass "…cipi cache <app> object on a Radicle app says where its configuration is; Bedrock's message as before" || fail "ocache message: ${o}"
+
+echo "--- the help, and the link to the installer"
+grep -q -- '--docroot=web (Bedrock) | public (Radicle)' "${ROOT}/cipi" && pass "cipi help app: --docroot=public (Radicle)" || fail "help"
+grep -qF 'https://${url_host}$(fw_wp_reads_dotenv "$docroot" && echo /wp)/wp-admin/install.php' "${LIB}/app.sh" \
+    && pass "after the first deploy: /wp/wp-admin/install.php for Bedrock and Radicle (WordPress is in /wp), /wp-admin/install.php for classic" || fail "install link"
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

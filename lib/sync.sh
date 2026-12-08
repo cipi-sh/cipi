@@ -487,6 +487,23 @@ _sync_export() {
         app_exists "$a" || { error "App '$a' not found"; exit 1; }
     done
 
+    # Where the archive goes, before anything is asked for or staged. An
+    # --output in a folder that is not there made openssl fail at the very
+    # end, after the dumps: "Stopped unexpectedly", and the staging directory
+    # left in /tmp. --output=/root/backups/x.tar.gz.enc gave
+    # x.tar.gz.enc.tar.gz.enc: the name may end in .tar.gz.enc, .tar.gz or
+    # neither, and the archive is <name>.tar.gz.enc. A folder (that exists)
+    # gets the archive under its usual name.
+    if [[ -n "$output" ]]; then
+        [[ "$output" != "true" ]] || { error "--output takes a path: --output=/root/backups/shop.tar.gz.enc, or a folder"; exit 1; }
+        [[ -d "$output" ]] && archive="${output%/}/cipi-sync-${hostname}-${ts}.tar.gz"
+        local outdir; outdir=$(dirname -- "$archive")
+        [[ -d "$outdir" ]] || { error "--output: there is no folder ${outdir}"; exit 1; }
+        [[ -w "$outdir" ]] || { error "--output: ${outdir} is not writable"; exit 1; }
+    fi
+    archive="${archive%.enc}"; archive="${archive%.tar.gz}.tar.gz"
+    [[ ! -d "${archive}.enc" ]] || { error "--output: ${archive}.enc is a folder"; exit 1; }
+
     # The passphrase, before anything is staged or dumped: given
     # (--passphrase=…), one line on standard input (--passphrase-stdin, as
     # `cipi sync import` takes it: a flag is in the process list and in the

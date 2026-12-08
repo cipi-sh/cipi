@@ -4,6 +4,30 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.28.0] — 2026-12-08
+
+**`cipi sync export --output` takes the name you give it.** `--output=/root/backups/shop.tar.gz.enc` wrote `shop.tar.gz.enc.tar.gz.enc`; a folder that was not there stopped the export at its very end, with the staging directory — every `.env`, the dumps — left in `/tmp`. The name may end in `.tar.gz.enc`, `.tar.gz` or neither, a folder takes the archive under its usual name, and a path that cannot be written is refused before anything is asked for or staged.
+
+### Fixed
+
+- **`--output=<name>.tar.gz.enc` wrote `<name>.tar.gz.enc.tar.gz.enc`.** The export added `.tar.gz.enc` to whatever it was given but a trailing `.tar.gz`. The archive is now `<name>.tar.gz.enc` whether the name ends in `.tar.gz.enc`, `.tar.gz`, `.enc` or none of them. The nightly archive of the documentation had that name.
+- **`--output` in a folder that is not there** made `openssl` fail at the very end, after the databases were dumped and every `.env` staged: `[ERROR] Stopped unexpectedly at sync.sh:… in _sync_export(): … openssl enc … -out "$archive"`, no archive, and the staging directory (`apps.json`, the `.env` files and the dumps, unencrypted) left in `/tmp`. It is said before anything is asked for or staged: `--output: there is no folder /root/backups`. A folder that cannot be written is said the same way.
+- **`--output=<folder>`** wrote `<folder>/.tar.gz.enc`, a hidden file. A folder that exists now gets the archive under its usual name: `<folder>/cipi-sync-<host>-<time>.tar.gz.enc`.
+- **`--output` with no path** wrote `true.tar.gz.enc` in the folder `cipi` was run from. It says it takes a path.
+
+### Changed
+
+- **`cipi help sync`** names `--output=<file|folder>`, with an example of each.
+- **The 5.27.0 entry below**: `--passphrase=` and `--passphrase-stdin` together are refused by `cipi sync export`; `cipi sync list` and `import` read standard input then, as they did.
+
+### Notes
+
+- **`cipi sync push`** gives its export no `--output`: its archive is named as before.
+- **No migration**; nothing restarts.
+- **Not run on a real server.** `tests/verify-sync-export-output.sh` (17 checks) runs the export for real — tar, openssl — on a made-up app, each `--output` above among them: 13 of them fail on 5.27.0. `tests/verify-sync-passphrase-no-terminal.sh` 33 OK, every other suite as on 5.27.0.
+
+---
+
 ## [5.27.0] — 2026-12-08
 
 **WordPress on Radicle, next to Bedrock.** `cipi app create --wordpress --docroot=public`, or *Radicle* in the layout menu: a [Radicle](https://roots.io/radicle/) project from roots.io — served from `public/`, WordPress in `public/wp`, the content in `public/content`, configured by its `.env` — deployed in zero-downtime releases as a classic or a Bedrock app is. Acorn's caches are built in each release before it goes live; its logs and sessions are kept in `shared/`. Brought by [Davide Prevosto](https://github.com/davideprevosto) in #604, reviewed in #607.
@@ -21,7 +45,7 @@ All notable changes to Cipi are documented in this file.
   - **The vhost** denies PHP under `/content/uploads`, as under `/wp-content/uploads` and `/app/uploads` — in the vhost of a Radicle app only.
   - **Everywhere a WordPress app is**: WordPress's cron (`public/wp/wp-cron.php`), WP-CLI's `~/.wp-cli/config.yml` (`public/wp`), `cipi app logs` (`public/content/debug.log` and Acorn's `shared/storage/logs`), `cipi scan` (the uploads), `cipi sync` (the uploads and Acorn's storage), `cipi app show` (*WordPress — Radicle*), `cipi help app`. `--shared-dirs` refuses Radicle's own folders: `public/wp`, `public/content` and its `plugins`, `themes`, `mu-plugins`, `app`, `bedrock`, `database`, `resources`, `routes`, `storage`.
   - **`cipi cache <app> object` refuses a Radicle app** as it refuses a Bedrock one, and says where its configuration is (`bedrock/application.php`); `--json` and the panel say "not supported" for it.
-- **`--passphrase-stdin` for `cipi sync export` and `cipi sync list`**, as `cipi sync import` takes it: one line on standard input — not in the process list, nor in the line sudo writes to `auth.log`, as `--passphrase=` is. One or the other: the two together are refused.
+- **`--passphrase-stdin` for `cipi sync export` and `cipi sync list`**, as `cipi sync import` takes it: one line on standard input — not in the process list, nor in the line sudo writes to `auth.log`, as `--passphrase=` is. `export` refuses the two together.
 
 ### Changed
 

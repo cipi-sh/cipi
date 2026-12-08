@@ -487,6 +487,32 @@ _sync_export() {
         app_exists "$a" || { error "App '$a' not found"; exit 1; }
     done
 
+    # The passphrase, before anything is staged or dumped: given
+    # (--passphrase=…), one line on standard input (--passphrase-stdin, as
+    # `cipi sync import` takes it: a flag is in the process list and in the
+    # line sudo writes to auth.log), or asked for at a terminal. It was asked
+    # for last: with nobody to ask — a script, a cron, ssh without -t — the
+    # prompt failed once every .env had been staged and the databases dumped,
+    # as "Stopped unexpectedly", and the staging directory stayed in /tmp.
+    if [[ "${ARG_passphrase_stdin:-}" == "true" ]]; then
+        [[ -z "$passphrase" ]] || { error "--passphrase-stdin and --passphrase= are one or the other"; exit 1; }
+        IFS= read -r passphrase || true
+        [[ -n "$passphrase" ]] || { error "--passphrase-stdin: no passphrase on standard input"; exit 1; }
+    elif [[ -z "$passphrase" ]]; then
+        [[ -t 0 ]] || { error "No terminal to ask for the passphrase: --passphrase=… or --passphrase-stdin (at least 8 characters)"; exit 1; }
+        local passphrase2=""
+        while true; do
+            read -rsp "  Enter passphrase to encrypt the archive: " passphrase || { echo; error "No passphrase given"; exit 1; }
+            echo
+            [[ ${#passphrase} -ge 8 ]] && break
+            warn "Passphrase must be at least 8 characters"
+        done
+        read -rsp "  Confirm passphrase: " passphrase2 || true
+        echo
+        [[ "$passphrase" == "$passphrase2" ]] || { error "Passphrases do not match"; exit 1; }
+    fi
+    [[ ${#passphrase} -ge 8 ]] || { error "Passphrase must be at least 8 characters"; exit 1; }
+
     info "Exporting ${#apps[@]} app(s): ${apps[*]}"
     [[ "$with_db" == "true" ]] && info "Including database dumps"
     [[ "$with_storage" == "true" ]] && info "Including shared storage"
@@ -622,22 +648,8 @@ _sync_export() {
             with_storage: ($with_storage == "true")
         }' > "${tmp}/manifest.json"
 
-    # 4. Create encrypted archive
+    # 4. Create encrypted archive (the passphrase was settled before the export began)
     step "Creating archive..."
-    if [[ -z "$passphrase" ]]; then
-        echo ""
-        while true; do
-            read -rsp "  Enter passphrase to encrypt the archive: " passphrase; echo
-            [[ ${#passphrase} -ge 8 ]] && break
-            warn "Passphrase must be at least 8 characters"
-        done
-        local passphrase2=""
-        read -rsp "  Confirm passphrase: " passphrase2; echo
-        [[ "$passphrase" != "$passphrase2" ]] && { error "Passphrases do not match"; rm -rf "$work"; exit 1; }
-    else
-        [[ ${#passphrase} -lt 8 ]] && { error "Passphrase must be at least 8 characters"; rm -rf "$work"; exit 1; }
-    fi
-
     archive="${archive%.tar.gz}.tar.gz.enc"
     # The passphrase goes to openssl in its environment, not on its command
     # line: `-pass pass:…` is in the process list, which every local user can
@@ -684,12 +696,22 @@ _sync_list() {
         [[ "$arg" == --* ]] && continue
         [[ -z "$file" ]] && file="$arg"
     done
-    [[ -z "$file" ]] && { error "Usage: cipi sync list <archive.tar.gz[.enc]> [--passphrase=...]"; exit 1; }
+    [[ -z "$file" ]] && { error "Usage: cipi sync list <archive.tar.gz[.enc]> [--passphrase=...|--passphrase-stdin]"; exit 1; }
     [[ ! -f "$file" ]] && { error "File not found: $file"; exit 1; }
+    # --passphrase-stdin: one line on standard input, as `cipi sync import` takes it.
+    if [[ "${ARG_passphrase_stdin:-}" == "true" ]]; then
+        IFS= read -r passphrase || true
+        [[ -n "$passphrase" ]] || { error "--passphrase-stdin: no passphrase on standard input"; exit 1; }
+    fi
 
     local tmp; tmp=$(mktemp -d)
     if ! tar -tzf "$file" &>/dev/null; then
-        [[ -z "$passphrase" ]] && { read -rsp "Archive is encrypted. Enter passphrase: " passphrase; echo; }
+        if [[ -z "$passphrase" ]]; then
+            # Nobody to ask: said, not a prompt that fails as "Stopped unexpectedly".
+            [[ -t 0 ]] || { error "The archive is encrypted and there is no terminal to ask for its passphrase: --passphrase=… or --passphrase-stdin"; rm -rf "$tmp"; exit 1; }
+            read -rsp "Archive is encrypted. Enter passphrase: " passphrase || true
+            echo
+        fi
         CIPI_SYNC_PASSPHRASE="$passphrase" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:CIPI_SYNC_PASSPHRASE -in "$file" 2>/dev/null \
             | tar -xzf - -C "$tmp" 2>/dev/null || { error "Decryption failed or invalid archive"; rm -rf "$tmp"; exit 1; }
     else
@@ -779,7 +801,12 @@ _sync_import() {
     # Extract archive (handle encrypted archives transparently)
     local tmp; tmp=$(mktemp -d)
     if ! tar -tzf "$file" &>/dev/null; then
-        [[ -z "$passphrase" ]] && { read -rsp "Archive is encrypted. Enter passphrase: " passphrase; echo; }
+        if [[ -z "$passphrase" ]]; then
+            # Nobody to ask: said, not a prompt that fails as "Stopped unexpectedly".
+            [[ -t 0 ]] || { error "The archive is encrypted and there is no terminal to ask for its passphrase: --passphrase=… or --passphrase-stdin"; rm -rf "$tmp"; exit 1; }
+            read -rsp "Archive is encrypted. Enter passphrase: " passphrase || true
+            echo
+        fi
         CIPI_SYNC_PASSPHRASE="$passphrase" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:CIPI_SYNC_PASSPHRASE -in "$file" 2>/dev/null \
             | tar -xzf - -C "$tmp" 2>/dev/null || { error "Decryption failed or invalid archive"; rm -rf "$tmp"; exit 1; }
     else

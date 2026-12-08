@@ -28,6 +28,8 @@ One CLI, an optional web panel, no subscription.
 
 <sub>Install, create, deploy, HTTPS, <code>git push</code>. In real life the install takes about ten minutes and the rest a few more.</sub>
 
+<sub>▶ Rather watch the real thing? <a href="https://cipi.sh/guides/cipi-academy-shell-tour"><b>Cipi Academy: the shell tour</b></a> (11 min) · <a href="https://cipi.sh/guides/cipi-academy-gui-tour"><b>the GUI tour</b></a> (30 min)</sub>
+
 </div>
 
 <br>
@@ -63,6 +65,45 @@ sudo cipi app create --custom --user=site --domain=site.example.com --db=site   
 Laravel, WordPress, Symfony, Node, Laravel Rust and Laravel Go apps deploy **from a Git repository**, each deploy a release. A site you upload over SFTP, with no repository, is a custom app.
 
 About 15 minutes from a fresh server to a live app with HTTPS. **[Laravel in 15 minutes →](https://cipi.sh/guides/deploy-laravel-ubuntu-vps)** · [WordPress from Git](https://cipi.sh/guides/wordpress-git-zero-downtime) · [Symfony](https://cipi.sh/guides/deploy-symfony) · [Laravel Rust](https://cipi.sh/guides/deploy-laravel-rust) · [any PHP, static sites and CMSs](https://cipi.sh/guides/custom-apps-php-static-cms)
+
+<br>
+
+## Cipi Academy: watch it run
+
+<a href="https://cipi.sh/academy">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cipi.sh/brand/cipi-academy-dark.svg">
+    <img src="https://cipi.sh/brand/cipi-academy.svg" alt="Cipi Academy" height="34">
+  </picture>
+</a>
+
+Three narrated video courses on the real thing, with English captions and a chapter for every topic. Click a poster to play it on cipi.sh, or open [the Academy](https://cipi.sh/academy) to follow them lesson by lesson.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<a href="https://cipi.sh/guides/cipi-academy-shell-tour"><img alt="Play the Cipi Academy shell tour: a terminal after sudo cipi app create, showing APP CREATED: shop with its domain, PHP 8.6, database and deploy key" src="https://cipi.sh/video/cipi-academy-shell.jpg"></a>
+<br><b><a href="https://cipi.sh/guides/cipi-academy-shell-tour">▶ The shell tour</a></b> · 10:51<br>
+<sub>From a fresh Ubuntu server to a Laravel app on HTTPS, then every other command: apps, deploys, <code>cipi.yml</code>, domains, databases, cache, backups, the firewall, Zero Trust, monitoring and updates.</sub><br>
+<sub><a href="https://cipi.sh/video/cipi-academy-shell.mp4">MP4</a> · <a href="https://cipi.sh/video/cipi-academy-shell.vtt">captions</a></sub>
+</td>
+<td width="50%" valign="top">
+<a href="https://cipi.sh/guides/cipi-academy-gui-tour"><img alt="Play the Cipi Academy GUI tour: the web panel's fleet dashboard with three servers, their CPU, memory, disk and services" src="https://cipi.sh/video/cipi-academy-gui.jpg"></a>
+<br><b><a href="https://cipi.sh/guides/cipi-academy-gui-tour">▶ The GUI tour</a></b> · 29:53<br>
+<sub>The optional web panel, screen by screen: the fleet, apps across servers, deploys and their audit, metrics, databases, backups, the firewall, Zero Trust, integrations, your team and SSO.</sub><br>
+<sub><a href="https://cipi.sh/video/cipi-academy-gui.mp4">MP4</a> · <a href="https://cipi.sh/video/cipi-academy-gui.vtt">captions</a></sub>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://cipi.sh/guides/cipi-academy-cipi-yml-tour"><img alt="Play the Cipi Academy cipi.yml tour: cipi.yml edited with PHP memory, two queues and two scheduled commands, then sudo cipi yml plan shop listing four changes" src="https://cipi.sh/video/cipi-academy-yml.jpg"></a>
+<br><b><a href="https://cipi.sh/guides/cipi-academy-cipi-yml-tour">▶ The cipi.yml tour</a></b> · 1:15<br>
+<sub>Server settings in Git: generate <code>cipi.yml</code> from a running app, plan and apply in one transaction, auto-apply on deploy, and what an invalid file cannot do.</sub><br>
+<sub><a href="https://cipi.sh/video/cipi-academy-yml.mp4">MP4</a> · <a href="https://cipi.sh/video/cipi-academy-yml.vtt">captions</a></sub>
+</td>
+<td width="50%" valign="top"></td>
+</tr>
+</table>
 
 <br>
 
@@ -152,7 +193,7 @@ Works on Hetzner, DigitalOcean, AWS, Vultr, Linode, OVHcloud, Scaleway, Google C
 
 <div align="center">
 
-### [Read the docs](https://cipi.sh/docs) · [Browse the guides](https://cipi.sh/guides) · [Report a bug](https://github.com/cipi-sh/cipi/issues)
+### [Read the docs](https://cipi.sh/docs) · [Browse the guides](https://cipi.sh/guides) · [Watch the tours](https://cipi.sh/academy) · [Report a bug](https://github.com/cipi-sh/cipi/issues)
 
 **Laravel & PHP? Consider it deployed.** The self-hosted deploy platform, free and open source under the MIT license.<br>
 Open source since 2019. Made in Italy by [Andrea Pollastri](https://web.ap.it).<br>

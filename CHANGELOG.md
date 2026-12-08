@@ -4,6 +4,45 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.27.0] — 2026-12-08
+
+**WordPress on Radicle, next to Bedrock.** `cipi app create --wordpress --docroot=public`, or *Radicle* in the layout menu: a [Radicle](https://roots.io/radicle/) project from roots.io — served from `public/`, WordPress in `public/wp`, the content in `public/content`, configured by its `.env` — deployed in zero-downtime releases as a classic or a Bedrock app is. Acorn's caches are built in each release before it goes live; its logs and sessions are kept in `shared/`. Brought by [Davide Prevosto](https://github.com/davideprevosto) in #604, reviewed in #607.
+
+**The passphrase of `cipi sync export` comes first** (#605). With nobody to ask for it — a script, a cron, `ssh` without `-t` — the export dumped the databases and staged every `.env`, then stopped at the prompt, with no archive written and the staging directory left in `/tmp`. The passphrase is now settled before anything is touched; without one, the command says what to pass and ends.
+
+**More from Davide**: a PHP change that stopped halfway on an app with no crontab or no `shared/.env` (#602, and the same lines in `cipi sync import --update`, #608), a new release that a process listening on `0.0.0.0` kept off its port (#603), and the report of #605.
+
+### Added
+
+- **Radicle** (`cipi app create --wordpress --docroot=public`, *Radicle (roots.io)* in the layout menu):
+  - **`shared/`**: the `.env`, which Radicle reads itself — no `wp-config.php` of Cipi's, as for Bedrock — the uploads in `public/content/uploads`, and Acorn's `storage/logs` and `storage/framework/sessions`. Acorn's caches (`storage/framework/cache`) stay each release's own: they name the release's paths.
+  - **Each deploy runs `acorn optimize`** in the new release when it has `vendor/bin/acorn` (`wordpress:acorn`, after the frontend build): configuration, routes and views cached before it goes live. When it caches nothing — WordPress not installed yet, the database out of reach — the deploy warns and goes on: the site works, uncached, and the next deploy tries again.
+  - **A release without `public/wp/wp-settings.php`** stops before it goes live, and says what to check: `extra.wordpress-install-dir` in `composer.json`.
+  - **The vhost** denies PHP under `/content/uploads`, as under `/wp-content/uploads` and `/app/uploads` — in the vhost of a Radicle app only.
+  - **Everywhere a WordPress app is**: WordPress's cron (`public/wp/wp-cron.php`), WP-CLI's `~/.wp-cli/config.yml` (`public/wp`), `cipi app logs` (`public/content/debug.log` and Acorn's `shared/storage/logs`), `cipi scan` (the uploads), `cipi sync` (the uploads and Acorn's storage), `cipi app show` (*WordPress — Radicle*), `cipi help app`. `--shared-dirs` refuses Radicle's own folders: `public/wp`, `public/content` and its `plugins`, `themes`, `mu-plugins`, `app`, `bedrock`, `database`, `resources`, `routes`, `storage`.
+  - **`cipi cache <app> object` refuses a Radicle app** as it refuses a Bedrock one, and says where its configuration is (`bedrock/application.php`); `--json` and the panel say "not supported" for it.
+- **`--passphrase-stdin` for `cipi sync export` and `cipi sync list`**, as `cipi sync import` takes it: one line on standard input — not in the process list, nor in the line sudo writes to `auth.log`, as `--passphrase=` is. One or the other: the two together are refused.
+
+### Changed
+
+- **`cipi sync export` asks for the passphrase first** (#605): `--passphrase=…`, `--passphrase-stdin`, or a terminal — before the databases are dumped and the `.env` files staged, no longer after. A passphrase shorter than 8 characters, and two typed ones that differ, are refused before the export too.
+- **Scripts: a passphrase piped on standard input is read only with `--passphrase-stdin`** — by `cipi sync export`, `import` and `list`. `printf 'pw\npw\n' | cipi sync export …` answered the prompt before; now it ends with `No terminal to ask for the passphrase: --passphrase=… or --passphrase-stdin`. Pipe one line, with the flag. `cipi sync push` and the panel's transfers (`--auto-passphrase`) are unchanged.
+
+### Fixed
+
+- **`cipi sync export` with nobody to ask for the passphrase** (#605) — a script, a cron, `ssh` without `-t`, `< /dev/null` — ended with `[ERROR] Stopped unexpectedly at sync.sh:626 in _sync_export()` after the dumps: no archive, and the staging directory — `apps.json`, the `.env` files and the dumps, unencrypted — left in `/tmp`. It now ends before anything is staged, with what to pass. `cipi sync import` and `cipi sync list` on an encrypted archive stopped the same way at their prompt, and say it too.
+- **`cipi app edit --php` stopped on an app with no `shared/.env` or no crontab** (#602) — a custom app, a WordPress installed on one: `Stopped unexpectedly at common.sh:… in app_as()`, after the PHP-FPM pool, Supervisor, `.bashrc` and `deploy.php` had moved to the new PHP and before `apps.json` did. The site kept answering; the same command run again finished the change. The crontab is rewritten only when the app has one, `shared/.env` only when it exists.
+- **`cipi sync import --update` stopped the same way** (#608) on an app whose PHP on the source is not the one it has here: `Stopped unexpectedly at sync.sh:… in _sync_update_app()`, with the apps after it in the archive not imported.
+- **The blue/green switch could hand the traffic to another process** (#603) — Node SSR, Laravel Rust, Laravel Go. Before starting a release on the idle slot it looks for a listener on that slot's port, and matched `127.0.0.1`, `*` and `:::` but not `0.0.0.0`, where a process listens on every IPv4 address (SvelteKit's adapter-node by default). That process kept the new release off the port, answered the health check in its place, and nginx was pointed at it while the deploy reported success. `0.0.0.0` counts now; `[::]` alone does not (IPv6 only).
+- **The summary of `cipi app create --wordpress` named `https://<domain>/wp-admin/install.php` for a Bedrock app**, a 404 there: Bedrock and Radicle keep WordPress in `/wp`, and the summary names `/wp/wp-admin/install.php` for them.
+
+### Notes
+
+- **Nothing changes for the apps that exist.** No migration: the vhost of a classic or a Bedrock app is written as it was, byte for byte, and Acorn's step does nothing outside a Radicle app.
+- **Not run on a real server.** `tests/verify-wordpress-radicle.sh` (45 checks), `tests/verify-sync-passphrase-no-terminal.sh` (33 — the export run for real, tar and openssl, on a made-up app, with and without a terminal; 19 of them fail on 5.26.0), `tests/verify-app-edit-php-missing-files.sh` (36) and `tests/verify-node-switch-port-in-use.sh` (19). Every other suite gives what it gives on 5.26.0, `tests/verify-5.25.0-issues.sh` included — the vhost of each type held to the previous version's, byte for byte.
+
+---
+
 ## [5.26.0] — 2026-12-06
 
 **Every app keeps what it writes.** `--shared-dirs` — which [Ben Knowles](https://github.com/bkno) brought to Node apps in #600 — now works for every type deployed in releases: Laravel, Octane, Symfony, WordPress, Laravel Rust and Laravel Go. A folder the app writes to while it runs — `public/uploads`, a VichUploader mapping, the folder of an SQLite file — lives in `shared/` and is linked into every release, so a deploy no longer starts it empty. A deploy that would lose an SQLite database stops before it builds anything, and says where to keep it.

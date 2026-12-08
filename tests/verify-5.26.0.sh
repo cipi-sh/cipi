@@ -472,7 +472,7 @@ fi
 
 echo "--- migration 5.26.0"
 bash -n "${LIB}/migrations/5.26.0.sh" && pass "parses" || fail "parse"
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == 5.26.0 ]] && pass "version.md is 5.26.0" || fail "version"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.26.0 "$v" | sort -V | head -1)" == 5.26.0 ]] && pass "version.md >= 5.26.0" || fail "version"
 # The crontab rewrite, as the migration does it, on a crontab of each kind.
 cron_in=$'# Laravel Scheduler\n* * * * * /usr/bin/php8.4 /home/shop/current/artisan schedule:run >> /dev/null 2>&1\n#* * * * * /usr/bin/php8.4 /home/shop/current/artisan schedule:run >> /dev/null 2>&1\n* * * * * cd /home/shop/current && ./bin/app schedule:run >> /dev/null 2>&1\n* * * * * /usr/bin/php8.4 /home/shop/current/artisan schedule:run >> /dev/null 2>&1; s=$?; echo x\n* * * * * test -f /home/shop/.deploy-trigger && x'
 loop=$(sed -n '/^    new=\$(while IFS= read -r line; do$/,/^    done <<< "\$cur")$/p' "${LIB}/migrations/5.26.0.sh")

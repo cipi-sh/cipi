@@ -142,6 +142,17 @@ flock -w 900 9 || { echo "cipi-node-switch: another switch is still running" >&2
 
 prog() { printf '%s-node-%s' "$APP" "${SLOTS[$1]}"; }
 prog_state() { supervisorctl status "$(prog "$1")" 2>/dev/null | awk '{print $2}'; }
+# A listener that keeps the new release off 127.0.0.1:<port> and answers its
+# health check instead: on 127.0.0.1, on every IPv4 address (0.0.0.0 — the
+# default of SvelteKit's adapter-node, of Python's http.server), or on every
+# address of both families (*, ::: in an older ss). [::] alone is IPv6 only:
+# it takes nothing from 127.0.0.1. ss is read whole before grep, so grep -q
+# cannot make it fail with SIGPIPE under pipefail.
+port_taken() {
+    local listening
+    listening=$(ss -ltn 2>/dev/null) || return 1
+    grep -qE "(^|[[:space:]])(127\.0\.0\.1|0\.0\.0\.0|\*|::):${1}([[:space:]]|$)" <<< "$listening"
+}
 
 # Both [program] sections from the state file plus the overrides given:
 # $1/$2 = release dir for blue/green, $3/$4 = autostart for blue/green,
@@ -272,7 +283,7 @@ say "starting release $(basename "$TARGET") on ${SLOTS[$NEXT]} (127.0.0.1:${PORT
 # Something left on the idle port (a crashed switch, a manual start) would
 # answer the health check instead of the new release.
 supervisorctl stop "$(prog "$NEXT")" >/dev/null 2>&1 || true
-if ss -ltn 2>/dev/null | grep -qE "127\.0\.0\.1:${PORTS[$NEXT]}\s|\*:${PORTS[$NEXT]}\s|:::${PORTS[$NEXT]}\s"; then
+if port_taken "${PORTS[$NEXT]}"; then
     echo "cipi-node-switch: port ${PORTS[$NEXT]} is already in use by another process" >&2
     exit 1
 fi

@@ -22,8 +22,12 @@
 # is what `cipi app env <app>` and the panel's .env editor change, what the
 # backups and `cipi sync` carry.
 #   WordPress  Cipi's wp-config.php (shared/, linked into each release) reads
-#              it; Bedrock (--docroot=web) reads it itself, as .env.
-#              Uploads: shared/wp-content/uploads (Bedrock: web/app/uploads).
+#              it; Bedrock (--docroot=web) and Radicle (--docroot=public)
+#              read it themselves, as .env.
+#              Uploads: shared/wp-content/uploads (Bedrock: web/app/uploads,
+#              Radicle: public/content/uploads). Radicle's Acorn keeps its
+#              logs and sessions in shared/storage; its caches are the
+#              release's own.
 #   Symfony    linked into each release as .env.local, read after the .env
 #              committed in the repository. var/log and var/sessions are
 #              shared; var/cache is each release's own, warmed before the
@@ -42,10 +46,51 @@ fw_label() {   # <wordpress|symfony>
     esac
 }
 
-# Bedrock (roots.io): the app is served from web/, WordPress itself is in
-# web/wp, the configuration in config/ reads .env. Told by the docroot.
-fw_wp_is_bedrock() {   # <docroot>
-    [[ "${1:-}" == "web" ]]
+# How a WordPress app is laid out, told by its docroot:
+#   classic  WordPress at the root of the repository, Cipi's wp-config.php;
+#   bedrock  (roots.io) served from web/, WordPress in web/wp, the content in
+#            web/app, the configuration in config/ reads .env;
+#   radicle  (roots.io) served from public/, WordPress in public/wp, the
+#            content in public/content, the configuration in bedrock/ reads
+#            .env; Acorn (Laravel's components) keeps its files in storage/.
+fw_wp_layout() {   # <docroot>
+    case "${1:-}" in
+        web)    echo "bedrock" ;;
+        public) echo "radicle" ;;
+        *)      echo "classic" ;;
+    esac
+}
+
+fw_wp_layout_label() {   # <docroot>
+    case "$(fw_wp_layout "${1:-}")" in
+        bedrock) echo "Bedrock" ;;
+        radicle) echo "Radicle" ;;
+        *)       echo "" ;;
+    esac
+}
+
+# Bedrock and Radicle: WordPress in <docroot>/wp, configured by the .env at
+# the root of the release — no wp-config.php of Cipi's.
+fw_wp_reads_dotenv() {   # <docroot>
+    [[ "$(fw_wp_layout "${1:-}")" != "classic" ]]
+}
+
+# WordPress itself, relative to the release ("" for its root).
+fw_wp_core_dir() {   # <docroot>
+    case "$(fw_wp_layout "${1:-}")" in
+        bedrock) echo "web/wp" ;;
+        radicle) echo "public/wp" ;;
+        *)       echo "${1:-}" ;;
+    esac
+}
+
+# The content folder (plugins, themes, uploads), relative to the release.
+fw_wp_content_dir() {   # <docroot>
+    case "$(fw_wp_layout "${1:-}")" in
+        bedrock) echo "web/app" ;;
+        radicle) echo "public/content" ;;
+        *)       echo "${1:+${1}/}wp-content" ;;
+    esac
 }
 
 # The docroot a new app gets when none is given, inside the release.
@@ -60,7 +105,12 @@ fw_default_docroot() {   # <framework>
 fw_shared_dirs() {   # <framework> <docroot>
     case "${1:-}" in
         wordpress)
-            if fw_wp_is_bedrock "${2:-}"; then echo "web/app/uploads"; else echo "wp-content/uploads"; fi ;;
+            echo "$(fw_wp_content_dir "${2:-}")/uploads"
+            # Acorn: the logs and the sessions outlive a release. Not
+            # storage/framework/cache: its files name the release's own paths.
+            if [[ "$(fw_wp_layout "${2:-}")" == "radicle" ]]; then
+                printf '%s\n' storage/logs storage/framework/sessions
+            fi ;;
         symfony)
             printf '%s\n' var/log var/sessions ;;
     esac
@@ -87,10 +137,10 @@ fw_wordpress_env() {
     local wp_env="$env_label" siteurl="https://${host}" k
     # WordPress knows four environment types; anything else is production to it.
     case "$wp_env" in local|development|staging|production) ;; *) wp_env="production" ;; esac
-    fw_wp_is_bedrock "$docroot" && siteurl="https://${host}/wp"
+    fw_wp_reads_dotenv "$docroot" && siteurl="https://${host}/wp"
     cat <<ENV
 # ${app} — WordPress. Cipi links this file into every release: its
-# wp-config.php reads it$(fw_wp_is_bedrock "$docroot" && printf ' (Bedrock reads it as .env)').
+# wp-config.php reads it$(fw_wp_reads_dotenv "$docroot" && printf ' (%s reads it as .env)' "$(fw_wp_layout_label "$docroot")").
 # Change it with: sudo cipi app env ${app}
 WP_ENV=${wp_env}
 WP_ENVIRONMENT_TYPE=${wp_env}
@@ -328,11 +378,11 @@ PHP
 
 # ~/.wp-cli/config.yml: `wp`, from any folder of the app's user, works on the
 # live release (WP-CLI otherwise looks for WordPress from where it is run).
-# Bedrock keeps WordPress itself in web/wp. For `cipi package install wp-cli`;
-# harmless without it.
+# Bedrock keeps WordPress itself in web/wp, Radicle in public/wp. For
+# `cipi package install wp-cli`; harmless without it.
 fw_wp_cli_config() {   # <app> <docroot>
-    local app="$1" docroot="$2" path="/home/${1}/current"
-    if fw_wp_is_bedrock "$docroot"; then path="${path}/web/wp"; fi
+    local app="$1" docroot="$2" path="/home/${1}/current" core
+    if fw_wp_reads_dotenv "$docroot"; then core=$(fw_wp_core_dir "$docroot"); path="${path}/${core}"; fi
     printf '%s\n' \
         "# Written by Cipi: wp works on the live release from any folder." \
         "# WP-CLI itself: sudo cipi package install wp-cli" \
@@ -373,12 +423,12 @@ fw_webhook_install_receiver() {
 # The app's crontab: the deploy trigger the webhook drops, and WordPress's
 # cron (DISABLE_WP_CRON in its .env: not on page views).
 fw_crontab_write() {   # <app> <framework> <php> <docroot>
-    local app="$1" fw="$2" php="$3" docroot="$4" home="/home/${1}" wpcron
+    local app="$1" fw="$2" php="$3" docroot="$4" home="/home/${1}" wpcron core
     {
         echo "# Cipi deploy trigger (written by the Git webhook)"
         echo "* * * * * test -f ${home}/.deploy-trigger && mv -f ${home}/.deploy-trigger ${home}/.deploy-trigger.run && /usr/local/bin/cipi-app-deploy ${app} ${php} webhook >/dev/null 2>&1"
         if [[ "$fw" == "wordpress" ]]; then
-            if fw_wp_is_bedrock "$docroot"; then wpcron="${home}/current/web/wp/wp-cron.php"; else wpcron="${home}/current/${docroot:+${docroot}/}wp-cron.php"; fi
+            core=$(fw_wp_core_dir "$docroot"); wpcron="${home}/current/${core:+${core}/}wp-cron.php"
             echo "# WordPress cron"
             echo "* * * * * test -f ${wpcron} && cd ${home}/current && /usr/bin/php${php} ${wpcron} >/dev/null 2>&1"
         fi

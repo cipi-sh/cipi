@@ -82,7 +82,8 @@ _sync_typed_kind() {   # <entry json>
 # The folders of shared/ an export takes for a type, beside shared/storage.
 _sync_typed_shared_dirs() {   # <kind> <docroot>
     [[ "$1" == "wordpress" ]] || return 0
-    if [[ "${2:-}" == "web" ]]; then echo "web/app/uploads"; else echo "wp-content/uploads"; fi
+    declare -f fw_wp_content_dir >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+    echo "$(fw_wp_content_dir "${2:-}")/uploads"
 }
 
 # The directories an app shares beyond its type (cipi app edit
@@ -233,13 +234,16 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
     fi
 
     # 4. shared/: WordPress's uploads, a Laravel Rust or Laravel Go app's
-    # storage, and Cipi's wp-config.php as it was. Unpacked by the app's user.
+    # storage, Acorn's storage of a Radicle app (the only WordPress app with a
+    # shared/storage), and Cipi's wp-config.php as it was. Unpacked by the
+    # app's user.
     if [[ -f "${ad}/shared.tar.gz" ]]; then
         step "Shared files..."
         app_as "$app" tar -xzpf - -C "${home}/shared/" < "${ad}/shared.tar.gz" 2>/dev/null \
             && success "Shared files restored" || warn "Shared files could not be restored"
     fi
-    if [[ -f "${ad}/storage.tar.gz" && ( "$kind" == "rust" || "$kind" == "go" ) ]]; then
+    if [[ -f "${ad}/storage.tar.gz" && ( "$kind" == "rust" || "$kind" == "go" ) ]] \
+        || [[ -f "${ad}/storage.tar.gz" && "$kind" == "wordpress" && -d "${home}/shared/storage" ]]; then
         step "Storage..."
         _sync_import_storage "$app" "${ad}/storage.tar.gz" && success "Storage restored" || warn "Storage could not be restored"
     fi
@@ -483,6 +487,32 @@ _sync_export() {
         app_exists "$a" || { error "App '$a' not found"; exit 1; }
     done
 
+    # The passphrase, before anything is staged or dumped: given
+    # (--passphrase=…), one line on standard input (--passphrase-stdin, as
+    # `cipi sync import` takes it: a flag is in the process list and in the
+    # line sudo writes to auth.log), or asked for at a terminal. It was asked
+    # for last: with nobody to ask — a script, a cron, ssh without -t — the
+    # prompt failed once every .env had been staged and the databases dumped,
+    # as "Stopped unexpectedly", and the staging directory stayed in /tmp.
+    if [[ "${ARG_passphrase_stdin:-}" == "true" ]]; then
+        [[ -z "$passphrase" ]] || { error "--passphrase-stdin and --passphrase= are one or the other"; exit 1; }
+        IFS= read -r passphrase || true
+        [[ -n "$passphrase" ]] || { error "--passphrase-stdin: no passphrase on standard input"; exit 1; }
+    elif [[ -z "$passphrase" ]]; then
+        [[ -t 0 ]] || { error "No terminal to ask for the passphrase: --passphrase=… or --passphrase-stdin (at least 8 characters)"; exit 1; }
+        local passphrase2=""
+        while true; do
+            read -rsp "  Enter passphrase to encrypt the archive: " passphrase || { echo; error "No passphrase given"; exit 1; }
+            echo
+            [[ ${#passphrase} -ge 8 ]] && break
+            warn "Passphrase must be at least 8 characters"
+        done
+        read -rsp "  Confirm passphrase: " passphrase2 || true
+        echo
+        [[ "$passphrase" == "$passphrase2" ]] || { error "Passphrases do not match"; exit 1; }
+    fi
+    [[ ${#passphrase} -ge 8 ]] || { error "Passphrase must be at least 8 characters"; exit 1; }
+
     info "Exporting ${#apps[@]} app(s): ${apps[*]}"
     [[ "$with_db" == "true" ]] && info "Including database dumps"
     [[ "$with_storage" == "true" ]] && info "Including shared storage"
@@ -618,22 +648,8 @@ _sync_export() {
             with_storage: ($with_storage == "true")
         }' > "${tmp}/manifest.json"
 
-    # 4. Create encrypted archive
+    # 4. Create encrypted archive (the passphrase was settled before the export began)
     step "Creating archive..."
-    if [[ -z "$passphrase" ]]; then
-        echo ""
-        while true; do
-            read -rsp "  Enter passphrase to encrypt the archive: " passphrase; echo
-            [[ ${#passphrase} -ge 8 ]] && break
-            warn "Passphrase must be at least 8 characters"
-        done
-        local passphrase2=""
-        read -rsp "  Confirm passphrase: " passphrase2; echo
-        [[ "$passphrase" != "$passphrase2" ]] && { error "Passphrases do not match"; rm -rf "$work"; exit 1; }
-    else
-        [[ ${#passphrase} -lt 8 ]] && { error "Passphrase must be at least 8 characters"; rm -rf "$work"; exit 1; }
-    fi
-
     archive="${archive%.tar.gz}.tar.gz.enc"
     # The passphrase goes to openssl in its environment, not on its command
     # line: `-pass pass:…` is in the process list, which every local user can
@@ -680,12 +696,22 @@ _sync_list() {
         [[ "$arg" == --* ]] && continue
         [[ -z "$file" ]] && file="$arg"
     done
-    [[ -z "$file" ]] && { error "Usage: cipi sync list <archive.tar.gz[.enc]> [--passphrase=...]"; exit 1; }
+    [[ -z "$file" ]] && { error "Usage: cipi sync list <archive.tar.gz[.enc]> [--passphrase=...|--passphrase-stdin]"; exit 1; }
     [[ ! -f "$file" ]] && { error "File not found: $file"; exit 1; }
+    # --passphrase-stdin: one line on standard input, as `cipi sync import` takes it.
+    if [[ "${ARG_passphrase_stdin:-}" == "true" ]]; then
+        IFS= read -r passphrase || true
+        [[ -n "$passphrase" ]] || { error "--passphrase-stdin: no passphrase on standard input"; exit 1; }
+    fi
 
     local tmp; tmp=$(mktemp -d)
     if ! tar -tzf "$file" &>/dev/null; then
-        [[ -z "$passphrase" ]] && { read -rsp "Archive is encrypted. Enter passphrase: " passphrase; echo; }
+        if [[ -z "$passphrase" ]]; then
+            # Nobody to ask: said, not a prompt that fails as "Stopped unexpectedly".
+            [[ -t 0 ]] || { error "The archive is encrypted and there is no terminal to ask for its passphrase: --passphrase=… or --passphrase-stdin"; rm -rf "$tmp"; exit 1; }
+            read -rsp "Archive is encrypted. Enter passphrase: " passphrase || true
+            echo
+        fi
         CIPI_SYNC_PASSPHRASE="$passphrase" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:CIPI_SYNC_PASSPHRASE -in "$file" 2>/dev/null \
             | tar -xzf - -C "$tmp" 2>/dev/null || { error "Decryption failed or invalid archive"; rm -rf "$tmp"; exit 1; }
     else
@@ -775,7 +801,12 @@ _sync_import() {
     # Extract archive (handle encrypted archives transparently)
     local tmp; tmp=$(mktemp -d)
     if ! tar -tzf "$file" &>/dev/null; then
-        [[ -z "$passphrase" ]] && { read -rsp "Archive is encrypted. Enter passphrase: " passphrase; echo; }
+        if [[ -z "$passphrase" ]]; then
+            # Nobody to ask: said, not a prompt that fails as "Stopped unexpectedly".
+            [[ -t 0 ]] || { error "The archive is encrypted and there is no terminal to ask for its passphrase: --passphrase=… or --passphrase-stdin"; rm -rf "$tmp"; exit 1; }
+            read -rsp "Archive is encrypted. Enter passphrase: " passphrase || true
+            echo
+        fi
         CIPI_SYNC_PASSPHRASE="$passphrase" openssl enc -d -aes-256-cbc -pbkdf2 -pass env:CIPI_SYNC_PASSPHRASE -in "$file" 2>/dev/null \
             | tar -xzf - -C "$tmp" 2>/dev/null || { error "Decryption failed or invalid archive"; rm -rf "$tmp"; exit 1; }
     else
@@ -1399,7 +1430,13 @@ _sync_update_app() {
         fi
         sed -i "s|/usr/bin/php[0-9]\.[0-9]|/usr/bin/php${php_ver}|g" "/etc/supervisor/conf.d/${app}.conf" 2>/dev/null
         reload_supervisor
-        crontab -u "$app" -l 2>/dev/null | sed "s|php${cur_php}|php${php_ver}|g" | crontab -u "$app" -
+        # An app with no crontab (a custom app): crontab -l fails, and under
+        # pipefail the whole pipeline did too — the import stopped there, with
+        # the apps after this one not imported (as cipi app edit --php did).
+        local cron_now=""
+        if cron_now=$(crontab -u "$app" -l 2>/dev/null); then
+            sed "s|php${cur_php}|php${php_ver}|g" <<< "$cron_now" | crontab -u "$app" -
+        fi
         # The app's own files, edited as the app's user.
         app_sed "$app" "${home}/.bashrc" "s|php${cur_php}|php${php_ver}|g" 2>/dev/null
         app_sed "$app" "${home}/.deployer/deploy.php" \
@@ -1410,7 +1447,10 @@ _sync_update_app() {
         if ! grep -q "bin/composer" <<< "$dp_now"; then
             app_sed "$app" "${home}/.deployer/deploy.php" "/set('bin\/php'/a set('bin/composer', '/usr/bin/php${php_ver} /usr/local/bin/composer');" 2>/dev/null
         fi
-        app_sed "$app" "${home}/shared/.env" "s|^CIPI_PHP_VERSION=.*|CIPI_PHP_VERSION=${php_ver}|" 2>/dev/null
+        # A custom app has no shared/.env.
+        if [[ -f "${home}/shared/.env" ]]; then
+            app_sed "$app" "${home}/shared/.env" "s|^CIPI_PHP_VERSION=.*|CIPI_PHP_VERSION=${php_ver}|" 2>/dev/null
+        fi
         success "PHP → ${php_ver}"
     fi
 

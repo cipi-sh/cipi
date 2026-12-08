@@ -80,13 +80,17 @@ _ocache_memory_norm() {   # <size>
 
 # A PHP app Cipi serves from htdocs — the kind of app WordPress is on Cipi —
 # or a WordPress app in releases (cipi app create --wordpress) whose
-# wp-config.php is Cipi's, in shared/. Not Bedrock: its configuration is in
-# Git (config/application.php), where Cipi's lines would not outlive a deploy.
+# wp-config.php is Cipi's, in shared/. Not Bedrock or Radicle: their
+# configuration is in Git (config/application.php, bedrock/application.php),
+# where Cipi's lines would not outlive a deploy.
 ocache_supported() {   # <app>
     [[ "$(app_get "$1" custom)" == "true" && "$(app_get "$1" runtime)" != "node" ]] || return 1
     case "$(app_framework "$1")" in
         "") return 0 ;;
-        wordpress) [[ "$(app_get "$1" docroot)" != "web" ]] ;;
+        wordpress)
+            # shellcheck source=/dev/null
+            declare -f fw_wp_reads_dotenv >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+            ! fw_wp_reads_dotenv "$(app_get "$1" docroot)" ;;
         *) return 1 ;;
     esac
 }
@@ -225,7 +229,7 @@ _ocache_dropin() {   # <app> [wp-config.php]
     local app="$1" cfg="${2:-}" root c head
     root=$(_ocache_root "$app")
     [[ -n "$cfg" ]] || cfg=$(ocache_wp_config "$app" 2>/dev/null || true)
-    for c in "${root}/wp-content/object-cache.php" "${root}/app/object-cache.php" ${cfg:+"$(dirname -- "$cfg")/wp-content/object-cache.php"}; do
+    for c in "${root}/wp-content/object-cache.php" "${root}/app/object-cache.php" "${root}/content/object-cache.php" ${cfg:+"$(dirname -- "$cfg")/wp-content/object-cache.php"}; do
         head=$(app_as "$app" head -c 8192 -- "$c" 2>/dev/null) || continue
         [[ -n "$head" ]] || continue
         if grep -qi 'Redis Object Cache' <<< "$head"; then echo redis-cache
@@ -248,7 +252,11 @@ _ocache_need_wordpress() {   # <app>
         elif [[ "$(app_framework "$app")" == "symfony" ]]; then
             error "'${app}' is a Symfony app — the object cache is for WordPress. Symfony's cache on Valkey: REDIS_URL in its .env (cipi app env ${app}) and a cache pool on it"
         elif [[ "$(app_framework "$app")" == "wordpress" ]]; then
-            error "'${app}' is a Bedrock app: its configuration is in Git (config/application.php) — Cipi's lines in it would be gone at the next deploy."
+            # Bedrock, or Radicle — whose configuration is in bedrock/.
+            local layout in_git="config/application.php"
+            layout=$(fw_wp_layout_label "$(app_get "$app" docroot)")
+            [[ "$layout" == "Radicle" ]] && in_git="bedrock/application.php"
+            error "'${app}' is a ${layout} app: its configuration is in Git (${in_git}) — Cipi's lines in it would be gone at the next deploy."
             echo "  Read WP_REDIS_HOST, WP_REDIS_PORT and WP_REDIS_PASSWORD from .env there (cipi app env ${app}), with the Redis Object Cache plugin." >&2
         else
             error "'${app}' is a Laravel app: its cache, sessions and queues are on Valkey through its .env already — its own instance: sudo cipi valkey isolate ${app}"

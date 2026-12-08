@@ -3617,19 +3617,29 @@ shared_default_dirs() {   # <kind> [docroot]
     case "${1:-}" in
         laravel|rust|go) echo storage ;;
         symfony)         printf '%s\n' var/log var/sessions ;;
-        wordpress)       if [[ "${2:-}" == "web" ]]; then echo web/app/uploads; else echo wp-content/uploads; fi ;;
+        # The uploads, by layout (fw_shared_dirs): Bedrock's web/app, Radicle's
+        # public/content — and Radicle's Acorn logs and sessions.
+        wordpress)
+            case "${2:-}" in
+                web)    echo web/app/uploads ;;
+                public) printf '%s\n' public/content/uploads storage/logs storage/framework/sessions ;;
+                *)      echo wp-content/uploads ;;
+            esac ;;
     esac
 }
 
 # The directories of the code itself, and what each release builds or caches:
 # shared, they would stop following the repository. Their subdirectories are
 # fine (public/uploads, var/data).
-_shared_code_dirs() {   # <kind>
+_shared_code_dirs() {   # <kind> [docroot]
     case "${1:-}" in
         laravel)   echo "app bootstrap bootstrap/cache config database lang public public/build resources routes tests vendor" ;;
         rust|go)   echo "bin bootstrap config database public public/build resources routes src target tests handlers models commands jobs events listeners services" ;;
         symfony)   echo "assets bin config migrations public public/bundles src templates tests translations var var/cache vendor" ;;
-        wordpress) echo "wp-admin wp-includes wp-content wp-content/plugins wp-content/themes wp-content/mu-plugins web web/wp web/app web/app/plugins web/app/themes web/app/mu-plugins config vendor" ;;
+        wordpress) echo "wp-admin wp-includes wp-content wp-content/plugins wp-content/themes wp-content/mu-plugins web web/wp web/app web/app/plugins web/app/themes web/app/mu-plugins config vendor"
+                   # Radicle: WordPress in public/wp, the content in public/content, Acorn's code and storage/.
+                   [[ "${2:-}" == "public" ]] && echo "public public/wp public/content public/content/plugins public/content/themes public/content/mu-plugins app bedrock database resources routes storage storage/framework storage/framework/cache"
+                   return 0 ;;
     esac
 }
 
@@ -3643,7 +3653,7 @@ shared_dirs_clean() {   # <kind> <list> [docroot]
         *) error "--shared-dirs is for apps deployed in releases: Laravel, Symfony, WordPress, Laravel Rust, Laravel Go and Node"; return 1 ;;
     esac
     [[ "$raw" != *$'\n'* ]] || { error "Invalid shared directories: a list with commas, e.g. public/uploads,var/data"; return 1; }
-    code=" $(_shared_code_dirs "$kind") "
+    code=" $(_shared_code_dirs "$kind" "$docroot" | paste -sd' ' -) "
     local IFS=,
     read -r -a parts <<< "$raw"
     for d in ${parts[@]+"${parts[@]}"}; do

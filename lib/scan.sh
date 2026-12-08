@@ -244,10 +244,12 @@ _scan_upload_paths() {   # <app> [builtin] — builtin: without the folders name
     home="/home/${app}"
     custom=$(app_get "$app" custom 2>/dev/null || echo "")
     {
-        # WordPress in releases: the uploads are in shared/ (classic, or Bedrock's web/app).
+        # WordPress in releases: the uploads are in shared/ (classic, Bedrock's
+        # web/app or Radicle's public/content).
         if [[ "$(app_framework "$app" 2>/dev/null || true)" == "wordpress" ]]; then
             [[ -d "${home}/shared/wp-content/uploads" ]] && printf '%s\n' "${home}/shared/wp-content/uploads"
             [[ -d "${home}/shared/web/app/uploads" ]] && printf '%s\n' "${home}/shared/web/app/uploads"
+            [[ -d "${home}/shared/public/content/uploads" ]] && printf '%s\n' "${home}/shared/public/content/uploads"
         elif [[ "$custom" == "true" ]]; then
             [[ -d "${home}/htdocs/wp-content/uploads" ]] && printf '%s\n' "${home}/htdocs/wp-content/uploads"
             [[ -d "${home}/htdocs/storage/app" ]] && printf '%s\n' "${home}/htdocs/storage/app"

@@ -3711,20 +3711,40 @@ app_shared_dirs() {   # <app>
 
 # The recipe's hook: lib/deployer/shared.php appended to the deploy.php of an
 # app deployed in releases with PHP's Deployer recipes (Laravel, Octane,
-# Symfony, WordPress, Laravel Rust, Laravel Go), once. 0 added or present,
-# 1 cannot (no recipe, hand-closed PHP), 2 not an app of those.
+# Symfony, WordPress, Laravel Rust, Laravel Go), once. A hook that is there
+# and is not today's — an earlier Cipi's — is written again in its place,
+# from its first line (`// cipi:shared-dirs — …`) to its last
+# (`// cipi:shared-dirs end`); what the recipe has before and after it is
+# left as it is. 0 added, present or written again; 1 cannot (no recipe,
+# hand-closed PHP, a hook without its first or its last line, or twice);
+# 2 not an app of those.
 deployer_shared_ensure_hook() {   # <app>
-    local app="$1" df cur tpl kind
+    local app="$1" df cur tpl kind block new s e
     kind=$(shared_kind_of_app "$app")
     case "$kind" in laravel|symfony|wordpress|rust|go) ;; *) return 2 ;; esac
     df="/home/${app}/.deployer/deploy.php"
     [[ -f "$df" ]] || return 1
-    cur=$(app_read "$app" "$df") || return 1
-    grep -q 'cipi:shared-dirs' <<< "$cur" && return 0
-    grep -qE "recipe/(laravel|common)\.php" <<< "$cur" || return 1
-    grep -qE '^[[:space:]]*\?>[[:space:]]*$' <<< "$cur" && return 1
     tpl="${CIPI_LIB}/deployer/shared.php"
     [[ -f "$tpl" ]] || return 1
+    cur=$(app_read "$app" "$df") || return 1
+    if grep -q 'cipi:shared-dirs' <<< "$cur"; then
+        [[ "$(grep -c '^// cipi:shared-dirs — ' <<< "$cur")" == 1 && "$(grep -cx '// cipi:shared-dirs end' <<< "$cur")" == 1 ]] || return 1
+        s=$(grep -n '^// cipi:shared-dirs — ' <<< "$cur" | cut -d: -f1)
+        e=$(grep -nx '// cipi:shared-dirs end' <<< "$cur" | cut -d: -f1)
+        [[ "$s" =~ ^[0-9]+$ && "$e" =~ ^[0-9]+$ ]] && (( s < e )) || return 1
+        # The template opens with an empty line: the recipe has it already, before the hook.
+        block=$(sed '1{/^$/d}' "$tpl")
+        # ENVIRON, not -v: awk would read the backslashes of the PHP as escapes.
+        new=$(BLOCK="$block" awk '
+            !skip && index($0, "// cipi:shared-dirs — ") == 1 { print ENVIRON["BLOCK"]; skip = 1; next }
+            skip && $0 == "// cipi:shared-dirs end" { skip = 0; next }
+            !skip { print }' <<< "$cur") || return 1
+        [[ "$new" == "$cur" ]] && return 0
+        printf '%s\n' "$new" | app_write "$app" "$df" || return 1
+        return 0
+    fi
+    grep -qE "recipe/(laravel|common)\.php" <<< "$cur" || return 1
+    grep -qE '^[[:space:]]*\?>[[:space:]]*$' <<< "$cur" && return 1
     app_append "$app" "$df" < "$tpl" || return 1
     return 0
 }

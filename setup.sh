@@ -1541,6 +1541,9 @@ install_cipi() {
     # app's Deployer recipe, whatever started the deploy
     cp cipi-install/lib/cipi-deploy-audit.sh /usr/local/bin/cipi-deploy-audit
     chmod 700 /usr/local/bin/cipi-deploy-audit
+    # Log seal — the rotated logs in a hash chain, every night (cron below)
+    cp cipi-install/lib/cipi-log-seal.sh /usr/local/bin/cipi-log-seal
+    chmod 700 /usr/local/bin/cipi-log-seal
     # Node frontend apps: blue/green switch (root), process launcher (app user),
     # webhook receiver for apps without cipi/agent
     cp cipi-install/lib/cipi-node-switch.sh /usr/local/bin/cipi-node-switch
@@ -1626,7 +1629,7 @@ EOF
     # Templates (if any)
     cp cipi-install/templates/* /opt/cipi/templates/ 2>/dev/null || true
 
-    chown -R root:root /usr/local/bin/cipi /usr/local/bin/cipi-worker /usr/local/bin/cipi-cron-notify /usr/local/bin/cipi-auth-notify /usr/local/bin/cipi-app-notify /usr/local/bin/cipi-app-deploy /usr/local/bin/cipi-app-post-deploy /usr/local/bin/cipi-deploy-audit /usr/local/bin/cipi-node-switch /usr/local/bin/cipi-node-run /usr/local/bin/cipi-rust-toolchain /usr/local/bin/cipi-read-app-logs /usr/local/bin/cipi-health-check /usr/local/bin/cipi-monitor /usr/local/bin/cipi-metrics /usr/local/bin/cipi-scan-manifest /usr/local/bin/cipi-crowdsec-rescue /usr/local/bin/cipi-crowdsec-rescue-hole /usr/local/bin/cipi-frankenphp-link /usr/local/bin/cipi-cache-clear /opt/cipi /opt/cipi-frankenphp
+    chown -R root:root /usr/local/bin/cipi /usr/local/bin/cipi-worker /usr/local/bin/cipi-cron-notify /usr/local/bin/cipi-auth-notify /usr/local/bin/cipi-app-notify /usr/local/bin/cipi-app-deploy /usr/local/bin/cipi-app-post-deploy /usr/local/bin/cipi-deploy-audit /usr/local/bin/cipi-log-seal /usr/local/bin/cipi-node-switch /usr/local/bin/cipi-node-run /usr/local/bin/cipi-rust-toolchain /usr/local/bin/cipi-read-app-logs /usr/local/bin/cipi-health-check /usr/local/bin/cipi-monitor /usr/local/bin/cipi-metrics /usr/local/bin/cipi-scan-manifest /usr/local/bin/cipi-crowdsec-rescue /usr/local/bin/cipi-crowdsec-rescue-hole /usr/local/bin/cipi-frankenphp-link /usr/local/bin/cipi-cache-clear /opt/cipi /opt/cipi-frankenphp
 
     # Shell tab-completion — installed for every shell, no activation needed:
     # /etc/bash_completion.d/cipi, the zsh vendor file, and an /etc/profile.d
@@ -1803,7 +1806,6 @@ EOF
     cat > /etc/logrotate.d/cipi-app-logs <<'EOF'
 /var/log/cipi-apps/*/worker-*.log
 /var/log/cipi-apps/*/deploy.log
-/var/log/cipi/*.log
 /var/log/cipi-queue.log {
     su root adm
     daily
@@ -1889,6 +1891,20 @@ EOF
     rm -f /etc/logrotate.d/cipi-apps
     rm -f /etc/logrotate.d/nginx
     rm -f /etc/logrotate.d/fail2ban
+
+    # The audit trail (5.29.0): /var/log/cipi rotated on its own and kept like
+    # the security logs (cipi-admin-logs); a root copy of the panel API's
+    # records and of every deploy (rsyslog → /var/log/cipi/audit.log); the
+    # rotated logs sealed every night (cipi-log-seal, cipi compliance seal).
+    if [[ -f "${CIPI_LIB}/log-audit.sh" ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/log-audit.sh"
+        cipi_admin_logs_rule_write 365 >/dev/null || true
+        if [[ "$(cipi_audit_rsyslog_write 2>/dev/null || true)" == changed ]]; then
+            systemctl restart rsyslog 2>/dev/null || true
+        fi
+        cipi_log_seal_cron_write || true
+    fi
 
     echo -e "${GREEN}✓ Cron jobs & GDPR log rotation${NC}"
 }

@@ -4,6 +4,37 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.28.1] — 2026-12-09
+
+**The `deploy.post` steps of `cipi.yml` run on a deploy started by a Git push** ([#611](https://github.com/cipi-sh/cipi/issues/611)). They never had: until 5.7.2 the runner could not read its lib, and since then every step stopped before it started, on `home: unbound variable`. **The lines of `crons:` run in the live release**: `cipi yml apply` wrote them with no folder, and cron ran them from the app's home. Reported by [Redplek](https://github.com/Redplek) in #611, with its cause and its fix; fixed by [Robotcell](https://github.com/Robotcell) in [#612](https://github.com/cipi-sh/cipi/pull/612).
+
+### Fixed
+
+- **Every `deploy.post` step of a webhook deploy failed before it started** ([#611](https://github.com/cipi-sh/cipi/issues/611)):
+
+  ```
+  post-deploy [1/1]: artisan inertia:stop-ssr
+  /opt/cipi/lib/yml.sh: line 3477: home: unbound variable
+  [ERROR]   artisan not found in
+  post-deploy FAILED (1): artisan inertia:stop-ssr
+  ```
+
+  The folder a step runs in — `~/current`, `~/htdocs` for a custom app — came from `local app="$1" home="/home/${app}" wd="$home"`. Bash expands every word of a `local` before it assigns any of them, so `${app}` and `$home` on that line were the caller's. `cipi deploy` — from a shell, the panel or the API — worked by chance: the function that runs it has a `home` of its own, with the same value. The runner of a push (`cipi-app-post-deploy`) has none, and stopped there under `set -u`. The release was live either way: its steps did not run, and the deploy log said they had failed. #612 gives `app`, `home` and `wd` a `local` each, there and in `_yml_post_deploy_is_custom`, which took its caller's `app` the same way.
+- **`cipi yml post-deploy <app>`** stopped the same way.
+- **The crontab lines of `crons:`** were written `* * * * * cd  && env … artisan … # cipi-yml` by `cipi yml apply` — run by hand, or after a push with `cipi yml auto` on: with no folder, cron ran them from the app's home, where the release is not, and each run failed into `~/logs/cron.log` (`Could not open input file: artisan`). The apply that follows `cipi deploy` wrote them right, for the reason above, so an app's lines were right or not depending on which of the two applied the file last. They are now `cd /home/<app>/current && …` (`~/htdocs` for a custom app) whichever applies it, and migration 5.28.1 puts right the lines already written.
+
+### Changed
+
+- **`_node_upstream_ensure`** (`lib/node.sh`, the nginx upstream of a Node SSR app) took its caller's `app` the same way — right until now only because its one caller has an `app` with the same value: one `local` per name there too. `tests/verify-local-same-statement.sh` fails on any `local`, `declare`, `typeset`, `readonly` or `export` in Cipi's scripts that reads a name it assigns itself.
+
+### Notes
+
+- **Migration 5.28.1**: in each app's crontab, the lines of `cipi.yml` (they end with `# cipi-yml`) that read `cd  && ` get the folder `cipi yml apply` gives them now. Nothing else in a crontab is changed; nothing restarts and nothing is deployed.
+- **Nothing to change in `cipi.yml`**: the steps of the report run from the next push.
+- **Not run on a real server.** `tests/verify-local-same-statement.sh` (30 checks) runs `cipi-app-post-deploy` for real — as root and as the app's user — on a made-up app whose `cipi.yml` has the step of the report; the helpers with nothing of theirs in the caller's scope, and with a caller's `app` and `home` that are not theirs; the crontab lines of `crons:`; migration 5.28.1 on the crontabs of three apps, twice; and the guard above over every script of `lib/`, `scripts/`, `cipi` and `setup.sh`: 24 of them fail on 5.28.0. `tests/verify-5.6.1.sh`, which runs the post-deploy steps the same way, had been failing on `home: unbound variable` too: its post-deploy checks pass again. Every other suite as on 5.28.0.
+
+---
+
 ## [5.28.0] — 2026-12-08
 
 **`cipi sync export --output` takes the name you give it.** `--output=/root/backups/shop.tar.gz.enc` wrote `shop.tar.gz.enc.tar.gz.enc`; a folder that was not there stopped the export at its very end, with the staging directory — every `.env`, the dumps — left in `/tmp`. The name may end in `.tar.gz.enc`, `.tar.gz` or neither, a folder takes the archive under its usual name, and a path that cannot be written is refused before anything is asked for or staged.

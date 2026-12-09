@@ -142,7 +142,7 @@ _cipi_complete() {
 
         app)
             case $pos in
-                1) sub="create list show status edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
+                1) sub="create list show status edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs sbom tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
                        create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --shared-dirs= --switch= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
                        reverb) sub="enable disable status" ;;
@@ -158,9 +158,11 @@ _cipi_complete() {
                        feature-branch) sub="--db=empty --db=copy --db=none --no-deploy --no-ssl --keep --delete" ;;
                        limits)  sub="--fpm-max-children= --memory-limit= --octane-workers= --worker-procs= --disk=" ;;
                        jit)     sub="status on off --json" ;;
+                       sbom)    sub="--format=table --format=cyclonedx --format=spdx --json --dev --release= --output=" ;;
                    esac ;;
                 4) case "$w1" in
                        jit)     sub="--mode=tracing --mode=function --buffer=" ;;
+                       sbom)    sub="--format=cyclonedx --format=spdx --json --dev --release= --output=" ;;
                    esac ;;
             esac ;;
 
@@ -438,11 +440,16 @@ _cipi_complete() {
 
         compliance)
             case $pos in
-                1) sub="check report list controls --days= --json" ;;
+                1) sub="check report list controls profile retention seal timeline --days= --json" ;;
                 *) case "$w1" in
                        report)      sub="--days= --out= --no-archive --json" ;;
                        check)       sub="--days= --json" ;;
-                       list|controls) sub="--json" ;;
+                       list)        sub="--json" ;;
+                       controls)    sub="--framework=iso27001 --framework=nis2 --json" ;;
+                       profile)     if (( pos == 2 )); then sub="show set unset --json"; else sub="--organisation= --provider= --country= --backup-country= --nis2=essential --nis2=important --nis2=none --contact= --authority="; fi ;;
+                       retention)   if (( pos == 2 )); then sub="show set --json"; else sub="--security= --admin= --http= --apps= --force"; fi ;;
+                       seal)        sub="run verify --json" ;;
+                       timeline)    sub="--from= --to= --aware= --app= --json --out=" ;;
                    esac ;;
             esac ;;
 

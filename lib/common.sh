@@ -2917,8 +2917,31 @@ _app_logrotate_shared_clean() {
 # Writes (or refreshes) the rule of one app. Nothing to do without logrotate,
 # for a name that is not an app user, or while the shared rule still covers
 # the homes (a server that has not run migration 5.9.0 yet). Idempotent.
+# ── Log retention (cipi compliance retention) ────────────────
+# Days each class of logs is kept: logs.json in the vault, else what
+# setup.sh writes. One rule file per class, rotated daily, `rotate <days>`:
+#   security  auth.log, fail2ban.log, ufw.log         cipi-security-logs
+#   admin     /var/log/cipi — Cipi's actions, events,  cipi-admin-logs
+#             the audit trail, the deploy log of record
+#   http      nginx access and error logs              cipi-http-logs
+#   apps      workers, deploys, each app's own logs    cipi-app-logs, cipi-home-<app>
+log_retention_default() {   # <class>
+    case "${1:-}" in
+        security|admin|apps) echo 365 ;;
+        http)                echo 90 ;;
+        *)                   return 1 ;;
+    esac
+}
+log_retention_days() {   # <class>
+    local def d
+    def=$(log_retention_default "${1:-}") || return 1
+    d=$(vault_read logs.json 2>/dev/null | jq -r --arg c "$1" '.retention[$c] // empty' 2>/dev/null || true)
+    [[ "$d" =~ ^[0-9]+$ ]] && (( d >= 7 && d <= 3650 )) || d="$def"
+    echo "$d"
+}
+
 app_logrotate_rule() {
-    local app="${1:-}" d="${CIPI_LOGROTATE_D:-/etc/logrotate.d}" grp f tmp
+    local app="${1:-}" d="${CIPI_LOGROTATE_D:-/etc/logrotate.d}" grp f tmp keep
     [[ "$app" =~ ^[a-z][a-z0-9]{2,31}$ ]] || return 0
     [[ -d "$d" ]] || return 0
     id "$app" &>/dev/null || return 0
@@ -2926,17 +2949,19 @@ app_logrotate_rule() {
     grp=$(id -gn "$app" 2>/dev/null) || return 0
     [[ "$grp" =~ ^[a-z_][a-z0-9_-]*$ ]] || return 0
     f="${d}/cipi-home-${app}"
+    keep=$(log_retention_days apps 2>/dev/null || echo 365)
     tmp=$(mktemp) || return 1
     cat > "$tmp" <<EOF
 # cipi-home-${app} — managed by Cipi, rewritten on deploy and on update.
 # The app's own logs, rotated as the app user (su): root does not copy,
 # truncate or compress anything inside /home/${app}.
+# Kept ${keep} days: cipi compliance retention set --apps=<days>
 /home/${app}/shared/storage/logs/*[!0-9].log
 /home/${app}/logs/php-fpm-*.log {
     su ${app} ${grp}
     daily
     missingok
-    rotate 365
+    rotate ${keep}
     compress
     delaycompress
     notifempty

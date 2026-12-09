@@ -466,7 +466,8 @@ _cipi_complete() {
                    esac ;;
             esac ;;
 
-        ini) [[ $pos -eq 1 ]] && sub="list get set unset reset keys" ;;
+        ini) [[ $pos -eq 1 ]] && sub="list get set unset reset keys disable"
+             [[ $pos -eq 2 && "$w1" == "disable" ]] && sub="list add remove" ;;
 
         yml|yaml)
             case $pos in

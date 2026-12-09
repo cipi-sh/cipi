@@ -29,7 +29,8 @@ ini_command() {
         unset|clear)  _ini_unset "$@" ;;
         reset)        _ini_reset "$@" ;;
         keys)         _ini_keys ;;
-        *) error "Use: list get set unset reset keys"; exit 1 ;;
+        disable)      _ini_disable "$@" ;;
+        *) error "Use: list get set unset reset keys disable"; exit 1 ;;
     esac
 }
 
@@ -76,7 +77,7 @@ EOF
 _ini_key_denied() {
     cat <<'EOF'
 open_basedir|Cipi sets this per app to confine it to its own home
-disable_functions|Changing it would weaken the server-wide hardening
+disable_functions|it is per app: cipi ini disable add <function>[,<function>…] --app=<app> (PHP-FPM adds those to what php.ini disables, and never takes one back)
 extension|Install extensions with apt, not through php.ini
 zend_extension|Install extensions with apt, not through php.ini
 auto_prepend_file|Would execute arbitrary code on every request
@@ -562,6 +563,127 @@ expose_php = Off'
     _ini_reload "" ""
     success "Server-wide PHP settings restored to Cipi defaults"
     log_action "INI RESET: server-wide"
+}
+
+# ── Functions disabled for one app (#617) ────────────────────
+#
+#   cipi ini disable list   --app=<app> [--json]
+#   cipi ini disable add    <function>[,<function>…] --app=<app>
+#   cipi ini disable remove <function>[,<function>…] --app=<app>
+#
+# In apps.json (.disable_functions, its own key: `cipi ini reset --app` does
+# not drop it) and in the app's PHP-FPM pool, php_admin_value[disable_functions]:
+# PHP-FPM adds them to what php.ini disables, for that pool only, and cannot
+# take back one php.ini disables — so a list per app, not server-wide. Web
+# requests only: the CLI (queue workers, artisan, cron) is another SAPI.
+# Nothing is disabled unless asked: proc_open alone is Symfony Process and
+# Laravel's Process facade (Browsershot, image optimizers, sendmail).
+# `add` is the panel API's too; `remove` is the server's shell only, so a
+# token can tighten an app, never loosen it.
+
+# What the pools of Cipi's webhook receiver disable (lib/node.sh, lib/server-domain.sh):
+# offered, never applied.
+_INI_DISABLE_SUGGESTED="exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec"
+_INI_DISABLE_MAX=100
+
+# The list of an app, one per line.
+_ini_disable_read() {
+    vault_read apps.json | jq -r --arg a "$1" '(.[$a].disable_functions // [])[]' 2>/dev/null || true
+}
+
+# <list as given: commas, spaces> → one lowercase name per line; 1 on a bad name.
+_ini_disable_names() {
+    local raw="$1" n
+    raw="${raw#\'}"; raw="${raw%\'}"; raw="${raw#\"}"; raw="${raw%\"}"
+    for n in ${raw//,/ }; do
+        n=$(tr '[:upper:]' '[:lower:]' <<< "$n")
+        [[ "$n" =~ ^[a-z_][a-z0-9_]{0,63}$ ]] || { error "Not a PHP function name: '${n}'"; return 1; }
+        echo "$n"
+    done
+}
+
+_ini_disable() {
+    local sub="${1:-list}"; shift || true
+    local names="" a
+    for a in "$@"; do [[ "$a" == --* ]] || names="${names:+${names},}${a}"; done
+    parse_args "$@"
+    local app="${ARG_app:-}"
+    [[ -n "$app" ]] || { error "Usage: cipi ini disable list|add|remove [<function>[,<function>…]] --app=<app> — the list is per app, in its PHP-FPM pool"; exit 1; }
+    app_exists "$app" || { error "App '${app}' not found"; exit 1; }
+    local ver; ver=$(app_get "$app" php)
+    # The app's own pool only. A Node, Laravel Rust or Laravel Go app is not
+    # PHP, an Octane app is served by FrankenPHP: a pool.d/<app>.conf they have
+    # is the webhook receiver's (lib/node.sh, lib/server-domain.sh), which
+    # _create_fpm_pool would overwrite with an app's pool.
+    local kind; kind=$(shared_kind_of_app "$app")
+    if [[ "$kind" == node || "$kind" == rust || "$kind" == go || -n "$(app_get "$app" octane)" ]]; then
+        error "'${app}' is not served by PHP-FPM: nothing to disable functions in"; exit 1
+    fi
+    local pool="/etc/php/${ver}/fpm/pool.d/${app}.conf"
+    [[ -n "$ver" && -f "$pool" ]] && ! grep -q '^; Cipi — webhook receiver only' "$pool" 2>/dev/null \
+        || { error "'${app}' has no PHP-FPM pool of its own: nothing to disable functions in"; exit 1; }
+
+    local cur; cur=$(_ini_disable_read "$app")
+    case "$sub" in
+        list|ls|show)
+            if [[ "${ARG_json:-}" == "true" ]]; then
+                jq -cn --arg a "$app" --arg v "$ver" --arg c "$cur" --arg s "$_INI_DISABLE_SUGGESTED" \
+                    '{app: $a, php: $v, functions: ($c | split("\n") | map(select(. != ""))), suggested: ($s | split(","))}'
+                return 0
+            fi
+            echo -e "\n${BOLD}Functions disabled${NC} ${DIM}— app '${app}', PHP-FPM ${ver}, web requests${NC}"
+            if [[ -n "$cur" ]]; then echo "  $(paste -sd, - <<< "$cur" | sed 's/,/, /g')"; else echo "  none"; fi
+            echo ""
+            echo -e "  ${DIM}Add:    ${CYAN}cipi ini disable add <function>[,<function>…] --app=${app}${NC}"
+            echo -e "  ${DIM}Remove: ${CYAN}cipi ini disable remove <function> --app=${app}${NC} ${DIM}(the server's shell only)${NC}"
+            echo -e "  ${DIM}What Cipi's webhook pools disable: ${_INI_DISABLE_SUGGESTED}${NC}"
+            echo ""
+            return 0
+            ;;
+        add|remove) ;;
+        *) error "Use: cipi ini disable list|add|remove --app=<app>"; exit 1 ;;
+    esac
+
+    [[ -n "$names" ]] || { error "Usage: cipi ini disable ${sub} <function>[,<function>…] --app=${app}"; exit 1; }
+    local given; given=$(_ini_disable_names "$names") || exit 1
+    local next
+    if [[ "$sub" == "add" ]]; then
+        next=$(printf '%s\n%s\n' "$cur" "$given" | grep -v '^$' | sort -u)
+        (( $(grep -c . <<< "$next") <= _INI_DISABLE_MAX )) || { error "At most ${_INI_DISABLE_MAX} functions per app"; exit 1; }
+        local n
+        while IFS= read -r n; do
+            "php${ver}" -r 'exit(function_exists($argv[1]) ? 0 : 1);' "$n" 2>/dev/null \
+                || warn "PHP ${ver} does not know '${n}' (an extension it does not load?) — added all the same"
+        done <<< "$given"
+    else
+        # The panel API runs as www-data: it can tighten an app, not loosen it.
+        if [[ "${SUDO_USER:-}" == "www-data" ]]; then
+            error "Functions are enabled again at the server's shell only: sudo cipi ini disable remove ${names} --app=${app}"
+            exit 1
+        fi
+        next=$(grep -vxF -f <(printf '%s\n' "$given") <<< "$cur" || true)
+    fi
+    if [[ "$next" == "$cur" ]]; then
+        success "Nothing to change for '${app}'"
+        return 0
+    fi
+
+    if [[ -n "$next" ]]; then
+        app_set_json "$app" disable_functions "$(jq -Rn '[inputs | select(. != "")]' <<< "$next")"
+    else
+        app_unset "$app" disable_functions
+    fi
+    declare -f _create_fpm_pool >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
+    _create_fpm_pool "$app" "$ver"
+    _ini_reload "$app" "$ver"
+    local shown; shown=$(paste -sd, - <<< "$next" | sed 's/,/, /g')
+    local done_what="disabled"; [[ "$sub" == "remove" ]] && done_what="enabled again"
+    success "Functions disabled for '${app}': ${shown:-none}"
+    log_action "INI DISABLE ${sub^^}: $(paste -sd, - <<< "$given") app=${app}"
+    cipi_notify \
+        "Cipi PHP functions ${done_what} for ${app} on $(hostname)" \
+        "PHP configuration changed.\n\nServer: $(hostname)\nApp: ${app}\nFunctions ${done_what}: $(paste -sd, - <<< "$given")\nDisabled now: ${shown:-none}\nTime: $(notify_now)" \
+        ini_set
 }
 
 # FPM has to be restarted for conf.d/pool changes; the CLI picks them up on the

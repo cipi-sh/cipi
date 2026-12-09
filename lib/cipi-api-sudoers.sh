@@ -5,6 +5,10 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.28.1 adds the functions disabled for one app (`ini disable list`, `ini
+# disable add`): the panel tightens an app's PHP-FPM pool. `ini disable
+# remove` stays the server's — not here, and the command refuses www-data too.
+#
 # 5.26.0 adds `app status` (read-only: the scheduler's last run, the
 # processes, the size of the databases and of the Valkey, the checks on the
 # .env — the panel's Health section). `app clone *` was here already; it now
@@ -176,6 +180,8 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi app reverb *, \
                                /usr/local/bin/cipi app limits *, \
                                /usr/local/bin/cipi app jit *, \
+                               /usr/local/bin/cipi ini disable list *, \
+                               /usr/local/bin/cipi ini disable add *, \
                                /usr/local/bin/cipi app logs read *, \
                                /usr/local/bin/cipi app env *, \
                                /usr/local/bin/cipi app artisan *, \

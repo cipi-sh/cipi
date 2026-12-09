@@ -4108,6 +4108,14 @@ EOF
     if [[ -n "$jit_line" ]]; then
         printf '%s\n' "$jit_line" >> "/etc/php/${v}/fpm/pool.d/${app}.conf"
     fi
+    # Functions disabled for this app (cipi ini disable add … --app=, #617):
+    # PHP-FPM adds them to what php.ini disables, in this pool only.
+    local disabled
+    disabled=$(vault_read apps.json | jq -r --arg a "$app" \
+        '(.[$a].disable_functions // []) | map(select(type == "string" and test("^[a-z_][a-z0-9_]{0,63}$"))) | join(",")' 2>/dev/null || true)
+    if [[ -n "$disabled" ]]; then
+        printf 'php_admin_value[disable_functions] = %s\n' "$disabled" >> "/etc/php/${v}/fpm/pool.d/${app}.conf"
+    fi
     # JIT startable on this FPM while an app on it has JIT (cipi app jit).
     # The caller restarts this FPM after the pool change, which loads it.
     jit_fpm_global_sync "$v" "$app" >/dev/null || warn "Could not update $(jit_fpm_global_file "$v")"

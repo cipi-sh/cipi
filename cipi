@@ -124,7 +124,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt scan compliance backup ini yml nginx cache smtp notification valkey reset credentials completion)
+              crowdsec zt scan compliance backup ini yml nginx cache aws smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -1458,6 +1458,29 @@ show_help_topic() {
             echo ""
             ;;
 
+        aws|ses|s3)
+            _help_topic_header "AWS: SES and S3 for an app"
+            echo ""
+            _help_cmd "cipi aws policy"                    "The two IAM policies and the role to create in the AWS console"
+            _help_cmd "cipi aws install"                   "Once per EC2 server: checks the role, installs the AWS CLI, lets only root use the role"
+            _help_cmd "cipi aws status [<app>] [--json]"   "The account, the metadata guard, and what each app has"
+            _help_cmd "cipi aws doctor <app>"              "What the code still needs: packages, plugins, DNS records"
+            _help_cmd "cipi aws mail <app> on --domain=<d>" "Send mail through SES as <d>  ${DIM}[--force]${NC}"
+            _help_cmd "cipi aws mail <app> off"            "Back to the app's own mail settings; the identity stays"
+            _help_cmd "cipi aws mail <app> [status]"       "DKIM records to add, verification, SES sandbox"
+            _help_cmd "cipi aws mail <app> destroy --confirm=<app>" "Delete the identity Cipi created"
+            _help_cmd "cipi aws storage <app> on"          "Files on an S3 bucket of the app's own  ${DIM}[--public=avatars/,media/|none] [--force]${NC}"
+            _help_cmd "cipi aws storage <app> off"         "Back to the local disk; the bucket and its files stay"
+            _help_cmd "cipi aws storage <app> sync --from=<dir>" "Copy a folder of ~/shared to the bucket  ${DIM}[--to=<prefix>]${NC}"
+            _help_cmd "cipi aws storage <app> destroy --confirm=<app>" "Delete the bucket, only when it is empty"
+            _help_cmd "cipi aws keys <app> rotate"         "A new access key for the app, the old one deleted"
+            _help_cmd "cipi aws uninstall"                 "Remove AWS from the server (refused while an app has resources)"
+            _help_note "For Laravel, Symfony and WordPress apps on a Cipi server on EC2. Each app gets an IAM user of its own"
+            _help_note "(cipi-<app>) limited to its identity and its bucket; the instance role answers root only."
+            _help_note "From cipi.yml too: aws.mail.domain, aws.storage.public — sudo cipi yml plan <app>."
+            echo ""
+            ;;
+
         smtp|mail|email)
             _help_topic_header "SMTP (a notification channel)"
             echo ""
@@ -1687,6 +1710,7 @@ main() {
         git)        _maybe_cmd_help git "$@";        require_root; source "${CIPI_LIB}/git.sh";       git_command "$@" ;;
         sync)       _maybe_cmd_help sync "$@";       require_root; source "${CIPI_LIB}/sync.sh";      sync_command "$@" ;;
         ssh)        _maybe_cmd_help ssh "$@";        require_root; source "${CIPI_LIB}/ssh.sh";       ssh_command "$@" ;;
+        aws)        _maybe_cmd_help aws "$@";        require_root; source "${CIPI_LIB}/aws.sh";       aws_command "$@" ;;
         smtp)       _maybe_cmd_help smtp "$@";       require_root; source "${CIPI_LIB}/smtp.sh";      smtp_command "$@" ;;
         notification|notifications) _maybe_cmd_help notification "$@"; require_root; source "${CIPI_LIB}/notifications.sh"; notifications_command "$@" ;;
         reset)      _maybe_cmd_help reset "$@";      require_root; source "${CIPI_LIB}/reset.sh";     reset_command "$@" ;;

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft — open for discussion |
+| Status | Draft — phase 1 (SES, S3) implemented in #621 |
 | Author | Andrea Pollastri |
 | Created | 2026-12-10 |
 | Repositories | cipi-sh/cipi, cipi-sh/api, cipi-sh/gui, cipi-sh/sdk, cipi-sh/cli, cipi-sh/website |
@@ -114,7 +114,7 @@ sudo cipi aws install
 ✓ Settings saved in /etc/cipi/aws.json
 ```
 
-It installs the AWS CLI, checks the identity (`aws sts get-caller-identity`), reads region, VPC and subnets from instance metadata (IMDSv2), creates the security groups the resources will use, and stores the result. Nothing billable is created at this step.
+It installs the AWS CLI, checks the identity (`aws sts get-caller-identity`) and the `cipi-app-boundary` policy, reads region and account from instance metadata (IMDSv2), adds the **metadata guard** (§9) and stores the result. Later phases add the VPC, subnets and security groups the resources need. Nothing billable is created at this step.
 
 `serverless:` needs more networking; that is done on the first `sudo cipi serverless enable` (§8.5).
 
@@ -168,15 +168,15 @@ Per-environment files work as today: `cipi-staging.yml` and `cipi-production.yml
 
 ### 7.4 Wiring per framework
 
-AWS credentials are **not written**: Laravel passes keys to the SDK only when they are set, so with `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` left empty the SDK uses the instance role. The same holds for the Symfony and WordPress integrations below unless noted.
+Each app gets **an IAM user of its own** (§9) and its access key is written where the framework reads it: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_DEFAULT_REGION` in `.env` for Laravel, Symfony and Bedrock; Cipi's lines in `wp-config.php` for classic WordPress. Every key Cipi sets keeps its earlier value, restored when the resource is detached; keys an app already uses for AWS of its own are not replaced without `--force`.
 
 | Resource | Laravel | Symfony | WordPress |
 |---|---|---|---|
 | RDS | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `DATABASE_URL` | `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` |
 | ElastiCache | `REDIS_HOST`, `REDIS_PORT`, `REDIS_SCHEME=tls`, `CACHE_STORE=redis`, `SESSION_DRIVER=redis` (if `session: true`) | `REDIS_URL=rediss://…` | Redis Object Cache: `WP_REDIS_HOST`, `WP_REDIS_PORT`, `WP_REDIS_SCHEME=tls` |
 | SQS | `QUEUE_CONNECTION=sqs` (if `default` is declared), `SQS_PREFIX`, `SQS_QUEUE`, `SQS_SUFFIX`, `AWS_DEFAULT_REGION` | `MESSENGER_TRANSPORT_DSN` (default queue) and `SQS_<QUEUE>_DSN` per queue, as queue URLs | not applicable — WordPress has no queue system |
-| SES | `MAIL_MAILER=ses`, `AWS_DEFAULT_REGION` | `MAILER_DSN=ses+api://…?region=…` (see §7.5, SES) | WP Offload SES Lite with `WPOSES_AWS_USE_EC2_IAM_ROLE` |
-| S3 | `FILESYSTEM_DISK=s3`, `AWS_BUCKET`, `AWS_DEFAULT_REGION`, `AWS_URL` | `AWS_BUCKET`, `AWS_DEFAULT_REGION` for a Flysystem S3 storage | WP Offload Media Lite with `AS3CF_SETTINGS` (`provider: aws`, `use-server-roles: true`, bucket, region) |
+| SES | `MAIL_MAILER=ses` | `MAILER_DSN=ses+api://KEY:SECRET@default?region=…` (secret percent-encoded) | WP Offload SES with `WPOSES_AWS_ACCESS_KEY_ID` / `WPOSES_AWS_SECRET_ACCESS_KEY` |
+| S3 | `FILESYSTEM_DISK=s3`, `AWS_BUCKET` | `AWS_BUCKET` for a Flysystem S3 storage | WP Offload Media with `AS3CF_SETTINGS` (`provider: aws`, access keys, bucket, region) |
 
 Cipi never edits `composer.json` or the repository. `sudo cipi aws doctor <app>` lists what the code still needs:
 
@@ -213,7 +213,7 @@ Cipi never edits `composer.json` or the repository. `sudo cipi aws doctor <app>`
 - `sudo cipi aws mail verify <app>` creates the domain identity and its DKIM records. With the Cloudflare connector Cipi writes them; otherwise it prints them.
 - New accounts start in the **sandbox**, separately for each region: up to 200 messages a day and only to verified addresses. `sudo cipi aws mail production <app>` prepares the request to leave it (`aws sesv2 put-account-details --production-access-enabled …`) after asking for the use case. AWS sends a first answer within a day; approval is not guaranteed, and Cipi reports the state in `status`.
 - Bounces and complaints go through an SES configuration set and SNS to the Cipi webhook, and from there to `cipi notification`. The same verified domain can serve Cipi's own `ses` notification channel.
-- **Symfony:** the official bridge documents its DSN with access key and secret in the URL. A DSN without keys should fall back to the default AWS credential chain (instance profile) — to be verified (§15). If it does not, Cipi creates an IAM user allowed only to send from that identity and writes its keys in the app's `.env`, never in `cipi.yml`.
+- **Symfony:** the DSN carries the app user's access key and secret, the format the official bridge documents.
 
 **S3**
 
@@ -447,10 +447,11 @@ sudo cipi serverless eject <app>
 
 ## 9. IAM and credentials
 
-- **Default:** the EC2 instance profile. No access keys on the server.
-- **Lambda:** each app gets an execution role limited to its own queues, bucket, parameters and RDS Proxy.
-- **Least privilege:** the server policy is scoped by name prefix and tags; `sudo cipi aws policy` prints it so it can be reviewed before attaching.
-- **IAM users** only where a framework cannot use a role (SES over SMTP, the Symfony mailer fallback) or for SQS/SES/S3 from a server outside AWS. They get one permission set each, their keys are stored in the Cipi vault and written only to the app's environment.
+- **The instance role is Cipi's, never the apps'.** With several apps on one server, a shared role would let any app — or a WordPress plugin — read its credentials from the metadata endpoint and reach the other apps' resources. `sudo cipi aws install` therefore adds a UFW rule that lets only root reach `169.254.169.254` (and `fd00:ec2::254`), and checks it with a real request made as another user.
+- **One IAM user per app**, `cipi-<app>` under the path `/cipi/`, with an inline policy naming only its own identity and bucket (later: its queues, parameters and RDS Proxy). Its secret is kept in the Cipi vault and written only where the framework reads it.
+- **A boundary the server cannot cross.** The role may create users only with the `cipi-app-boundary` permissions boundary, created by the account owner, and is denied removing or changing it: even root on the server cannot give an app more than the boundary allows.
+- **Least privilege for the role:** S3 only on `cipi-*` buckets, IAM only on `/cipi/` users; `sudo cipi aws policy` prints both policies so they can be reviewed before they are created.
+- **Lambda (later phases):** each app's functions get an execution role limited to the same resources.
 - CloudWatch log groups are created with a retention period (default 14 days) so logs do not grow without limit.
 
 ## 10. Interfaces
@@ -506,7 +507,7 @@ Each phase ships CLI, API, SDK, cipi-cli, GUI, docs and a verify script.
 
 ## 15. Open questions
 
-1. Symfony mailer: does `ses+api://default?region=…` without keys use the instance profile through async-aws, or is the IAM-user fallback always needed?
+1. ~~Symfony mailer without keys~~ — resolved: apps use their own IAM user's keys (§9), the DSN format the bridge documents.
 2. Signing proxy for Function URLs: ship an existing SigV4 proxy as a Cipi service, or write a minimal one? Alternative: CloudFront with origin access control in front of the Function URL.
 3. NAT on the Cipi server: acceptable as default, given that it routes Lambda's outbound traffic through the server?
 4. `aws.database.engine`: add `mysql` alongside `mariadb` and `pgsql`?

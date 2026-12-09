@@ -1,0 +1,529 @@
+# RFC 0001 — AWS managed resources and Lambda execution
+
+| | |
+|---|---|
+| Status | Draft — open for discussion |
+| Author | Andrea Pollastri |
+| Created | 2026-12-10 |
+| Repositories | cipi-sh/cipi, cipi-sh/api, cipi-sh/gui, cipi-sh/sdk, cipi-sh/cli, cipi-sh/website |
+
+## 1. Summary
+
+This RFC adds two **independent, opt-in** sections to `cipi.yml`:
+
+- **`aws:`** turns on managed AWS services for an app: **RDS** (database), **ElastiCache** (Valkey), **SQS** (queues), **SES** (mail) and **S3** (storage). Cipi provisions them inside the server's VPC, grants access through the EC2 instance role, and wires them into **Laravel**, **Symfony** and **WordPress** by writing the environment those frameworks already read.
+- **`serverless:`** runs part (`offload`) or all (`primary`) of a Laravel app's HTTP traffic, and selected queues, on **AWS Lambda**, using Bref's PHP runtimes. The EC2 server keeps the state: database, cache, scheduler, Reverb and migrations.
+
+Both sections are **AWS-only by design**, are reconciled by the existing `sudo cipi yml plan|apply`, and are exposed in the CLI, REST API, PHP SDK, cipi-cli and the panel.
+
+```yaml
+version: 1
+
+aws:
+  mail:
+    domain: myapp.com
+  storage:
+    public: [avatars/]
+  queues:
+    - queue: default
+    - queue: pdf
+      visibility: 1800
+
+serverless:
+  mode: offload
+  web:
+    memory: 1024
+    timeout: 120
+    concurrency: 20
+  offload:
+    routes: [/pdf/, /exports/]
+  queues:
+    - queue: pdf
+      timeout: 300
+      concurrency: 5
+```
+
+## 2. Motivation
+
+- Teams that outgrow one server choose today between a bigger server, a hand-written Bref `serverless.yml` plus an AWS setup to operate, or a managed platform. Laravel Vapor stopped accepting new sign-ups on 23 September 2026. Bref is the remaining open-source path to Lambda, and it is AWS-only and configured by hand (Bref Cloud adds a paid dashboard on top).
+- The common need is rarely "move everything to Lambda". It is: absorb CPU-heavy or bursty routes (PDF generation, exports, image processing, slow third-party or AI calls, webhook storms); run preview branches without spending server RAM; use managed mail, storage, queues and databases without leaving the Cipi workflow.
+- Cipi already has what this builds on: a fail-closed `cipi.yml` with `plan`/`apply`/`auto`, per-environment `cipi-<env>.yml` files, zero-downtime releases, preview branches, prefix proxies, notifications, S3 backups and an AWS connector in the panel.
+
+## 3. Goals
+
+1. **Declarative and reversible.** Everything is in `cipi.yml`; `plan` shows the change before it happens; every step has a way back (`detach`, `failback`, `--rollback`, `disable`).
+2. **No AWS YAML written by hand.** Cipi generates what Bref needs; `sudo cipi serverless eject` hands it over to plain Bref at any time.
+3. **No long-lived AWS keys on the server where it can be avoided.** The EC2 instance profile is the default credential.
+4. **Data is never deleted by editing a file.** Removing a data resource from `cipi.yml` detaches it; deleting it takes an explicit command and a confirmation.
+5. **Same deploy pipeline.** Push to deploy, health checks, notifications and rollback keep working, now covering Lambda too.
+6. **Parity across interfaces.** Every capability is available from CLI, API, SDK, cipi-cli and GUI, and is documented on cipi.sh with examples.
+
+## 4. Non-goals
+
+- **Other providers.** Google Cloud Run, Scaleway, Azure Container Apps and Fly.io were evaluated (one OCI image plus AWS Lambda Web Adapter would run on all of them) and dropped: every provider is an adapter to maintain forever.
+- **Lambda, RDS or ElastiCache for servers outside AWS.** They need the same VPC. SQS, SES and S3 do work from any server with IAM user keys; that is supported only as a fallback (§9).
+- Kubernetes/EKS, Aurora, OpenSearch.
+- WebSockets on Lambda (Reverb stays on EC2).
+- WordPress and custom PHP apps on Lambda. WordPress is in scope for `aws:` resources only.
+
+## 5. Architecture
+
+```
+                         ┌──────────────────── VPC (one region) ─────────────────────┐
+  offload:  users ──► nginx on EC2 ──(/pdf/, /exports/)──► Lambda web (Bref FPM)      │
+                         │                                                            │
+  primary:  users ──► CloudFront ──► API Gateway ──► Lambda web (Bref FPM)            │
+                         │   └─ /build/* ──► S3                                       │
+                         │                                                            │
+                         │  EC2 · Cipi server                Lambda queue workers     │
+                         │   releases · scheduler · Reverb    (SQS event sources)     │
+                         │   migrations · artisan             Lambda artisan          │
+                         │   MariaDB/Postgres · Valkey  ─or─  RDS · ElastiCache       │
+                         └────────────────────────────────────────────────────────────┘
+                           Regional services: SQS · SES · S3 · SSM Parameter Store
+```
+
+The EC2 server always receives every release, as it does today. It runs migrations, the scheduler, artisan, Reverb and any Redis/Horizon workers, and it is the fallback target if Lambda has to be turned off.
+
+## 6. Prerequisites and onboarding
+
+### 6.1 Server
+
+- A Cipi server on **EC2**, in the region where the resources and functions will live (for example `eu-south-1`, Milan). Lightsail runs in its own managed VPC, reachable only through peering, and is not supported for `serverless:`, RDS or ElastiCache.
+- An **IAM role attached to the instance**. Cipi prints the policy; the role is created and attached once, in the AWS console:
+
+```bash
+sudo cipi aws policy > cipi-aws-policy.json
+# IAM → Roles → Create role → trusted entity: EC2 → attach the policy → name it cipi-server
+# EC2 → the instance → Actions → Security → Modify IAM role → cipi-server
+```
+
+The policy is scoped to resources named `cipi-*` (and `*-cipi-*` for SQS, see §7.3) and tagged `cipi:server=<server>`.
+
+### 6.2 `sudo cipi aws install`
+
+```bash
+sudo cipi aws install
+```
+
+```
+✓ Identity: role cipi-server (instance profile)
+✓ Region eu-south-1 · VPC vpc-0a1b2c · private IP 10.0.1.12
+✓ AWS CLI installed
+✓ Security group cipi-srv1-resources created (ingress only from this server)
+✓ Settings saved in /etc/cipi/aws.json
+```
+
+It installs the AWS CLI, checks the identity (`aws sts get-caller-identity`), reads region, VPC and subnets from instance metadata (IMDSv2), creates the security groups the resources will use, and stores the result. Nothing billable is created at this step.
+
+`serverless:` needs more networking; that is done on the first `sudo cipi serverless enable` (§8.5).
+
+## 7. `aws:` — managed resources
+
+### 7.1 Schema
+
+```yaml
+aws:
+  database:                     # RDS
+    engine: mariadb             # mariadb | pgsql (same names as `databases:`)
+    class: db.t4g.small         # any RDS instance class
+    storage: 20                 # GB, 20–1000; storage autoscaling is on
+    multi_az: false
+    proxy: auto                 # auto | on | off — RDS Proxy; auto = on when serverless is enabled
+    migrate: true               # on the first apply, copy the app's local database
+  cache:                        # ElastiCache
+    engine: valkey
+    session: true               # also move sessions (logs every user out once)
+  queues:                       # SQS, each with a dead-letter queue
+    - queue: default
+    - queue: pdf
+      visibility: 1800          # seconds; default 6 × the longest worker timeout
+  mail:                         # SES
+    domain: myapp.com           # one of the app's domains or a parent of one
+  storage:                      # S3
+    public: [avatars/]          # prefixes readable by anyone; everything else private
+```
+
+Validation follows the existing fail-closed rules of `lib/yml.sh`: unknown keys, values out of range and unsupported YAML are errors. Like the rest of the file, both sections use indented keys; flow sequences (`[a, b]`) are allowed, flow mappings (`{…}`) are not. The top-level allowlist gains `aws` and `serverless`; the file stays `version: 1` (the change is additive). A server running an older Cipi rejects a file using these keys, and `plan` says so.
+
+Per-environment files work as today: `cipi-staging.yml` and `cipi-production.yml` declare their own resources, and resource names include the environment.
+
+### 7.2 What `sudo cipi yml apply` does
+
+1. **Plan.** `plan` lists every resource to create, change, detach or leave alone, and marks the ones with a fixed monthly cost (RDS, RDS Proxy, ElastiCache). SQS, SES and S3 are pay-per-use.
+2. **Create** inside the VPC, with security groups that accept only the Cipi server (and the Lambda security group, if `serverless:` is on).
+3. **Grant** the instance role access to exactly these resources.
+4. **Store secrets.** The RDS master password is generated and kept in SSM Parameter Store; Cipi creates the app's own database user and keeps its password in the Cipi vault.
+5. **Wire** the app (§7.4) by writing its environment: the `.env` for Laravel, Symfony and WordPress Bedrock; the environment read by Cipi's `wp-config.php` in `shared/` for classic WordPress.
+6. **Migrate** data when asked (`database.migrate`, `sudo cipi aws storage sync`).
+7. **Check** each resource (connect to the database, reach the cache, read and write the bucket and the queues) and send the usual notification.
+
+`sudo cipi yml auto <app> on` keeps working: after a successful deploy, resource changes in the file are applied.
+
+### 7.3 Naming and tags
+
+- Resources are named `cipi-<app>-<env>-<resource>` (for example `cipi-myapp-production-db`).
+- **SQS** queues are named `<queue>-cipi-<app>-<env>` (for example `pdf-cipi-myapp-production`), so that Laravel resolves `onQueue('pdf')` through `SQS_PREFIX` and `SQS_SUFFIX` with no code change.
+- Every resource is tagged `cipi:server`, `cipi:app`, `cipi:env`. `status`, the panel and `destroy` rely on the tags, never on name guessing alone.
+
+### 7.4 Wiring per framework
+
+AWS credentials are **not written**: Laravel passes keys to the SDK only when they are set, so with `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` left empty the SDK uses the instance role. The same holds for the Symfony and WordPress integrations below unless noted.
+
+| Resource | Laravel | Symfony | WordPress |
+|---|---|---|---|
+| RDS | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `DATABASE_URL` | `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` |
+| ElastiCache | `REDIS_HOST`, `REDIS_PORT`, `REDIS_SCHEME=tls`, `CACHE_STORE=redis`, `SESSION_DRIVER=redis` (if `session: true`) | `REDIS_URL=rediss://…` | Redis Object Cache: `WP_REDIS_HOST`, `WP_REDIS_PORT`, `WP_REDIS_SCHEME=tls` |
+| SQS | `QUEUE_CONNECTION=sqs` (if `default` is declared), `SQS_PREFIX`, `SQS_QUEUE`, `SQS_SUFFIX`, `AWS_DEFAULT_REGION` | `MESSENGER_TRANSPORT_DSN` (default queue) and `SQS_<QUEUE>_DSN` per queue, as queue URLs | not applicable — WordPress has no queue system |
+| SES | `MAIL_MAILER=ses`, `AWS_DEFAULT_REGION` | `MAILER_DSN=ses+api://…?region=…` (see §7.5, SES) | WP Offload SES Lite with `WPOSES_AWS_USE_EC2_IAM_ROLE` |
+| S3 | `FILESYSTEM_DISK=s3`, `AWS_BUCKET`, `AWS_DEFAULT_REGION`, `AWS_URL` | `AWS_BUCKET`, `AWS_DEFAULT_REGION` for a Flysystem S3 storage | WP Offload Media Lite with `AS3CF_SETTINGS` (`provider: aws`, `use-server-roles: true`, bucket, region) |
+
+Cipi never edits `composer.json` or the repository. `sudo cipi aws doctor <app>` lists what the code still needs:
+
+- Laravel: `aws/aws-sdk-php` (SQS, SES), `league/flysystem-aws-s3-v3` (S3).
+- Symfony: `symfony/amazon-sqs-messenger`, `symfony/amazon-mailer`, `league/flysystem-aws-s3-v3`; `auto_setup: false` on SQS transports, since Cipi creates the queues.
+- WordPress: the Redis Object Cache, WP Offload SES Lite and WP Offload Media Lite plugins (committed to the repository, or required through Composer with Bedrock).
+
+### 7.5 Per-resource behaviour
+
+**RDS**
+
+- `sudo cipi aws db migrate <app>` puts the app in maintenance, dumps the local database, restores it on RDS, switches the environment and brings the app back. Downtime grows with the database size; very large databases are out of scope (AWS DMS).
+- The local database is left untouched, so `sudo cipi aws db migrate <app> --rollback` switches back immediately. Writes made on RDS after the switch are not copied back; the command says so and asks for confirmation.
+- Deletion protection is on. Cipi backup profiles keep working (they dump from RDS); RDS automated backups are on as well.
+- **RDS Proxy** pools connections and lets Lambda authenticate with its IAM role. It supports RDS for MariaDB, MySQL and PostgreSQL, and it cannot front a self-managed MariaDB on EC2. This is the reason to move the database to RDS before using `serverless: { mode: primary }` under real load.
+- TLS to RDS uses the AWS CA bundle, installed by Cipi.
+
+**ElastiCache**
+
+- Valkey, reachable only from inside the VPC, with TLS in transit.
+- Horizon keeps working (it is still Redis).
+- `session: true` moves sessions too: every user is logged out once, and `plan` warns about it.
+
+**SQS**
+
+- Each queue gets a dead-letter queue. Visibility timeout defaults to six times the longest worker timeout attached to it.
+- Workers on EC2: a queue listed both in `aws.queues` and in `workers.queues` runs `queue:work sqs --queue=<queue>` with the processes set there.
+- Workers on Lambda: see §8.10. A queue cannot have both EC2 processes and a Lambda worker; `plan` rejects it.
+- Horizon only works with Redis: with `workers.horizon: true`, moving a Horizon-managed queue to SQS is rejected by `plan`.
+- Laravel's `later()` on SQS cannot delay more than 15 minutes.
+
+**SES**
+
+- `sudo cipi aws mail verify <app>` creates the domain identity and its DKIM records. With the Cloudflare connector Cipi writes them; otherwise it prints them.
+- New accounts start in the **sandbox**, separately for each region: up to 200 messages a day and only to verified addresses. `sudo cipi aws mail production <app>` prepares the request to leave it (`aws sesv2 put-account-details --production-access-enabled …`) after asking for the use case. AWS sends a first answer within a day; approval is not guaranteed, and Cipi reports the state in `status`.
+- Bounces and complaints go through an SES configuration set and SNS to the Cipi webhook, and from there to `cipi notification`. The same verified domain can serve Cipi's own `ses` notification channel.
+- **Symfony:** the official bridge documents its DSN with access key and secret in the URL. A DSN without keys should fall back to the default AWS credential chain (instance profile) — to be verified (§15). If it does not, Cipi creates an IAM user allowed only to send from that identity and writes its keys in the app's `.env`, never in `cipi.yml`.
+
+**S3**
+
+- One bucket per app and environment, versioning on, public access blocked except the `public:` prefixes.
+- `sudo cipi aws storage sync <app>` copies existing files (`storage/app/public`, Symfony's upload directory, `wp-content/uploads`) to the bucket.
+- The bucket can be added as a Cipi backup destination with one command.
+
+### 7.6 Data safety
+
+- Removing `database:` or `storage:` from `cipi.yml` **detaches** the resource: the app is rewired to local services, the resource stays. This deliberately differs from keys such as `app.aliases`, where removing an entry removes it.
+- `sudo cipi aws destroy <app> <resource> --confirm=<app>` is the only way to delete data. RDS takes a final snapshot first; S3 refuses unless the bucket is empty or `--purge` is given.
+- `cipi.yml` never holds secrets. Passwords live in SSM Parameter Store and the Cipi vault; IAM user keys, when unavoidable, only in the app's environment.
+
+### 7.7 Commands
+
+```bash
+sudo cipi aws policy                                   # print the IAM policy for the instance role
+sudo cipi aws install                                  # once per server
+sudo cipi aws status [<app>]                           # resources, state, monthly fixed cost
+sudo cipi aws doctor <app>                             # missing packages, plugins, config
+sudo cipi aws db migrate <app> [--rollback]
+sudo cipi aws mail verify <app>
+sudo cipi aws mail production <app>
+sudo cipi aws storage sync <app>
+sudo cipi aws detach <app> <database|cache|queues|mail|storage>
+sudo cipi aws destroy <app> <database|cache|queues|mail|storage> --confirm=<app>
+sudo cipi aws uninstall                                # refuses while resources are attached
+```
+
+## 8. `serverless:` — Lambda execution
+
+### 8.1 Modes
+
+| | `offload` | `primary` |
+|---|---|---|
+| Who receives traffic | nginx on EC2 | CloudFront → API Gateway → Lambda |
+| What runs on Lambda | the prefixes in `offload.routes` | everything except `primary.routes_vps` |
+| Bandwidth on EC2 | all of it | almost none |
+| Constraints on the code | only for the routes moved | the whole app |
+| Request timeout | up to 15 minutes (Function URL) | about 30 seconds (API Gateway) |
+| Way back | remove the prefix | `sudo cipi serverless failback` (DNS back to EC2) |
+
+`previews: true` (§8.9) can be combined with either mode.
+
+### 8.2 Runtime
+
+- **`bref`** (default and only runtime in the first phases). Bref publishes runtimes for PHP 8.2 to 8.5 (`php-8x-fpm`, `php-8x`, `php-8x-console`); `cipi.yml` accepts 8.3 to 8.6, so apps on **8.3, 8.4 and 8.5** can use it.
+- **`container`** (later phase): a FrankenPHP image with AWS Lambda Web Adapter, which does nothing outside Lambda. It covers PHP 8.6, extensions Bref does not ship, and Laravel Go/Rust apps.
+
+The app needs `bref/bref`, `bref/laravel-bridge` and `bref/secrets-loader`, and should trim the AWS SDK to the services it uses (keeping `Sqs`) to stay under Lambda's 250 MB package limit. Cipi generates `serverless.yml`; `php artisan vendor:publish --tag=serverless-config` is not needed.
+
+### 8.3 Schema
+
+```yaml
+serverless:
+  mode: offload                 # offload | primary
+  runtime: bref                 # bref | container (later phase)
+  previews: false               # true: preview branches run on Lambda
+  web:
+    memory: 1024                # MB, 128–10240
+    timeout: 120                # seconds; offload ≤ 900, primary ≤ 28
+    concurrency: 20             # reserved concurrency: a hard cap that protects the database
+  offload:                      # only with mode: offload
+    routes: [/pdf/, /exports/]
+  primary:                      # only with mode: primary
+    assets: [build, favicon.ico, robots.txt]   # published to S3, served by CloudFront
+    routes_vps: [/exports/]     # prefixes CloudFront sends back to nginx on EC2
+  queues:                       # Lambda workers for queues declared in aws.queues
+    - queue: pdf
+      timeout: 300
+      concurrency: 5
+```
+
+Rules checked by the validator: `offload:` and `primary:` only with the matching mode; every `serverless.queues[].queue` must exist in `aws.queues` and must not have EC2 processes in `workers.queues`; `app.php` must be a version the chosen runtime supports.
+
+### 8.4 Generated `serverless.yml`
+
+Cipi writes `.cipi/serverless.yml` into the release (not into the repository) and deploys it with **osls**, the maintained fork of Serverless Framework v3 (a drop-in replacement for v3), plus Bref's plugin. Serverless Framework v4 is not used because of its licensing. Node is already on Cipi servers for asset builds.
+
+```yaml
+# .cipi/serverless.yml — generated by Cipi, do not edit
+service: cipi-myapp
+provider:
+  name: aws
+  region: eu-south-1
+  stage: production
+  environment:
+    APP_KEY: bref-ssm:/cipi/myapp/production/APP_KEY
+    DB_HOST: 10.0.1.12
+    DB_PASSWORD: bref-ssm:/cipi/myapp/production/DB_PASSWORD
+    SESSION_DRIVER: redis
+    CACHE_STORE: redis
+    LOG_CHANNEL: stderr
+  vpc:
+    securityGroupIds: [sg-cipi-myapp-lambda]
+    subnetIds: [subnet-cipi-a, subnet-cipi-b]
+plugins:
+  - ./vendor/bref/bref
+functions:
+  web:
+    handler: public/index.php
+    runtime: php-85-fpm
+    timeout: 120
+    memorySize: 1024
+    reservedConcurrency: 20
+    url:
+      authorizer: aws_iam        # offload: only the server can call it
+  artisan:
+    handler: artisan
+    runtime: php-85-console
+  queue-pdf:
+    handler: Bref\LaravelBridge\Queue\QueueHandler
+    runtime: php-85
+    timeout: 300
+    reservedConcurrency: 5
+    environment:
+      SQS_QUEUE: https://sqs.eu-south-1.amazonaws.com/123456789012/pdf-cipi-myapp-production
+    events:
+      - sqs:
+          arn: arn:aws:sqs:eu-south-1:123456789012:pdf-cipi-myapp-production
+          batchSize: 1
+```
+
+SQS queues are created by `aws:`, not by the serverless stack, so they survive `serverless disable` and are shared with EC2 workers. No `serverless-lift` dependency.
+
+`sudo cipi serverless eject <app>` writes this file into the repository with comments, so the app can continue with plain Bref (`serverless deploy` or Bref Cloud).
+
+### 8.5 Networking
+
+On the first `sudo cipi serverless enable` Cipi:
+
+- installs osls;
+- creates two **private subnets** for Lambda in two availability zones, and a security group `cipi-<app>-lambda`;
+- makes the local MariaDB/Postgres and Valkey listen on the private IP as well, accepting connections only from that security group, and grants the app's database user from the Lambda subnets;
+- sets up outbound internet access, which Lambda inside a VPC does not have by default (needed for Stripe, SMTP and any external API):
+
+| `--nat=` | What | Cost |
+|---|---|---|
+| `instance` (default) | the Cipi server acts as NAT for the private subnets | none extra; traffic goes through the server |
+| `gateway` | AWS NAT Gateway | fixed hourly cost plus data |
+| `none` | VPC endpoints for SQS, S3, SSM only | the app must not call external services |
+
+### 8.6 Secrets
+
+`sudo cipi serverless env sync <app>` copies the app's environment to **SSM Parameter Store** as SecureString parameters under `/cipi/<app>/<env>/`. Functions receive `bref-ssm:` references, which `bref/secrets-loader` resolves at cold start. Two reasons: secrets do not appear in the Lambda console, and Lambda caps the total size of a function's environment variables at 4 KB, which a Laravel `.env` reaches quickly. `env.required` in `cipi.yml` is checked before syncing. Only non-secret overrides (`SESSION_DRIVER`, `CACHE_STORE`, `LOG_CHANNEL`) are plain values.
+
+### 8.7 Offload routing
+
+Cipi adds, per prefix, an nginx location that proxies to a local signing proxy (SigV4, using the instance role) in front of the Function URL. The Function URL uses IAM auth, so it is not reachable from the internet, and the app needs no middleware.
+
+```nginx
+location /pdf/ {
+    proxy_pass http://127.0.0.1:8090;        # signing proxy → Function URL
+    proxy_set_header X-Forwarded-Host  $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_read_timeout 130s;                 # always above web.timeout
+}
+```
+
+Requirements, all checked by `doctor`:
+
+- sessions and cache on Valkey **on EC2 too** (otherwise users logged in on EC2 are anonymous on Lambda routes);
+- routes moved to Lambda do not read or write the local disk (Lambda only has a temporary `/tmp`);
+- `trustProxies` configured, so `url()` and redirects keep the app's host.
+
+### 8.8 Primary mode
+
+- **Entry:** CloudFront with two origins — S3 for `primary.assets`, API Gateway (HTTP API) for the rest — and a third origin, nginx on EC2, for `primary.routes_vps`. Bref serves only the assets listed in `config/bref.php`, which is why assets go to S3.
+- **Certificates:** ACM, validated through DNS.
+- **Limits Cipi checks or documents:** about 30 seconds per request (API Gateway), about 6 MB per synchronous request or response (large uploads go straight to S3 with signed URLs — Livewire's temporary upload disk and Filament file fields set to S3; large downloads become signed S3 redirects), cold starts after idle periods, real client IP and host from CloudFront.
+- **Cutover and failback:**
+
+```bash
+sudo cipi serverless doctor <app> --mode=primary   # must pass with no errors
+sudo cipi yml apply <app>                          # stack, certificate, temporary *.cloudfront.net URL
+sudo cipi serverless cutover <app>                 # lower TTL, move DNS to CloudFront
+sudo cipi serverless failback <app>                # DNS back to EC2; the release there is always current
+```
+
+With the Cloudflare connector, `cutover`/`failback` update the records; otherwise they print them.
+
+- **Database:** primary mode scales PHP, not the database. Under real load use `aws.database` with RDS Proxy (§7.5).
+
+### 8.9 Previews
+
+With `previews: true`, `sudo cipi preview create <app> <branch>` deploys the branch as its own stage (`preview-<branch>`), and deleting the preview runs `serverless remove`. An idle preview costs almost nothing. Basic auth, when enabled on the app, is applied to preview routes too, so that crawlers do not keep waking them up. Preview databases follow the existing preview database modes.
+
+### 8.10 Queue workers on Lambda
+
+Each queue in `serverless.queues` becomes a function with Bref's `QueueHandler` and an SQS event source: queues are processed in parallel and each scales on its own, up to `concurrency`. Retries and failed jobs follow Laravel's semantics, not SQS's redrive (Bref's integration does not use SQS retries); the dead-letter queue is a safety net for poison messages. Job timeouts are capped at 15 minutes.
+
+### 8.11 Deploy pipeline and rollback
+
+Today: build → swap → `yml apply` (if auto) → `deploy.post` → health check → notification. With `serverless:`:
+
+1. build on EC2 (Composer, Node build);
+2. swap the release on EC2 and run migrations (`deploy.post`), exactly as today;
+3. package for Lambda (production dependencies, no `node_modules`, no tests);
+4. `osls deploy` (Bref enables the faster direct deployment method);
+5. health check on the Lambda side (`/up` through the Function URL or CloudFront);
+6. notification.
+
+`sudo cipi deploy <app> --rollback` rolls back EC2 and redeploys the previous release (already kept by `keep_releases`) to Lambda. Migrations must stay backward compatible (expand, then contract), as for zero-downtime deploys today: for a short time old Lambda code meets the new schema.
+
+### 8.12 `doctor`
+
+`sudo cipi serverless doctor <app> [--mode=primary]` checks:
+
+- Bref packages installed and the AWS SDK trimmed; estimated package size under 250 MB;
+- PHP version supported by the runtime;
+- `SESSION_DRIVER` and `CACHE_STORE` not on `file`; `DB_CONNECTION` not `sqlite`;
+- writes to the local disk in moved routes (best effort: `Storage::disk('local')`, `storage_path()`);
+- queue job timeouts within 15 minutes; `trustProxies` configured;
+- in primary mode: Livewire/Filament upload disks, assets list, Reverb host on a subdomain served by EC2.
+
+### 8.13 Commands
+
+```bash
+sudo cipi serverless enable <app> [--nat=instance|gateway|none]
+sudo cipi serverless disable <app>          # removes the stack and the nginx rules; the app runs fully on EC2
+sudo cipi serverless doctor <app> [--mode=primary]
+sudo cipi serverless env sync <app>
+sudo cipi serverless status <app>
+sudo cipi serverless logs <app> <web|artisan|queue-NAME> [--follow] [--since=1h]
+sudo cipi serverless run <app> -- artisan queue:retry all
+sudo cipi serverless cutover <app>
+sudo cipi serverless failback <app>
+sudo cipi serverless eject <app>
+```
+
+## 9. IAM and credentials
+
+- **Default:** the EC2 instance profile. No access keys on the server.
+- **Lambda:** each app gets an execution role limited to its own queues, bucket, parameters and RDS Proxy.
+- **Least privilege:** the server policy is scoped by name prefix and tags; `sudo cipi aws policy` prints it so it can be reviewed before attaching.
+- **IAM users** only where a framework cannot use a role (SES over SMTP, the Symfony mailer fallback) or for SQS/SES/S3 from a server outside AWS. They get one permission set each, their keys are stored in the Cipi vault and written only to the app's environment.
+- CloudWatch log groups are created with a retention period (default 14 days) so logs do not grow without limit.
+
+## 10. Interfaces
+
+- **CLI:** the commands in §7.7 and §8.13, with completion and `--help` like every other command.
+- **API and SDK:** endpoints mirroring each command, following the existing API conventions; long operations (RDS creation, migrations, cutover) are asynchronous jobs with status polling.
+- **cipi-cli:** the same operations through the API.
+- **GUI:**
+  - *Connections → AWS*: role check, region and VPC, install/uninstall, monthly fixed-cost summary.
+  - App page, *AWS* tab: resources with state, migrate/verify/sync/detach actions, DNS records to add.
+  - App page, *Serverless* tab: mode, functions, concurrency, recent errors, logs, env sync, cutover/failback.
+- **Docs on cipi.sh:** a page per section with complete examples for Laravel, Symfony and WordPress; all commands written as `sudo cipi …`; no version references.
+- **Tests:** a `tests/verify-*.sh` script per phase, as for every release.
+
+## 11. Costs and guardrails
+
+- `plan` and `status` show which resources have a fixed monthly cost (RDS, RDS Proxy, ElastiCache, NAT Gateway, provisioned concurrency) and which are pay-per-use (Lambda, API Gateway, SQS, SES, S3, CloudWatch).
+- `concurrency` is mandatory for web functions: it caps cost spikes and database connections together.
+- Optional: an AWS Budgets alert created by `sudo cipi aws install --budget=<amount>` (§15).
+
+## 12. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Latency between Lambda and the database | Same VPC and region only; no cross-provider setups |
+| Database connections exhausted by Lambda scale-out | `concurrency` cap; RDS Proxy with `aws.database`; ProxySQL/PgBouncer for local databases |
+| Lambda in VPC without internet | NAT choice at `serverless enable`, default `instance` |
+| SES sandbox blocks real mail | `status` shows sandbox state; `mail production` guides the request |
+| Data loss through config edits | Detach on removal; `destroy` with confirmation and final snapshot |
+| osls is a community fork | `eject` gives plain Bref; a later phase can deploy code updates through the AWS API directly (versions and aliases) |
+| AWS changes (limits, APIs) | Every limit used is documented in one place in the docs and checked by `doctor` |
+| Maintenance load | AWS only; resources limited to five services; each phase ships with a verify script |
+
+## 13. Alternatives considered
+
+- **Multi-provider serverless** (one OCI image with FrankenPHP and AWS Lambda Web Adapter, adapters for Cloud Run, Scaleway, Azure, Fly.io). Technically sound; rejected for maintenance cost.
+- **Serverless Framework v4.** Rejected: licensing. osls keeps the v3 format Bref documents.
+- **Direct AWS API instead of `serverless.yml`.** Faster code-only deploys and no Node dependency, but more code to own. Kept as a later optimisation; `serverless.yml` keeps `eject` trivial.
+- **OpenTofu for resources.** Good state management, but another tool on every server. `aws:` resources are few and tagged; the AWS CLI and stored state in `/etc/cipi/aws.json` are enough. To revisit if the resource list grows.
+- **Bref Cloud integration.** Paid, and it links the AWS account to a third party. Users who prefer it can `eject`.
+
+## 14. Rollout plan
+
+Each phase ships CLI, API, SDK, cipi-cli, GUI, docs and a verify script.
+
+1. `cipi aws policy|install|status|doctor`, **SES** and **S3** — no fixed costs, no risky migration; Laravel, Symfony, WordPress.
+2. **SQS**, with EC2 workers on SQS.
+3. **ElastiCache** and **RDS**, with `db migrate`, detach and destroy.
+4. `serverless:` **offload** and Lambda queue workers (Laravel).
+5. **Previews** on Lambda.
+6. **Primary** mode: CloudFront, assets on S3, cutover and failback, RDS Proxy.
+7. **`runtime: container`** (PHP 8.6, Laravel Go/Rust) and Symfony on Lambda.
+
+## 15. Open questions
+
+1. Symfony mailer: does `ses+api://default?region=…` without keys use the instance profile through async-aws, or is the IAM-user fallback always needed?
+2. Signing proxy for Function URLs: ship an existing SigV4 proxy as a Cipi service, or write a minimal one? Alternative: CloudFront with origin access control in front of the Function URL.
+3. NAT on the Cipi server: acceptable as default, given that it routes Lambda's outbound traffic through the server?
+4. `aws.database.engine`: add `mysql` alongside `mariadb` and `pgsql`?
+5. Budget alerts: on by default, opt-in, or out of scope?
+6. Name of the panel tabs and whether *AWS* and *Serverless* should be one tab.
+7. Should `aws:` resources be shareable between apps on the same server (one bucket or one RDS instance for several apps), or strictly one per app and environment?
+
+## 16. References
+
+- Bref documentation: https://bref.sh/docs — runtimes, Laravel, queues, secrets, deployment
+- Bref secrets loader: https://github.com/brefphp/secrets-loader
+- osls: https://www.npmjs.com/package/osls
+- AWS Lambda Web Adapter: https://github.com/aws/aws-lambda-web-adapter
+- Lambda environment variables: https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html
+- RDS Proxy: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-proxy.html
+- SES sandbox: https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html
+- Symfony Mailer (Amazon SES): https://symfony.com/doc/current/mailer.html
+- Symfony Messenger with SQS on Lambda (Bref): https://bref.sh/docs/symfony/messenger
+- WP Offload Media, IAM roles: https://deliciousbrains.com/wp-offload-s3/doc/iam-roles/
+- WP Offload SES, IAM roles: https://deliciousbrains.com/wp-offload-ses/doc/iam-roles/

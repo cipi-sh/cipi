@@ -12,6 +12,12 @@
 //    deploy, which starts from a new checkout. The deploy stops here, before
 //    anything is built or migrated, and says where to put it. A file the
 //    repository itself carries is the repository's, and is left alone.
+//    DB_CONNECTION and DB_DATABASE are Laravel's: read for its recipes
+//    (Laravel, Octane) alone. Laravel Rust and Laravel Go have their database
+//    in DATABASE_URL, Symfony and WordPress have neither — a DB_CONNECTION
+//    left in their .env is not where their database is.
+// Rewritten as a whole, between its first line and its last, when Cipi has a
+// newer one (deployer_shared_ensure_hook): keep the app's own lines outside it.
 if (!function_exists(__NAMESPACE__ . '\\cipi_shared_dir_ok')) {
     function cipi_shared_dir_ok(string $dir): bool
     {
@@ -129,7 +135,10 @@ task('cipi:data_guard', function () {
     $shared = array_map(fn ($d) => trim((string) $d, '/'), (array) get('shared_dirs', []));
     $found = [];
     // Laravel: DB_CONNECTION=sqlite, the file in DB_DATABASE (database/database.sqlite unless set).
-    if (strtolower((string) cipi_env_value('{{deploy_path}}/shared/.env', 'DB_CONNECTION')) === 'sqlite') {
+    // Not for a recipe of another type — what only its template sets: Laravel
+    // Rust (cipi_rust_bin), Laravel Go (cipi_go_main), Symfony and WordPress (cipi_docroot).
+    $laravel = !has('cipi_rust_bin') && !has('cipi_go_main') && !has('cipi_docroot');
+    if ($laravel && strtolower((string) cipi_env_value('{{deploy_path}}/shared/.env', 'DB_CONNECTION')) === 'sqlite') {
         $db = (string) cipi_env_value('{{deploy_path}}/shared/.env', 'DB_DATABASE');
         if ($db !== ':memory:') {
             $found[] = ['DB_DATABASE in ~/shared/.env', $db === '' ? $release . '/database/database.sqlite' : $db];

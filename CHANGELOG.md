@@ -4,6 +4,47 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.28.1] — 2026-12-09
+
+**The `deploy.post` steps of `cipi.yml` run on a deploy started by a Git push** ([#611](https://github.com/cipi-sh/cipi/issues/611)). They never had: until 5.7.2 the runner could not read its lib, and since then every step stopped before it started, on `home: unbound variable`. **The lines of `crons:` run in the live release**: `cipi yml apply` wrote them with no folder, and cron ran them from the app's home. Reported by [Redplek](https://github.com/Redplek) in #611, with its cause and its fix; fixed by [Robotcell](https://github.com/Robotcell) in [#612](https://github.com/cipi-sh/cipi/pull/612). **A Laravel Rust or Laravel Go app with `DB_CONNECTION=sqlite` in its `.env` deploys again**: the SQLite guard of 5.26.0 took it for a Laravel app, and stopped on a `database/database.sqlite` it does not have — with its database in `DATABASE_URL`, where Cipi keeps it. **No more daily drop of the RAM cache** ([#615](https://github.com/cipi-sh/cipi/issues/615)): every morning at 05:50 it made nginx, PHP-FPM, MariaDB and Valkey read their files from disk again — suggested by [donniewr](https://github.com/donniewr).
+
+### Fixed
+
+- **Every `deploy.post` step of a webhook deploy failed before it started** ([#611](https://github.com/cipi-sh/cipi/issues/611)):
+
+  ```
+  post-deploy [1/1]: artisan inertia:stop-ssr
+  /opt/cipi/lib/yml.sh: line 3477: home: unbound variable
+  [ERROR]   artisan not found in
+  post-deploy FAILED (1): artisan inertia:stop-ssr
+  ```
+
+  The folder a step runs in — `~/current`, `~/htdocs` for a custom app — came from `local app="$1" home="/home/${app}" wd="$home"`. Bash expands every word of a `local` before it assigns any of them, so `${app}` and `$home` on that line were the caller's. `cipi deploy` — from a shell, the panel or the API — worked by chance: the function that runs it has a `home` of its own, with the same value. The runner of a push (`cipi-app-post-deploy`) has none, and stopped there under `set -u`. The release was live either way: its steps did not run, and the deploy log said they had failed. #612 gives `app`, `home` and `wd` a `local` each, there and in `_yml_post_deploy_is_custom`, which took its caller's `app` the same way.
+- **`cipi yml post-deploy <app>`** stopped the same way.
+- **The crontab lines of `crons:`** were written `* * * * * cd  && env … artisan … # cipi-yml` by `cipi yml apply` — run by hand, or after a push with `cipi yml auto` on: with no folder, cron ran them from the app's home, where the release is not, and each run failed into `~/logs/cron.log` (`Could not open input file: artisan`). The apply that follows `cipi deploy` wrote them right, for the reason above, so an app's lines were right or not depending on which of the two applied the file last. They are now `cd /home/<app>/current && …` (`~/htdocs` for a custom app) whichever applies it, and migration 5.28.1 puts right the lines already written.
+- **The SQLite guard stopped a Laravel Rust app whose database was in `shared/storage`** — `DATABASE_URL=sqlite:///home/<app>/shared/storage/db.sqlite?mode=rwc`, with a `DB_CONNECTION=sqlite` left in `~/shared/.env`:
+
+  ```
+  The SQLite database of this app (DB_DATABASE in ~/shared/.env) is database/database.sqlite, inside the release: every deploy starts from a new checkout, and the next one would start without it. Stopped before anything was built or migrated.
+  ```
+
+  `cipi:data_guard` (`lib/deployer/shared.php`) read `DB_CONNECTION` and `DB_DATABASE` for every type, and with no `DB_DATABASE` took Laravel's default — inside the release. They are Laravel's: Laravel Rust and Laravel Go have their database in `DATABASE_URL`, Symfony and WordPress have neither. The guard reads them for the recipes of Laravel and Octane alone (not one that sets `cipi_rust_bin`, `cipi_go_main` or `cipi_docroot`, which only the templates of the other types set); `DATABASE_URL` is checked for every type as before, and stops a Laravel Rust or Laravel Go database inside the release on `DATABASE_URL`. `cipi app status` already told the types apart, and had nothing to say about such an app. The way round of the report — a `DB_DATABASE` in `~/shared/.env` too — can stay, or go.
+- **`deployer_shared_ensure_hook`** left a recipe with the hook as it was: it is appended once, and a newer Cipi had no way to put a fix in it. A hook that is not today's is now written again in its place, from its first line (`// cipi:shared-dirs — …`) to its last (`// cipi:shared-dirs end`), the rest of `deploy.php` as it is — by the migration, `cipi app edit --shared-dirs` and `cipi sync`. One with either line missing, or twice, is edited by hand: left alone (rc 1, as for a hand-closed recipe).
+
+### Changed
+
+- **No daily drop of the RAM cache and flush of the swap** ([#615](https://github.com/cipi-sh/cipi/issues/615)). Root's crontab ran at 05:50 `echo 3 > /proc/sys/vm/drop_caches` and, when what was in swap fitted in RAM (5.9.0), `swapoff -a && swapon -a` — with no recorded reason. Linux keeps files in free memory and gives it back as soon as an app needs it: dropping it only made nginx, PHP-FPM, `vendor/`, Valkey and MariaDB read from disk again until the cache filled up, which shows on a VPS with slow disks; the kernel documents `drop_caches` as a tool for testing and debugging. Swap is read back when it is used, the morning flush only did it all at once. `setup.sh` no longer writes the line; the migration takes it out of root's crontab. The swap file and `vm.swappiness=10` are as before; the memory the metrics record (`MemAvailable`) and `cipi status` shows (`free`'s *used*) do not count the cache, so they read the same with it kept.
+- **`_node_upstream_ensure`** (`lib/node.sh`, the nginx upstream of a Node SSR app) took its caller's `app` the same way — right until now only because its one caller has an `app` with the same value: one `local` per name there too. `tests/verify-local-same-statement.sh` fails on any `local`, `declare`, `typeset`, `readonly` or `export` in Cipi's scripts that reads a name it assigns itself.
+
+### Notes
+
+- **Migration 5.28.1**: in each app's crontab, the lines of `cipi.yml` (they end with `# cipi-yml`) that read `cd  && ` get the folder `cipi yml apply` gives them now. Nothing else in a crontab is changed; nothing restarts and nothing is deployed. In each app's `deploy.php` that has the hook of the shared directories, the hook is written again with the guard above; one edited by hand is left as it is, and the migration says which, with the command that writes the recipe again. In root's crontab, on a server with apps or without, the 05:50 `drop_caches` line Cipi wrote — 5.9.0's or the one before it — and its comment go; every other line stays, and a `drop_caches` line that is not Cipi's word for word (someone's own, or Cipi's edited) is left as it is, and said.
+- **Nothing to change in `cipi.yml`**: the steps of the report run from the next push.
+- **Nothing to change in an app's `.env`** for the SQLite guard: its next deploy goes on.
+- **Not run on a real server.** `tests/verify-local-same-statement.sh` (30 checks) runs `cipi-app-post-deploy` for real — as root and as the app's user — on a made-up app whose `cipi.yml` has the step of the report; the helpers with nothing of theirs in the caller's scope, and with a caller's `app` and `home` that are not theirs; the crontab lines of `crons:`; migration 5.28.1 on the crontabs of three apps, twice; and the guard above over every script of `lib/`, `scripts/`, `cipi` and `setup.sh`: 24 of them fail on 5.28.0. `tests/verify-5.6.1.sh`, which runs the post-deploy steps the same way, had been failing on `home: unbound variable` too: its post-deploy checks pass again. `tests/verify-sqlite-guard-type.sh` (31 checks) deploys with Deployer 8.0.5 the recipes of Laravel, Laravel Rust, Laravel Go, Symfony and WordPress with the hook — the `.env` of the report, `DB_CONNECTION=sqlite` alone, a database inside the release on each type, which still stops — writes again the hook of 5.26.0 (`tests/fixtures/shared-hook-5.26.0.php`) in a recipe with lines of its own before and after it, twice, and one edited by hand; and runs migration 5.28.1 on six apps, twice: 12 of its checks fail on 5.28.0. `tests/verify-no-drop-caches.sh` (21 checks) reads root's crontab out of `setup.sh` and runs migration 5.28.1 on the crontab of a server installed with 5.28.0 (`tests/fixtures/root-crontab-5.28.0.txt`), with 5.8.0 (`root-crontab-5.8.0.txt`) and with 5.8.0 then migrated by 5.9.0, with apps and without, twice, beside a `drop_caches` line of someone's own, with Cipi's edited by hand, with a `crontab -` that refuses and with no crontab at all: 15 of its checks fail on 5.28.0. `tests/verify-5.9.0.sh` reads the swap line with its memory check from migration 5.9.0, which still writes it, now that `setup.sh` does not. Every other suite as on 5.28.0.
+
+---
+
 ## [5.28.0] — 2026-12-08
 
 **`cipi sync export --output` takes the name you give it.** `--output=/root/backups/shop.tar.gz.enc` wrote `shop.tar.gz.enc.tar.gz.enc`; a folder that was not there stopped the export at its very end, with the staging directory — every `.env`, the dumps — left in `/tmp`. The name may end in `.tar.gz.enc`, `.tar.gz` or neither, a folder takes the archive under its usual name, and a path that cannot be written is refused before anything is asked for or staged.

@@ -3473,8 +3473,13 @@ _yml_apply_backup_profile() {
 # `apply`, this is not server reconciliation — it executes every time the file
 # declares steps, on both `cipi deploy` and the webhook path.
 
+# One `local` per name that reads another: bash expands every word of a
+# `local` before it assigns any of them, so `home="/home/${app}" wd="$home"` on
+# one line read the caller's `app` and `home` (#611).
 _yml_post_deploy_workdir() {
-    local app="$1" home="/home/${app}" wd="$home"
+    local app="$1"
+    local home="/home/${app}"
+    local wd="$home"
     if [[ -d "${home}/current" ]]; then
         wd="${home}/current"
     elif [[ -d "${home}/htdocs" ]]; then
@@ -3484,7 +3489,8 @@ _yml_post_deploy_workdir() {
 }
 
 _yml_post_deploy_is_custom() {
-    local app="$1" home="/home/${app}"
+    local app="$1"
+    local home="/home/${app}"
     [[ ! -f "${home}/current/artisan" && -d "${home}/htdocs" ]]
 }
 

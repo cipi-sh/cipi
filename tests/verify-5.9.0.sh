@@ -304,8 +304,15 @@ else
         && pass "…which it refuses (read from the script: running it needs root)" || fail "cipi-node-switch no longer checks SUDO_USER"
 fi
 
-cronline=$(grep -F 'swapoff -a && swapon -a' "${ROOT}/setup.sh" | grep -F '/proc/meminfo' | head -1)
-[[ -n "$cronline" ]] && pass "setup.sh: the swap reset checks /proc/meminfo first" || fail "setup.sh: swapoff -a without a memory check"
+# Since 5.28.1 setup.sh writes no swap reset at all (#615): the line with its
+# guard is the one migration 5.9.0 writes, which 5.28.1 takes out again.
+if grep -qF 'swapoff -a' "${ROOT}/setup.sh"; then
+    cronline=$(grep -F 'swapoff -a && swapon -a' "${ROOT}/setup.sh" | grep -F '/proc/meminfo' | head -1)
+    [[ -n "$cronline" ]] && pass "setup.sh: the swap reset checks /proc/meminfo first" || fail "setup.sh: swapoff -a without a memory check"
+else
+    pass "setup.sh: no swap reset at all (5.28.1)"
+    cronline=$(grep -F 'swapoff -a && swapon -a' "$M" | grep -F '/proc/meminfo' | head -1)
+fi
 grep -q "^50 5 \* \* \* echo 3 > /proc/sys/vm/drop_caches && swapoff -a && swapon -a" "${ROOT}/setup.sh" \
     && fail "setup.sh still installs the unguarded swap line" || pass "setup.sh: no unguarded swapoff -a"
 guard=$(sed -n "s/.*\(awk '[^']*'\) \/proc\/meminfo.*/\1/p" <<< "$cronline")

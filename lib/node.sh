@@ -510,7 +510,8 @@ _node_state_write() {
 }
 
 _node_upstream_ensure() {
-    local app="$1" f="/etc/nginx/conf.d/cipi-node-${app}.conf" port
+    local app="$1"
+    local f="/etc/nginx/conf.d/cipi-node-${app}.conf" port
     [[ -f "$f" ]] && return 0
     port=$(vault_read apps.json | jq -r --arg a "$app" '.[$a].node_ports[0] // empty')
     [[ -n "$port" ]] || return 0

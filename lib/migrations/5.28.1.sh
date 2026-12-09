@@ -18,6 +18,13 @@
 #  once) is written again, from its first line to its last; the rest of
 #  deploy.php is left as it is. A hook edited by hand is left alone, and said.
 #
+#  The daily drop of the RAM cache (#615). Root's crontab ran at 05:50
+#  `echo 3 > /proc/sys/vm/drop_caches` and, when it fitted in RAM,
+#  `swapoff -a && swapon -a`: every morning nginx, PHP-FPM, MariaDB and Valkey
+#  read their files from disk again. The line setup.sh wrote — 5.9.0's, with
+#  the memory check, or the one before it — goes, with its comment; every
+#  other line of the crontab stays, a drop_caches line of someone's own too.
+#
 # Nothing restarts and nothing is deployed.
 #############################################
 set -euo pipefail
@@ -26,10 +33,44 @@ export CIPI_LIB="${CIPI_LIB:-/opt/cipi/lib}"
 export CIPI_CONFIG="${CIPI_CONFIG:-/etc/cipi}"
 export CIPI_LOG="${CIPI_LOG:-/var/log/cipi}"
 
-echo "Migration 5.28.1 — the folder of the cipi.yml crontab lines, the SQLite guard of the recipes..."
+echo "Migration 5.28.1 — the folder of the cipi.yml crontab lines, the SQLite guard of the recipes, no daily drop of the RAM cache..."
 
 # shellcheck source=/dev/null
 source "${CIPI_LIB}/common.sh"
+
+# ── no daily drop of the RAM cache (#615) ────────────────────
+# Root's, on a server with apps or without. The lines setup.sh wrote, word
+# for word: the one of 5.9.0 (memory check) and the one before it, which a
+# server keeps if 5.9.0 could not rewrite it; and their comment, of one line
+# (before 5.9.0) or three.
+IFS= read -r drop_59 <<'CRON' || true
+50 5 * * * echo 3 > /proc/sys/vm/drop_caches && awk '/^MemAvailable:/{a=$2} /^SwapTotal:/{t=$2} /^SwapFree:/{f=$2} END{exit !(t>f && a>(t-f)*2)}' /proc/meminfo && swapoff -a && swapon -a 2>/dev/null
+CRON
+drop_old='50 5 * * * echo 3 > /proc/sys/vm/drop_caches && swapoff -a && swapon -a 2>/dev/null'
+drop_lines=(
+    "$drop_59" "$drop_old"
+    '# Clear RAM cache (daily 5:50 AM)'
+    '# Clear RAM cache (daily 5:50 AM). Swap is emptied only when what is in it fits'
+    '# in the available RAM with room to spare — on a small server whose swap is in'
+    '# real use, swapoff pushed everything back at once and the OOM killer chose.'
+)
+cron_now=$(crontab -l 2>/dev/null || true)
+if grep -qxF -e "$drop_59" -e "$drop_old" <<< "$cron_now"; then
+    drop_pat=$(printf '%s\n' "${drop_lines[@]}")
+    cron_new=$(grep -vxF -- "$drop_pat" <<< "$cron_now" || true)
+    gone=$(grep -cxF -- "$drop_pat" <<< "$cron_now" || true)
+    # Those lines alone, the others as they were: the crontab comes out shorter by them, not more.
+    if [[ -n "$cron_new" && "$(wc -l <<< "$cron_new")" == "$(( $(wc -l <<< "$cron_now") - gone ))" ]] \
+       && crontab - <<< "$cron_new" 2>/dev/null; then
+        echo "  cron: no daily drop of the RAM cache and flush of the swap at 05:50"
+    else
+        echo "  WARNING: could not rewrite root's crontab — the 05:50 drop_caches line is still there (sudo crontab -e to take it out)"
+    fi
+    cron_now=$(crontab -l 2>/dev/null || true)
+fi
+if grep -qF 'drop_caches' <<< "$cron_now" && ! grep -qxF -e "$drop_59" -e "$drop_old" <<< "$cron_now"; then
+    echo "  NOTE: root's crontab has a drop_caches line that is not the one Cipi wrote — left as it is"
+fi
 
 if [[ ! -f "${CIPI_CONFIG}/apps.json" ]]; then
     echo "  no apps"

@@ -1750,6 +1750,10 @@ APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::AutocleanInterval "7";
 AUEOF
 
+    # No daily drop of the page cache and flush of the swap (until 5.28.0, at
+    # 05:50): the kernel gives cached memory back as soon as something needs
+    # it, and dropping it made nginx, PHP-FPM, MariaDB and Valkey read their
+    # files from disk again every morning; what is in swap comes back when used.
     (crontab -l 2>/dev/null | grep -v "CIPI" || true; cat <<'CRONEOF'
 # === CIPI CRON JOBS ===
 # Cipi self-update (daily 3:50 AM)
@@ -1766,10 +1770,6 @@ AUEOF
 #   /etc/cron.d/cipi-pending (cipi pending)
 # Weekly apt cache cleanup (Sunday 5 AM)
 0 5 * * 0 apt-get clean && apt-get autoclean >> /var/log/cipi/updates.log 2>&1
-# Clear RAM cache (daily 5:50 AM). Swap is emptied only when what is in it fits
-# in the available RAM with room to spare — on a small server whose swap is in
-# real use, swapoff pushed everything back at once and the OOM killer chose.
-50 5 * * * echo 3 > /proc/sys/vm/drop_caches && awk '/^MemAvailable:/{a=$2} /^SwapTotal:/{t=$2} /^SwapFree:/{f=$2} END{exit !(t>f && a>(t-f)*2)}' /proc/meminfo && swapoff -a && swapon -a 2>/dev/null
 CRONEOF
     ) | crontab -
 

@@ -5,6 +5,10 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.29.0 adds the SBOM of an app (`app sbom`: read-only, the document on
+# standard output — the command refuses --output from www-data, so root never
+# writes a file where the panel says).
+#
 # 5.28.1 adds the functions disabled for one app (`ini disable list`, `ini
 # disable add`): the panel tightens an app's PHP-FPM pool. `ini disable
 # remove` stays the server's — not here, and the command refuses www-data too.
@@ -180,6 +184,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi app reverb *, \
                                /usr/local/bin/cipi app limits *, \
                                /usr/local/bin/cipi app jit *, \
+                               /usr/local/bin/cipi app sbom *, \
                                /usr/local/bin/cipi ini disable list *, \
                                /usr/local/bin/cipi ini disable add *, \
                                /usr/local/bin/cipi app logs read *, \

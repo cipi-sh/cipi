@@ -423,6 +423,7 @@ selfupdate_command() {
     [[ -f "${tmp}/lib/cipi-app-deploy.sh" ]] && cp "${tmp}/lib/cipi-app-deploy.sh" /usr/local/bin/cipi-app-deploy && chmod 755 /usr/local/bin/cipi-app-deploy
     [[ -f "${tmp}/lib/cipi-app-post-deploy.sh" ]] && cp "${tmp}/lib/cipi-app-post-deploy.sh" /usr/local/bin/cipi-app-post-deploy && chmod 755 /usr/local/bin/cipi-app-post-deploy
     [[ -f "${tmp}/lib/cipi-deploy-audit.sh" ]] && cp "${tmp}/lib/cipi-deploy-audit.sh" /usr/local/bin/cipi-deploy-audit && chmod 700 /usr/local/bin/cipi-deploy-audit
+    [[ -f "${tmp}/lib/cipi-log-seal.sh" ]] && cp "${tmp}/lib/cipi-log-seal.sh" /usr/local/bin/cipi-log-seal && chown root:root /usr/local/bin/cipi-log-seal && chmod 700 /usr/local/bin/cipi-log-seal
     [[ -f "${tmp}/lib/cipi-node-switch.sh" ]] && cp "${tmp}/lib/cipi-node-switch.sh" /usr/local/bin/cipi-node-switch && chmod 700 /usr/local/bin/cipi-node-switch
     [[ -f "${tmp}/lib/cipi-node-run.sh" ]] && cp "${tmp}/lib/cipi-node-run.sh" /usr/local/bin/cipi-node-run && chmod 755 /usr/local/bin/cipi-node-run
     [[ -f "${tmp}/lib/cipi-rust-toolchain.sh" ]] && cp "${tmp}/lib/cipi-rust-toolchain.sh" /usr/local/bin/cipi-rust-toolchain && chmod 700 /usr/local/bin/cipi-rust-toolchain

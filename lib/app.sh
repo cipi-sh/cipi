@@ -7353,6 +7353,10 @@ app_command() {
         reverb)  app_reverb "$@" ;;
         limits)  app_limits "$@" ;;
         jit)     app_jit "$@" ;;
+        sbom)
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/sbom.sh"
+            app_sbom "$@" ;;
         env)     app_env "$@" ;;
         webhook)
             # show, auto and rotate work for every type of app, with or
@@ -7397,7 +7401,7 @@ app_command() {
         reset-password)    app_reset_password "$@" ;;
         reset-db-password) app_reset_db_password "$@" ;;
         fix-permissions|fixperms) app_fix_permissions "$@" ;;
-        *) error "Unknown: $sub"; echo "Use: create list show edit delete convert clone feature-branch reverb limits jit env webhook logs tinker artisan run deploy-config suspend unsuspend reset-password reset-db-password fix-permissions"; echo "      webhook show <app> [--json] | auto <app> on|off | rotate <app> | recreate <app> [--rotate-secret]"; echo "      feature-branch <app> <branch> [--db=empty|copy|none] [--delete]  (the preview of a branch: cipi preview)"; echo "      logs read <app> [--type=T] [--page=N] [--per-page=N]  (API snapshot)"; echo "      run --commands [--json]  (list whitelisted binaries)"; exit 1 ;;
+        *) error "Unknown: $sub"; echo "Use: create list show edit delete convert clone feature-branch reverb limits jit sbom env webhook logs tinker artisan run deploy-config suspend unsuspend reset-password reset-db-password fix-permissions"; echo "      webhook show <app> [--json] | auto <app> on|off | rotate <app> | recreate <app> [--rotate-secret]"; echo "      feature-branch <app> <branch> [--db=empty|copy|none] [--delete]  (the preview of a branch: cipi preview)"; echo "      logs read <app> [--type=T] [--page=N] [--per-page=N]  (API snapshot)"; echo "      run --commands [--json]  (list whitelisted binaries)"; exit 1 ;;
     esac
 }
 

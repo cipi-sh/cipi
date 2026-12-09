@@ -54,8 +54,9 @@ echo "-- catalog"
 catalog=$(bash -c "source '$CMP' 2>/dev/null; _cmp_catalog" 2>/dev/null)
 n=$(grep -c . <<<"$catalog")
 [[ "$n" -ge 15 ]] && pass "catalog has ${n} controls" || fail "catalog has only ${n} controls"
-bad=$(awk -F'|' 'NF != 4 || $3 !~ /^A\.[58]\./ || $4 !~ /^(CC|A1)/' <<<"$catalog")
-[[ -z "$bad" ]] && pass "every control has 4 fields and ISO + SOC 2 mappings" || fail "malformed catalog rows: ${bad}"
+# 5.29.0: two more fields, NIS2 Art. 21(2) letters and the Annex of IR 2024/2690.
+bad=$(awk -F'|' 'NF != 6 || $3 !~ /^A\.[58]\./ || $4 !~ /^(CC|A1|C1)/ || $5 !~ /^([a-j]|23)(, ([a-j]|23))*$/ || $6 !~ /^[0-9]/' <<<"$catalog")
+[[ -z "$bad" ]] && pass "every control has 6 fields: ISO, SOC 2, NIS2 and IR 2024/2690 mappings" || fail "malformed catalog rows: ${bad}"
 while IFS='|' read -r id _; do
     [[ -z "$id" ]] && continue
     grep -q "^_cmp_check_${id}() {" "$CMP" && pass "check function for ${id}" || fail "no _cmp_check_${id}"
@@ -113,7 +114,8 @@ cat > "${TMP}/report.json" <<'EOF'
 EOF
 md=$(bash -c "source '$CMP' 2>/dev/null; _cmp_render_md '${TMP}/report.json'")
 grep -q '^# Compliance evidence report — web1$' <<<"$md" && pass "report title" || fail "report title missing"
-grep -qF '| SSH hardening | A.8.5 | CC6.1 | ✅ PASS | a \| b |' <<<"$md" && pass "summary row escapes |" || fail "summary row wrong"
+# 5.29.0: NIS2 and IR 2024/2690 columns (empty for a report made before them).
+grep -qF '| SSH hardening | A.8.5 | CC6.1 |  |  | ✅ PASS | a \| b |' <<<"$md" && pass "summary row escapes |" || fail "summary row wrong"
 grep -qF '### Clock synchronisation — ❌ FAIL' <<<"$md" && pass "control section with status" || fail "control section missing"
 grep -qF -- '- `evidence/ssh/sshd-effective.txt`' <<<"$md" && pass "evidence files listed" || fail "evidence list missing"
 grep -qi 'does not replace' <<<"$md" && pass "disclaimer present" || fail "disclaimer missing"

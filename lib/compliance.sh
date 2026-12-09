@@ -16,32 +16,53 @@
 #
 # Read-only: no check changes the server. Evidence never contains secrets
 # (no token hashes, no password hashes, no key material, no vault content).
-# Controls map to ISO/IEC 27001:2022 Annex A and SOC 2 (2017 TSC) criteria
-# as a starting point for the auditor, not as a claim of conformity.
+# Controls map to ISO/IEC 27001:2022 Annex A, SOC 2 (2017 TSC), the measures
+# of NIS2 Article 21(2) (Directive (EU) 2022/2555) and the Annex of its
+# Implementing Regulation (EU) 2024/2690 — the one for cloud, data centre and
+# managed service providers — as a starting point for the auditor, not as a
+# claim of conformity. The report also says where the server stands against
+# the assurance levels of the CADA proposal (COM(2026) 502), which is not law.
+#
+# 5.29.0 adds what an operator under NIS2 is asked for and a server can show:
+#   cipi compliance profile     who runs it, where it and its backups are,
+#                               the NIS2 classification, whom to notify
+#   cipi compliance retention   how long each class of logs is kept
+#   cipi compliance seal        rotated logs sealed in a hash chain
+#   cipi compliance timeline    one chronology for the first 24 hours of an
+#                               incident, with the Art. 23 deadlines
+# and the controls sbom, admin_audit, retention, log_integrity, residency
+# and incident.
 #############################################
 
 [[ -z "${COMPLIANCE_DIR:-}" ]] && readonly COMPLIANCE_DIR="${CIPI_LOG}/compliance"
 
-# id|title|ISO 27001:2022 Annex A|SOC 2 TSC — one per line, report order
+# id|title|ISO 27001:2022 Annex A|SOC 2 TSC|NIS2 Art. 21(2) letters (23 = Art. 23)|IR 2024/2690 Annex
+# — one per line, report order
 _cmp_catalog() {
     cat <<'EOF'
-ssh|SSH hardening|A.8.5, A.8.20|CC6.1, CC6.6
-firewall|Host firewall|A.8.20, A.8.22|CC6.6
-intrusion|Brute-force protection|A.8.16, A.8.20|CC6.6, CC7.2
-patching|OS security patches|A.8.8, A.8.19|CC7.1
-kernel|Kernel network hardening|A.8.9, A.8.20|CC6.6, CC7.1
-tls|TLS configuration and certificates|A.8.24|CC6.1, CC6.7
-accounts|Local accounts and privileges|A.5.15, A.5.18, A.8.2|CC6.2, CC6.3
-ssh_keys|SSH authorized keys|A.5.17, A.8.5|CC6.1, CC6.2
-api_tokens|Panel API tokens|A.5.17, A.5.18, A.8.5|CC6.1, CC6.2, CC6.3
-gui_2fa|Panel multi-factor authentication|A.8.5|CC6.1
-secrets|Configuration encryption at rest|A.8.24, A.5.33|CC6.1
-deploys|Change log (deploys and rollbacks)|A.8.32|CC8.1
-backups|Backups|A.8.13|A1.2, A1.3
-logging|Logging and retention|A.8.15|CC7.2
-monitoring|Monitoring and alerting|A.8.16|CC7.2, CC7.3
-time|Clock synchronisation|A.8.17|CC7.2
-malware|Malware scanning|A.8.7|CC6.8
+ssh|SSH hardening|A.8.5, A.8.20|CC6.1, CC6.6|i, j|11.3, 11.6
+firewall|Host firewall|A.8.20, A.8.22|CC6.6|e|6.7, 6.8
+intrusion|Brute-force protection|A.8.16, A.8.20|CC6.6, CC7.2|b, e|3.2, 6.7
+patching|OS security patches|A.8.8, A.8.19|CC7.1|e|6.6
+kernel|Kernel network hardening|A.8.9, A.8.20|CC6.6, CC7.1|e|6.3, 6.7
+tls|TLS configuration and certificates|A.8.24|CC6.1, CC6.7|h|9
+accounts|Local accounts and privileges|A.5.15, A.5.18, A.8.2|CC6.2, CC6.3|i|11.2, 11.3
+ssh_keys|SSH authorized keys|A.5.17, A.8.5|CC6.1, CC6.2|i, j|11.2, 11.6
+api_tokens|Panel API tokens|A.5.17, A.5.18, A.8.5|CC6.1, CC6.2, CC6.3|i|11.2, 11.5
+gui_2fa|Panel multi-factor authentication|A.8.5|CC6.1|j|11.7
+admin_audit|Audit trail of administrative actions|A.8.15, A.8.2|CC6.1, CC7.2|i, b|3.2.3, 11.3
+secrets|Configuration encryption at rest|A.8.24, A.5.33|CC6.1|h|9
+deploys|Change log (deploys and rollbacks)|A.8.32|CC8.1|e|6.4
+sbom|Software inventory (SBOM)|A.5.9, A.5.21, A.8.8|CC7.1, CC9.2|d, e|5.1, 6.1, 12.4
+backups|Backups|A.8.13|A1.2, A1.3|c|4.2
+logging|Log forwarding|A.8.15|CC7.2|b|3.2
+retention|Log retention|A.8.15, A.5.33|CC7.2|b|3.2.5
+log_integrity|Log integrity (sealed rotated logs)|A.8.15|CC7.2|b|3.2.5
+monitoring|Monitoring and alerting|A.8.16|CC7.2, CC7.3|b|3.2.1, 3.2.4
+time|Clock synchronisation|A.8.17|CC7.2|b|3.2.6
+malware|Malware scanning|A.8.7|CC6.8|e|6.9
+incident|Incident reporting readiness|A.5.5, A.5.24, A.5.26|CC7.4, CC7.5|b, 23|3.1, 3.5
+residency|Data location|A.5.23, A.5.34|C1.1|d|5.1
 EOF
 }
 
@@ -1051,13 +1072,485 @@ _cmp_check_malware() {
     fi
 }
 
+# ── NIS2 / CADA: the server's profile ──────────────────────────
+# What only the operator knows, kept in the vault (compliance.json) and put
+# at the top of every report: who runs the server, where it and its backups
+# are, how the organisation is classified under NIS2 and whom to call.
+#   organisation, provider, country (ISO 3166-1 alpha-2), backup_countries,
+#   nis2 (essential | important | none | unknown), contact, authority
+
+# EU member states, then the rest of the EEA.
+[[ -z "${CMP_EU_COUNTRIES:-}" ]] && readonly CMP_EU_COUNTRIES="AT BE BG HR CY CZ DK EE FI FR DE GR IE IT LV LT LU MT NL PL PT RO SK SI ES SE"
+[[ -z "${CMP_EEA_EXTRA:-}" ]] && readonly CMP_EEA_EXTRA="IS LI NO"
+
+_cmp_profile() {
+    local p; p=$(vault_read compliance.json 2>/dev/null || true)
+    [[ -n "$p" ]] || p='{}'
+    jq -c 'if type == "object" then . else {} end' <<<"$p" 2>/dev/null || echo '{}'
+}
+
+# eu | eea | other | "" — where a country code is, for the GDPR and CADA.
+_cmp_country_zone() {
+    local c="${1:-}"
+    [[ "$c" =~ ^[A-Z]{2}$ ]] || { echo ""; return 0; }
+    [[ " ${CMP_EU_COUNTRIES} " == *" ${c} "* ]] && { echo eu; return 0; }
+    [[ " ${CMP_EEA_EXTRA} " == *" ${c} "* ]] && { echo eea; return 0; }
+    echo other
+}
+
+# ── Log retention, as logrotate will apply it ─────────────────
+
+[[ -z "${CMP_LOGROTATE_D:-}" ]] && CMP_LOGROTATE_D="${CIPI_LOGROTATE_D:-/etc/logrotate.d}"
+
+# <class> → the rule file of the class.
+_cmp_retention_file() {
+    case "${1:-}" in
+        security) echo "${CMP_LOGROTATE_D}/cipi-security-logs" ;;
+        admin)    echo "${CMP_LOGROTATE_D}/cipi-admin-logs" ;;
+        http)     echo "${CMP_LOGROTATE_D}/cipi-http-logs" ;;
+        apps)     echo "${CMP_LOGROTATE_D}/cipi-app-logs" ;;
+        *)        return 1 ;;
+    esac
+}
+
+# Days a rule file keeps its logs: its smallest `rotate`, times its period.
+# Nothing when the file is not there or says no rotate.
+_cmp_rule_days() {   # <file>
+    [[ -f "$1" ]] || return 0
+    awk '
+        { l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t\r]+$/, "", l) }
+        l ~ /^#/ { next }
+        l ~ /\{$/ { per = 1 }
+        l == "daily" { per = 1 } l == "weekly" { per = 7 } l == "monthly" { per = 30 } l == "yearly" { per = 365 }
+        l ~ /^rotate[ \t]+[0-9]+$/ { split(l, a, /[ \t]+/); d = a[2] * (per ? per : 1); if (min == "" || d < min) min = d }
+        END { if (min != "") print min }' "$1" 2>/dev/null
+}
+
+# The class a log belongs to.
+_cmp_log_class() {   # <log path>
+    case "$1" in
+        */auth.log|*/fail2ban.log|*/ufw.log) echo security ;;
+        */cipi/*.log) echo admin ;;
+        */cipi-apps/*/nginx-*.log|*/nginx/*.log) echo http ;;
+        *) echo apps ;;
+    esac
+}
+
+# {class: {configured, effective, file}} — what is asked and what logrotate does.
+_cmp_retention_json() {
+    local c f out="{}" eff
+    for c in security admin http apps; do
+        f=$(_cmp_retention_file "$c")
+        eff=$(_cmp_rule_days "$f")
+        out=$(jq -c --arg c "$c" --arg f "$f" --argjson conf "$(log_retention_days "$c")" \
+            --arg eff "$eff" --argjson exists "$([[ -f "$f" ]] && echo true || echo false)" \
+            '. + {($c): {configured: $conf, effective: (if $eff == "" then null else ($eff | tonumber) end), file: $f, exists: $exists}}' <<<"$out")
+    done
+    echo "$out"
+}
+
+# ── Log seal (lib/cipi-log-seal.sh) ───────────────────────────
+
+[[ -z "${CMP_SEAL_LEDGER:-}" ]] && CMP_SEAL_LEDGER="${CIPI_LOG}/log-seal.jsonl"
+[[ -z "${CMP_VAR_LOG:-}" ]] && CMP_VAR_LOG="${CIPI_VAR_LOG:-/var/log}"
+
+# The same files cipi-log-seal seals.
+_cmp_seal_candidates() {
+    local f
+    shopt -s nullglob
+    for f in "${CMP_VAR_LOG}"/auth.log[.-]*.gz "${CIPI_LOG}"/*.log[.-]*.gz \
+             "${CMP_VAR_LOG}"/fail2ban.log[.-]*.gz "${CMP_VAR_LOG}"/ufw.log[.-]*.gz \
+             "${CMP_VAR_LOG}"/cipi-apps/*/deploy.log[.-]*.gz; do
+        [[ -f "$f" && ! -L "$f" ]] && printf '%s\n' "$f"
+    done
+    shopt -u nullglob
+}
+
+# JSON: chain, records, ok, expired, missing[], unsealed[], cron.
+_cmp_seal_verify_json() {
+    local ledger="$CMP_SEAL_LEDGER" now f sum chain="none" records=0
+    now=$(date +%s)
+    local cron=false
+    [[ -f /etc/cron.d/cipi-log-seal ]] && cron=true
+    if [[ ! -f "$ledger" ]]; then
+        jq -n --argjson cron "$cron" '{installed: false, cron: $cron, chain: "none", records: 0, ok: 0, expired: 0, missing: [], unsealed: []}'
+        return 0
+    fi
+    chain=$(_cmp_ledger_verify "$ledger")
+    records=$(grep -c . "$ledger" 2>/dev/null || true); [[ "$records" =~ ^[0-9]+$ ]] || records=0
+    declare -A cur=() seen=()
+    while IFS= read -r f; do
+        sum=$(sha256sum -- "$f" 2>/dev/null | awk '{print $1}') || continue
+        [[ -n "$sum" ]] && cur["$sum"]="$f"
+    done < <(_cmp_seal_candidates)
+    local ok=0 expired=0 missing="[]" unsealed="[]" sha log file mtime ts days
+    declare -A keep=()
+    while IFS=$'\t' read -r sha log file mtime ts; do
+        [[ -z "$sha" ]] && continue
+        seen["$sha"]=1
+        if [[ -n "${cur[$sha]:-}" ]]; then ok=$((ok + 1)); continue; fi
+        local cls; cls=$(_cmp_log_class "$log")
+        if [[ -z "${keep[$cls]:-}" ]]; then
+            keep["$cls"]=$(_cmp_rule_days "$(_cmp_retention_file "$cls")")
+            [[ -n "${keep[$cls]}" ]] || keep["$cls"]=$(log_retention_days "$cls")
+        fi
+        days="${keep[$cls]}"
+        [[ "$mtime" =~ ^[0-9]+$ ]] || mtime=0
+        if (( now - mtime > (days - 2) * 86400 )); then
+            expired=$((expired + 1))
+        else
+            missing=$(jq -c --arg f "$file" --arg s "$sha" --arg t "$ts" --arg l "$log" \
+                '. + [{file: $f, sha256: $s, sealed_at: $t, log: $l}]' <<<"$missing")
+        fi
+    done < <(jq -r '[.sha256 // "", .log // "", .file // "", (.mtime // 0 | tostring), .ts // ""] | @tsv' "$ledger" 2>/dev/null)
+    for sum in "${!cur[@]}"; do
+        [[ -n "${seen[$sum]:-}" ]] && continue
+        f="${cur[$sum]}"
+        (( now - $(stat -c %Y -- "$f" 2>/dev/null || echo "$now") > 3 * 86400 )) || continue
+        unsealed=$(jq -c --arg f "$f" '. + [$f]' <<<"$unsealed")
+    done
+    jq -n --argjson cron "$cron" --arg chain "$chain" --argjson records "$records" --argjson ok "$ok" \
+        --argjson expired "$expired" --argjson missing "$missing" --argjson unsealed "$unsealed" \
+        '{installed: true, cron: $cron, chain: $chain, records: $records, ok: $ok, expired: $expired,
+          missing: $missing, unsealed: ($unsealed | sort)}'
+}
+
+# ── The audit trail of administrative actions ─────────────────
+# /var/log/cipi/audit.log: what rsyslog copies there (30-cipi-audit.conf) of
+# the panel API's records (cipi-api), every deploy (cipi-deploy) and the seal
+# (cipi-log-seal). Root's; www-data, which runs the API, cannot change it.
+
+[[ -z "${CMP_AUDIT_LOG:-}" ]] && CMP_AUDIT_LOG="${CIPI_LOG}/audit.log"
+[[ -z "${CMP_RSYSLOG_AUDIT:-}" ]] && CMP_RSYSLOG_AUDIT="/etc/rsyslog.d/30-cipi-audit.conf"
+
+# The JSON records of one tag in audit.log (and its rotations), one a line,
+# at or after <since> (UTC ISO).
+_cmp_audit_records() {   # <tag> <since-utc-iso> [until-utc-iso]
+    local tag="$1" since="$2" until="${3:-9999}" f
+    shopt -s nullglob
+    for f in "${CMP_AUDIT_LOG}"[.-]*.gz "${CMP_AUDIT_LOG}".[0-9] "${CMP_AUDIT_LOG}"; do
+        [[ -f "$f" ]] || continue
+        if [[ "$f" == *.gz ]]; then zcat -- "$f" 2>/dev/null; else cat -- "$f" 2>/dev/null; fi
+    done | grep -F " ${tag}" | grep -F '{' | sed 's/^[^{]*//' \
+        | jq -c --arg s "$since" --arg u "$until" 'select(type == "object" and (.ts // "") >= $s and (.ts // "") <= $u)' 2>/dev/null || true
+    shopt -u nullglob
+}
+
+_cmp_check_admin_audit() {
+    local days="${CMP_DAYS:-90}" since status=pass detail=""
+    since=$(date -u -d "-${days} days" '+%Y-%m-%dT%H:%M:%SZ')
+    _cmp_add detail "Period: last ${days} days"
+    # Every root command: Cipi's own log of what it did, and sudo in auth.log.
+    if [[ -f "${CIPI_LOG}/cipi.log" ]]; then
+        _cmp_add detail "Cipi's actions: ${CIPI_LOG}/cipi.log ($(wc -l < "${CIPI_LOG}/cipi.log") line(s)); sudo and SSH logins: auth.log"
+    else
+        status=warn; _cmp_add detail "${CIPI_LOG}/cipi.log not found"
+    fi
+    if [[ -f "$CMP_RSYSLOG_AUDIT" ]]; then
+        _cmp_add detail "rsyslog keeps a root copy of the panel's and the deploys' records: ${CMP_AUDIT_LOG}"
+    else
+        status=$(_cmp_worse "$status" warn)
+        _cmp_add detail "No root copy of the audit trail (${CMP_RSYSLOG_AUDIT} missing): run cipi self-update"
+    fi
+
+    local root="${CIPI_API_ROOT:-/opt/cipi/api}"
+    if [[ ! -f "${root}/artisan" ]]; then
+        _cmp_add detail "Panel API not installed: every change is a root command (cipi.log, auth.log)"
+        _cmp_result "$status" "administrative actions recorded (CLI only)" "$detail"
+        return 0
+    fi
+    local sys rows db="" have_table=false
+    sys=$(_cmp_audit_records cipi-api "$since")
+    printf '%s\n' "$sys" | grep -v '^$' > "$(_cmp_ev api-audit-syslog.jsonl)" 2>/dev/null || true
+    local nsys=0; [[ -n "$sys" ]] && nsys=$(grep -c . <<<"$sys")
+    if db=$(_cmp_sqlite_path "$root") && [[ -f "$db" ]] \
+        && [[ -n "$(_cmp_sqlite_columns "$db" cipi_audit_log seq)" ]]; then
+        have_table=true
+    fi
+    if [[ "$have_table" != true ]]; then
+        status=$(_cmp_worse "$status" warn)
+        _cmp_add detail "The panel API keeps no audit trail of its own (cipi/api older than 1.57.0): update it — cipi api update"
+        _cmp_add detail "Root's copy has ${nsys} panel record(s) in the period"
+        _cmp_result "$status" "panel API without an audit trail" "$detail"
+        return 0
+    fi
+    local cut; cut=$(date -u -d "-${days} days" '+%Y-%m-%d %H:%M:%S')
+    rows=$(_cmp_sqlite_json "$db" "SELECT seq, created_at, method, path, status, token_name, ip FROM cipi_audit_log WHERE created_at >= '${cut}' ORDER BY seq") || rows="[]"
+    jq . <<<"$rows" > "$(_cmp_ev api-audit-db.json)" 2>/dev/null || true
+    local ndb; ndb=$(jq 'length' <<<"$rows" 2>/dev/null || echo 0)
+    _cmp_add detail "Panel API records in the period: ${ndb} in its database, ${nsys} in root's copy"
+    # Cross-check by sequence number: a record root saw that the panel's
+    # database no longer has was taken out of it.
+    if [[ "$nsys" -gt 0 && "$ndb" -gt 0 ]]; then
+        # Only where both windows overlap: the two clocks can cut the period
+        # a few seconds apart.
+        local gone extra dbseq
+        dbseq=$(jq -c '[.[].seq | numbers]' <<<"$rows")
+        gone=$(jq -s --argjson db "$dbseq" '
+            ($db | min) as $lo | ($db | max) as $hi
+            | [.[] | .seq | numbers | select(. >= $lo and . <= $hi)] - $db | length' <<<"$sys" 2>/dev/null || echo 0)
+        extra=$(jq -s --argjson db "$dbseq" '
+            [.[] | .seq | numbers] as $s | ($s | min) as $lo | ($s | max) as $hi
+            | [$db[] | select(. >= $lo and . <= $hi)] - $s | length' <<<"$sys" 2>/dev/null || echo 0)
+        if [[ "$gone" =~ ^[0-9]+$ ]] && (( gone > 0 )); then
+            status=fail
+            _cmp_add detail "${gone} record(s) in root's copy are missing from the panel's database (deleted?)"
+        fi
+        if [[ "$extra" =~ ^[0-9]+$ ]] && (( extra > 0 )); then
+            status=$(_cmp_worse "$status" warn)
+            _cmp_add detail "${extra} record(s) in the panel's database never reached root's copy (rsyslog down, or written by hand)"
+        fi
+    elif [[ "$ndb" -gt 0 && "$nsys" -eq 0 ]]; then
+        status=$(_cmp_worse "$status" warn)
+        _cmp_add detail "Root's copy has none of them: is rsyslog running with ${CMP_RSYSLOG_AUDIT}?"
+    fi
+    _cmp_add detail "Each record: the token (name), its address, the claimed panel user (X-Cipi-Actor), method, path, status, job"
+    local summary
+    case "$status" in
+        pass) summary="panel and CLI actions recorded, root's copy matches" ;;
+        warn) summary="administrative actions recorded, with gaps" ;;
+        *)    summary="the panel's audit trail was altered" ;;
+    esac
+    _cmp_result "$status" "$summary" "$detail"
+}
+
+_cmp_check_retention() {
+    local r status=pass detail="" c conf eff
+    r=$(_cmp_retention_json)
+    jq . <<<"$r" > "$(_cmp_ev retention.json)" 2>/dev/null || true
+    for c in security admin http apps; do
+        conf=$(jq -r --arg c "$c" '.[$c].configured' <<<"$r")
+        eff=$(jq -r --arg c "$c" '.[$c].effective // "none"' <<<"$r")
+        if [[ "$eff" == "none" ]]; then
+            if [[ "$c" == security || "$c" == admin ]]; then
+                status=$(_cmp_worse "$status" warn)
+                _cmp_add detail "${c}: no Cipi rule ($(jq -r --arg c "$c" '.[$c].file' <<<"$r")) — run cipi self-update"
+            fi
+            continue
+        fi
+        _cmp_add detail "${c}: kept ${eff} day(s)$([[ "$eff" != "$conf" ]] && echo " (policy: ${conf} — cipi compliance retention set to apply it)")"
+        if [[ "$c" == security || "$c" == admin ]] && (( eff < 180 )); then
+            status=fail
+            _cmp_add detail "  ${c} logs kept less than 6 months: the access logs of system administrators must be kept at least six months (Garante, 27/11/2008)"
+        fi
+    done
+    _cmp_add detail "NIS2 (Implementing Regulation 2024/2690, 3.2.5): logs kept for a predefined period, protected from changes — see log_integrity"
+    _cmp_add detail "GDPR storage limitation: web logs carry IP addresses — keep them no longer than needed (cipi compliance retention set --http=<days>)"
+    local summary
+    [[ "$status" == fail ]] && summary="administrator logs kept less than six months" \
+        || summary="security $(jq -r '.security.effective // "?"' <<<"$r")d, admin $(jq -r '.admin.effective // "?"' <<<"$r")d, http $(jq -r '.http.effective // "?"' <<<"$r")d, apps $(jq -r '.apps.effective // "?"' <<<"$r")d"
+    _cmp_result "$status" "$summary" "$detail"
+}
+
+_cmp_check_log_integrity() {
+    local v status=pass detail=""
+    v=$(_cmp_seal_verify_json)
+    jq . <<<"$v" > "$(_cmp_ev log-seal-verify.json)" 2>/dev/null || true
+    [[ -f "$CMP_SEAL_LEDGER" ]] && cp "$CMP_SEAL_LEDGER" "$(_cmp_ev log-seal.jsonl)" 2>/dev/null || true
+    if [[ "$(jq -r .installed <<<"$v")" != true ]]; then
+        _cmp_result warn "rotated logs are not sealed" "No seal ledger (${CMP_SEAL_LEDGER}). Run: cipi self-update, then cipi compliance seal"
+        return 0
+    fi
+    local chain; chain=$(jq -r .chain <<<"$v")
+    if [[ "$chain" == broken* ]]; then
+        status=fail; _cmp_add detail "Seal ledger chain BROKEN at record ${chain#broken }"
+    else
+        _cmp_add detail "Seal ledger: ${chain#ok } record(s), hash chain intact"
+    fi
+    local nmiss nuns
+    nmiss=$(jq '.missing | length' <<<"$v"); nuns=$(jq '.unsealed | length' <<<"$v")
+    _cmp_add detail "Sealed files still on disk and unchanged: $(jq .ok <<<"$v"); gone after their retention: $(jq .expired <<<"$v")"
+    if (( nmiss > 0 )); then
+        status=fail
+        _cmp_add detail "${nmiss} sealed file(s) changed or deleted before their retention ended:"$'\n'"$(jq -r '.missing[] | "  \(.file) (sealed \(.sealed_at))"' <<<"$v" | head -20)"
+    fi
+    if (( nuns > 0 )); then
+        status=$(_cmp_worse "$status" warn)
+        _cmp_add detail "${nuns} rotated log(s) older than 3 days not sealed: is /etc/cron.d/cipi-log-seal there?"
+    fi
+    [[ "$(jq -r .cron <<<"$v")" == true ]] || { status=$(_cmp_worse "$status" warn); _cmp_add detail "Daily seal not scheduled (/etc/cron.d/cipi-log-seal)"; }
+    _cmp_add detail "The head of the chain goes to syslog (cipi-log-seal) at every run: forwarded off the server, it pins every record before it."
+    local summary
+    case "$status" in
+        pass) summary="rotated logs sealed, none changed" ;;
+        warn) summary="rotated logs sealed, with gaps" ;;
+        *)    summary="sealed logs were changed or removed" ;;
+    esac
+    _cmp_result "$status" "$summary" "$detail"
+}
+
+_cmp_check_sbom() {
+    local apps app status=pass detail="" n=0 empty="" out
+    apps=$(vault_read apps.json 2>/dev/null | jq -r 'keys[]' 2>/dev/null || true)
+    if [[ -z "$apps" ]]; then
+        _cmp_result na "no apps on this server"
+        return 0
+    fi
+    declare -f app_sbom >/dev/null 2>&1 || source "${CIPI_LIB}/sbom.sh"
+    local evdir; evdir="$(_cmp_ev sbom)"
+    [[ "$evdir" == /dev/null/* ]] || mkdir -p "$evdir" 2>/dev/null || true
+    while IFS= read -r app; do
+        [[ -z "$app" ]] && continue
+        local c rc=0
+        c=$(_sbom_collect "$app" false 2>/dev/null) || rc=$?
+        if (( rc != 0 )) || [[ -z "$c" ]]; then
+            _cmp_add detail "${app}: no live release"
+            continue
+        fi
+        n=$((n + 1))
+        if [[ -d "$evdir" ]]; then
+            _sbom_cyclonedx "$c" > "${evdir}/${app}.cdx.json" 2>/dev/null || true
+        fi
+        out="${app}: $(jq -r '"\(.total) component(s)" + (if (.counts | length) > 0 then " (" + (.counts | to_entries | map("\(.key) \(.value)") | join(", ")) + ")" else "" end) + ", release \(.release)"' <<<"$c")"
+        _cmp_add detail "$out"
+        if [[ "$(jq .total <<<"$c")" -eq 0 && "$(app_kind "$app")" != custom ]]; then
+            status=$(_cmp_worse "$status" warn); empty="${empty}${empty:+, }${app}"
+        fi
+        while IFS= read -r w; do [[ -n "$w" ]] && _cmp_add detail "  ! ${w}"; done < <(jq -r '.warnings[]' <<<"$c")
+    done <<<"$apps"
+    _cmp_add detail "CycloneDX 1.6 of each app under evidence/sbom/. Any time: cipi app sbom <app> --format=cyclonedx|spdx"
+    (( n == 0 )) && { _cmp_result info "no app has a live release yet" "$detail"; return 0; }
+    local summary="SBOM of ${n} app(s)"
+    [[ -n "$empty" ]] && summary="${summary}; no lock file in: ${empty}"
+    _cmp_result "$status" "$summary" "$detail"
+}
+
+_cmp_check_residency() {
+    local p status=pass detail="" country zone bc z
+    p=$(_cmp_profile)
+    jq '{organisation, provider, country, backup_countries}' <<<"$p" > "$(_cmp_ev profile.json)" 2>/dev/null || true
+    country=$(jq -r '.country // ""' <<<"$p")
+    if [[ -z "$country" ]]; then
+        _cmp_result warn "where this server is has not been declared" \
+            "Cipi cannot tell a country from inside a VPS. Declare it: cipi compliance profile set --country=DE --provider=\"Hetzner Online GmbH\" --backup-country=DE"
+        return 0
+    fi
+    zone=$(_cmp_country_zone "$country")
+    _cmp_add detail "Server: ${country}$([[ -n "$(jq -r '.provider // ""' <<<"$p")" ]] && echo ", $(jq -r .provider <<<"$p")")"
+    case "$zone" in
+        eu)  _cmp_add detail "  in the EU" ;;
+        eea) _cmp_add detail "  in the EEA, outside the EU" ;;
+        *)   status=warn; _cmp_add detail "  outside the EU/EEA: a transfer under GDPR Chapter V; CADA level 1 (proposal) asks for processing in the EU" ;;
+    esac
+    local dests
+    dests=$(vault_read backup.json 2>/dev/null | jq -r '[.profiles // {} | .[] | select(.enabled != false) | (.destinations // ["s3"])[]] | unique | join(",")' 2>/dev/null || true)
+    bc=$(jq -r '(.backup_countries // []) | join(",")' <<<"$p")
+    if [[ -n "$dests" && "$dests" != "local" ]]; then
+        if [[ -z "$bc" ]]; then
+            status=$(_cmp_worse "$status" warn)
+            _cmp_add detail "Backups go off the server (${dests}) to a place not declared: cipi compliance profile set --backup-country=XX"
+        else
+            local c
+            for c in ${bc//,/ }; do
+                z=$(_cmp_country_zone "$c")
+                [[ "$z" == eu || "$z" == eea ]] || { status=$(_cmp_worse "$status" warn); _cmp_add detail "Backups in ${c}: outside the EU/EEA"; }
+            done
+            _cmp_add detail "Backups (${dests}): ${bc}"
+        fi
+    fi
+    _cmp_add detail "Declared by the operator (cipi compliance profile), not measured."
+    local summary
+    case "$status" in
+        pass) summary="server and backups declared in the EU/EEA (${country})" ;;
+        *)    summary="data location: outside the EU/EEA or undeclared" ;;
+    esac
+    _cmp_result "$status" "$summary" "$detail"
+}
+
+_cmp_check_incident() {
+    local p status=pass detail="" nis2 contact authority
+    p=$(_cmp_profile)
+    nis2=$(jq -r '.nis2 // "unknown"' <<<"$p")
+    contact=$(jq -r '.contact // ""' <<<"$p"); authority=$(jq -r '.authority // ""' <<<"$p")
+    _cmp_add detail "NIS2 classification declared: ${nis2}"
+    if [[ -z "$contact" ]]; then
+        status=warn; _cmp_add detail "No security contact: cipi compliance profile set --contact=security@example.com"
+    else
+        _cmp_add detail "Security contact: ${contact}"
+    fi
+    if [[ "$nis2" == essential || "$nis2" == important ]]; then
+        if [[ -z "$authority" ]]; then
+            status=warn; _cmp_add detail "No CSIRT / authority recorded (Italy: CSIRT Italia, through the ACN portal): cipi compliance profile set --authority=\"…\""
+        else
+            _cmp_add detail "Notify: ${authority}"
+        fi
+        _cmp_add detail "NIS2 Art. 23: early warning within 24 hours of becoming aware of a significant incident, notification within 72 hours, final report within one month"
+    fi
+    _cmp_add detail "Personal data breach (GDPR Art. 33): the supervisory authority within 72 hours — by the controller; a processor tells the controller without undue delay"
+    _cmp_add detail "What happened, in one timeline (logins, sudo, Cipi, the panel, deploys, bans): cipi compliance timeline --from=… --aware=…"
+    local smtp=false ch=0
+    [[ "$(vault_read smtp.json 2>/dev/null | jq -r '.enabled // false' 2>/dev/null)" == "true" ]] && smtp=true
+    ch=$(vault_read alerts.json 2>/dev/null | jq '[.channels // [] | .[] | select(.enabled != false)] | length' 2>/dev/null || echo 0)
+    if [[ "$smtp" != true && "${ch:-0}" -eq 0 ]]; then
+        status=$(_cmp_worse "$status" warn); _cmp_add detail "No alert reaches anyone: cipi notification add …"
+    fi
+    local summary
+    [[ "$status" == pass ]] && summary="contact, authority and alerts in place" || summary="incident reporting: contacts or alerts missing"
+    _cmp_result "$status" "$summary" "$detail"
+}
+
+# ── NIS2 coverage and CADA, for report.md ─────────────────────
+
+_cmp_nis2_letters() {
+    cat <<'EOF'
+a|Risk analysis and information system security policies
+b|Incident handling
+c|Business continuity: backups, disaster recovery, crisis management
+d|Supply chain security
+e|Security in acquisition, development and maintenance, vulnerability handling
+f|Assessing the effectiveness of the measures
+g|Basic cyber hygiene and training
+h|Cryptography and encryption
+i|Human resources security, access control, asset management
+j|Multi-factor authentication, secured communications
+EOF
+}
+
+_cmp_render_nis2_md() {   # <report.json>
+    local rep="$1" l t ctl worst
+    echo ""
+    echo "## NIS2 — Article 21(2) measures"
+    echo ""
+    echo "Directive (EU) 2022/2555; for cloud, data centre and managed service providers the technical requirements are in the Annex of Implementing Regulation (EU) 2024/2690 (column *IR 2024/2690*). In Italy: D.Lgs. 138/2024 and the ACN determinations on basic measures."
+    echo ""
+    echo "| Measure | | Controls on this server | Result |"
+    echo "|---|---|---|---|"
+    while IFS='|' read -r l t; do
+        ctl=$(jq -r --arg l "$l" '[.controls[] | select((.nis2 // []) | index($l)) | .id] | join(", ")' "$rep")
+        worst=$(jq -r --arg l "$l" '[.controls[] | select((.nis2 // []) | index($l)) | .status]
+            | if index("fail") then "❌ FAIL" elif index("warn") then "⚠️ WARN" elif index("pass") then "✅ PASS" elif length > 0 then "ℹ️ INFO" else "" end' "$rep")
+        case "$l" in
+            a|g) [[ -z "$ctl" ]] && { ctl="organisational — not on a server"; worst="➖"; } ;;
+            f)   [[ -z "$ctl" ]] && { ctl="this report, run periodically, is part of the evidence"; worst="➖"; } ;;
+        esac
+        echo "| 21(2)(${l}) | ${t} | ${ctl:-—} | ${worst:-—} |"
+    done < <(_cmp_nis2_letters)
+    echo "| Art. 23 | Reporting obligations | $(jq -r '[.controls[] | select((.nis2 // []) | index("23")) | .id] | join(", ")' "$rep") | |"
+}
+
+_cmp_render_cada_md() {   # <report.json>
+    local rep="$1" res sb
+    res=$(jq -r '[.controls[] | select(.id == "residency")][0].status // "na"' "$rep")
+    sb=$(jq -r '[.controls[] | select(.id == "sbom")][0].status // "na"' "$rep")
+    echo ""
+    echo "## CADA — Cloud and AI Development Act (proposal)"
+    echo ""
+    echo "> COM(2026) 502, presented by the Commission on 3 June 2026: **a proposal, not law** — nothing below is an obligation today, and the levels may change in Parliament and Council. Its \"Union assurance levels\" are meant for public procurement: a provider selling to public bodies (and, through them, to NIS2 sectors) would have to show its level."
+    echo ""
+    echo "| Level (proposal) | What it asks | What this server shows |"
+    echo "|---|---|---|"
+    echo "| 1 | Processing and storage on EU infrastructure; transparency on subcontracting and data flows | residency: ${res}; provider and backup locations in the profile |"
+    echo "| 2 | Operations from the EU, cybersecurity certification of the service, audit of third-party code, SBOM | sbom: ${sb}; certification and audits are the provider's |"
+    echo "| 3–4 | EU ownership and control, high European certification | the provider's corporate structure — not a server setting |"
+}
+
 # ── Runner ─────────────────────────────────────────────────────
 
 # _cmp_run_all <evidence-root> — every control, JSON array on stdout.
 _cmp_run_all() {
     local ev_root="$1" results="[]"
-    local id title iso soc out status summary detail files
-    while IFS='|' read -r id title iso soc; do
+    local id title iso soc nis2 ir out status summary detail files
+    while IFS='|' read -r id title iso soc nis2 ir; do
         [[ -z "$id" ]] && continue
         mkdir -p "${ev_root}/${id}"
         out=$(CMP_EV="${ev_root}/${id}" "_cmp_check_${id}" 2>/dev/null) \
@@ -1072,8 +1565,10 @@ _cmp_run_all() {
         summary=$(jq -r '.summary // ""' <<<"$out")
         detail=$(jq -r '.detail // ""' <<<"$out")
         results=$(jq -c --arg id "$id" --arg t "$title" --arg iso "$iso" --arg soc "$soc" \
+            --arg nis2 "$nis2" --arg ir "$ir" \
             --arg s "$status" --arg m "$summary" --arg d "$detail" --argjson f "$files" \
             '. + [{id:$id, title:$t, iso27001:($iso | split(", ")), soc2:($soc | split(", ")),
+                   nis2:($nis2 | split(", ")), ir2690:($ir | split(", ")),
                    status:$s, summary:$m, detail:$d, evidence:$f}]' <<<"$results")
     done < <(_cmp_catalog)
     echo "$results"
@@ -1091,12 +1586,14 @@ _cmp_meta_json() {
         --arg by "${SUDO_USER:-$(id -un)}" \
         --arg mid "$(cat /etc/machine-id 2>/dev/null || echo unknown)" \
         --argjson days "$days" \
+        --argjson profile "$(_cmp_profile)" \
         '{generator:"cipi compliance report", cipi_version:$cipi, hostname:$host, fqdn:$fqdn,
-          machine_id:$mid, os:$os, kernel:$kernel, generated_at:$at, generated_by:$by, period_days:$days}'
+          machine_id:$mid, os:$os, kernel:$kernel, generated_at:$at, generated_by:$by, period_days:$days,
+          profile:$profile}'
 }
 
 _cmp_disclaimer() {
-    echo "Automated technical evidence for one server, collected read-only by Cipi. It supports — it does not replace — an ISO/IEC 27001 or SOC 2 audit: organisational controls (policies, risk assessment, HR, suppliers, incident response) are out of scope. Control mappings are indicative."
+    echo "Automated technical evidence for one server, collected read-only by Cipi. It supports — it does not replace — an ISO/IEC 27001 or SOC 2 audit, or the assessment of the NIS2 measures: organisational controls (policies, risk assessment, HR, suppliers, incident response, training) are out of scope. Control mappings are indicative."
 }
 
 _cmp_render_md() {
@@ -1112,6 +1609,9 @@ _cmp_render_md() {
         "| Cipi | v\(.meta.cipi_version) |",
         "| Generated | \(.meta.generated_at) by \(.meta.generated_by) |",
         "| Change / log period | last \(.meta.period_days) days |",
+        (if (.meta.profile.organisation // "") != "" then "| Organisation | \(.meta.profile.organisation) |" else empty end),
+        (if (.meta.profile.provider // "") != "" or (.meta.profile.country // "") != "" then "| Hosting | \(.meta.profile.provider // "—") (\(.meta.profile.country // "?")) |" else empty end),
+        (if (.meta.profile.nis2 // "") != "" then "| NIS2 | \(.meta.profile.nis2) |" else empty end),
         "",
         "> \($disc)",
         "",
@@ -1119,9 +1619,9 @@ _cmp_render_md() {
         "",
         "**\(.summary.pass) pass · \(.summary.warn) warn · \(.summary.fail) fail · \(.summary.info) info · \(.summary.na) n/a**",
         "",
-        "| Control | ISO 27001:2022 | SOC 2 | Result | Finding |",
-        "|---|---|---|---|---|",
-        (.controls[] | "| \(.title) | \(.iso27001 | join(", ")) | \(.soc2 | join(", ")) | \(.status | icon) | \(.summary | gsub("\\|"; "\\|")) |"),
+        "| Control | ISO 27001:2022 | SOC 2 | NIS2 21(2) | IR 2024/2690 | Result | Finding |",
+        "|---|---|---|---|---|---|---|",
+        (.controls[] | "| \(.title) | \(.iso27001 | join(", ")) | \(.soc2 | join(", ")) | \((.nis2 // []) | map(if . == "23" then "Art. 23" else "(" + . + ")" end) | join(" ")) | \((.ir2690 // []) | join(", ")) | \(.status | icon) | \(.summary | gsub("\\|"; "\\|")) |"),
         "",
         "## Controls",
         (.controls[] |
@@ -1131,6 +1631,7 @@ _cmp_render_md() {
             "- **ID:** `\(.id)`",
             "- **ISO/IEC 27001:2022 Annex A:** \(.iso27001 | join(", "))",
             "- **SOC 2 TSC:** \(.soc2 | join(", "))",
+            "- **NIS2:** \((.nis2 // []) | map(if . == "23" then "Art. 23" else "Art. 21(2)(" + . + ")" end) | join(", ")) — **IR 2024/2690 Annex:** \((.ir2690 // []) | join(", "))",
             "- **Finding:** \(.summary)",
             (if .detail != "" then "", "```", .detail, "```" else empty end),
             (if (.evidence | length) > 0 then "", "Evidence:", "", (.evidence[] | "- `\(.)`") else empty end)
@@ -1140,6 +1641,8 @@ _cmp_render_md() {
         "",
         "Integrity: `sha256sum -c SHA256SUMS` inside the report directory. Record the archive SHA-256 outside this server to make later tampering evident."
     ' "$report"
+    _cmp_render_nis2_md "$report"
+    _cmp_render_cada_md "$report"
 }
 
 _cmp_status_icon() {
@@ -1160,7 +1663,7 @@ _cmp_print_table() {
         id=$(jq -r '.id' <<<"$row")
         status=$(jq -r '.status' <<<"$row")
         summary=$(jq -r '.summary' <<<"$row")
-        printf "  %b %-11s %-5s %s\n" "$(_cmp_status_icon "$status")" "$id" "$status" "${DIM}${summary}${NC}"
+        printf "  %b %-13s %-5s %s\n" "$(_cmp_status_icon "$status")" "$id" "$status" "${DIM}${summary}${NC}"
     done < <(jq -c '.[]' <<<"$results")
 }
 
@@ -1292,17 +1795,34 @@ _cmp_list_cmd() {
 _cmp_controls_cmd() {
     parse_args "$@"
     if [[ "${ARG_json:-}" == "true" ]]; then
-        _cmp_catalog | jq -R 'split("|") | {id:.[0], title:.[1], iso27001:(.[2] | split(", ")), soc2:(.[3] | split(", "))}' | jq -s '{controls:.}'
+        _cmp_catalog | jq -R 'split("|") | {id:.[0], title:.[1], iso27001:(.[2] | split(", ")), soc2:(.[3] | split(", ")),
+            nis2:(.[4] | split(", ")), ir2690:(.[5] | split(", "))}' | jq -s '{controls:.}'
         return 0
     fi
-    echo -e "\n${BOLD}Compliance controls${NC} ${DIM}— ISO/IEC 27001:2022 Annex A · SOC 2 TSC${NC}"
+    local fw="${ARG_framework:-iso27001}"
+    case "$fw" in
+        iso27001|iso|soc2) fw=iso27001 ;;
+        nis2|nis)          fw=nis2 ;;
+        *) error "--framework: iso27001 (with SOC 2) or nis2"; exit 1 ;;
+    esac
+    if [[ "$fw" == nis2 ]]; then
+        echo -e "\n${BOLD}Compliance controls${NC} ${DIM}— NIS2 Art. 21(2) · Implementing Regulation (EU) 2024/2690, Annex${NC}"
+    else
+        echo -e "\n${BOLD}Compliance controls${NC} ${DIM}— ISO/IEC 27001:2022 Annex A · SOC 2 TSC${NC}"
+    fi
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    local id title iso soc
-    while IFS='|' read -r id title iso soc; do
+    local id title iso soc nis2 ir
+    while IFS='|' read -r id title iso soc nis2 ir; do
         [[ -z "$id" ]] && continue
-        printf "  ${CYAN}%-11s${NC} %-38s ${DIM}%-22s %s${NC}\n" "$id" "$title" "$iso" "$soc"
+        if [[ "$fw" == nis2 ]]; then
+            printf "  ${CYAN}%-13s${NC} %-40s ${DIM}%-16s %s${NC}\n" "$id" "$title" "$(sed -E 's/(^|, )([a-j])/\1(\2)/g; s/(^|, )23/\1Art.23/' <<<"$nis2")" "$ir"
+        else
+            printf "  ${CYAN}%-13s${NC} %-40s ${DIM}%-22s %s${NC}\n" "$id" "$title" "$iso" "$soc"
+        fi
     done < <(_cmp_catalog)
-    echo -e "\n  ${DIM}Mappings are indicative; the auditor decides what evidence satisfies a control.${NC}\n"
+    echo -e "\n  ${DIM}Mappings are indicative; the auditor decides what evidence satisfies a control.${NC}"
+    [[ "$fw" == nis2 ]] || echo -e "  ${DIM}NIS2 and its Implementing Regulation: cipi compliance controls --framework=nis2${NC}"
+    echo ""
 }
 
 compliance_command() {
@@ -1317,9 +1837,21 @@ compliance_command() {
         report)        _cmp_report_cmd "$@" ;;
         list|ls)       _cmp_list_cmd "$@" ;;
         controls)      _cmp_controls_cmd "$@" ;;
+        # What writes — the profile, the retention, the seal, a timeline
+        # bundle — is in compliance-admin.sh: every check here is read-only.
+        profile|retention|seal|timeline)
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/compliance-admin.sh"
+            case "$sub" in
+                profile)   _cmp_profile_cmd "$@" ;;
+                retention) _cmp_retention_cmd "$@" ;;
+                seal)      _cmp_seal_cmd "$@" ;;
+                timeline)  _cmp_timeline_cmd "$@" ;;
+            esac ;;
         *)
-            error "Use: check report list controls"
+            error "Use: check report list controls profile retention seal timeline"
             echo -e "  ${DIM}cipi compliance report [--days=90] [--out=/path] [--no-archive] [--json]${NC}"
+            echo -e "  ${DIM}cipi compliance timeline --from=<time> [--to=<time>] [--aware=<time>] [--app=] [--json] [--out=/path]${NC}"
             exit 1
             ;;
     esac

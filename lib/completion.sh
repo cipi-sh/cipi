@@ -417,7 +417,7 @@ _cipi_complete() {
             esac ;;
 
         firewall) [[ $pos -eq 1 ]] && sub="status list allow deny remove block unblock attempts" ;;
-        ban)      [[ $pos -eq 1 ]] && sub="list unban" ;;
+        ban)      [[ $pos -eq 1 ]] && sub="list check lift unban" ;;
 
         crowdsec)
             case $pos in

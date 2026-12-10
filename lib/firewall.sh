@@ -567,11 +567,15 @@ _firewall_f2b_json() {
     n="${live:-${custom:-$FIREWALL_ATTEMPTS_DEFAULT}}"
     findtime=$(_firewall_f2b_get findtime) || findtime=""
     bantime=$(_firewall_f2b_get bantime) || bantime=""
+    local bmap='{}' nb
     if [[ "$running" == "true" ]]; then
+        # Each ban with what is left of it (lib/ban.sh: fail2ban's --with-time).
+        declare -f _ban_jail_json >/dev/null 2>&1 || source "${CIPI_LIB}/ban.sh"
         list=$(fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*//p' | tr ',' ' ') || list=""
         for jail in $list; do
             [[ "$jail" =~ ^[A-Za-z0-9_.-]+$ ]] || continue
             st=$(fail2ban-client status "$jail" 2>/dev/null) || continue
+            nb=$(jq -c --arg j "$jail" --argjson b "$(_ban_jail_json "$jail" 2>/dev/null || echo '[]')" '. + {($j): $b}' <<< "$bmap" 2>/dev/null) && bmap="$nb"
             rows+="${jail}"$'\t'"$(sed -n '/Currently banned:/{s/.*Currently banned:[[:space:]]*\([0-9]*\).*/\1/p;q}' <<< "$st")"
             rows+=$'\t'"$(sed -n '/Total banned:/{s/.*Total banned:[[:space:]]*\([0-9]*\).*/\1/p;q}' <<< "$st")"
             rows+=$'\t'"$(sed -n '/Currently failed:/{s/.*Currently failed:[[:space:]]*\([0-9]*\).*/\1/p;q}' <<< "$st")"
@@ -581,7 +585,7 @@ _firewall_f2b_json() {
     jq -R -s -c \
         --argjson installed "$installed" --argjson running "$running" \
         --arg n "$n" --arg default "$FIREWALL_ATTEMPTS_DEFAULT" --arg custom "$custom" --arg live "$live" \
-        --arg findtime "$findtime" --arg bantime "$bantime" '
+        --arg findtime "$findtime" --arg bantime "$bantime" --argjson bmap "$bmap" '
         def num: if . == null or . == "" then null else tonumber end;
         { installed: $installed, running: $running,
           attempts: ($n | num), attempts_default: ($default | num), attempts_custom: ($custom | num),
@@ -589,7 +593,8 @@ _firewall_f2b_json() {
           findtime: ($findtime | num), bantime: ($bantime | num),
           jails: [ split("\n")[] | select(length > 0) | split("\t") as $f
                    | { jail: $f[0], banned: (($f[4] // "") | split(" ") | map(select(length > 0))),
-                       count: (($f[1] | num) // 0), total: (($f[2] | num) // 0), failed: (($f[3] | num) // 0) } ] }
+                       count: (($f[1] | num) // 0), total: (($f[2] | num) // 0), failed: (($f[3] | num) // 0),
+                       repeat_offenders: ($f[0] == "recidive"), bans: ($bmap[$f[0]] // []) } ] }
     ' <<< "$rows"
 }
 
@@ -686,7 +691,7 @@ EOF
         success "${shown} failed SSH login(s) now ban the address"
     fi
     if [[ "$n" == "1" ]]; then
-        warn "One mistyped password bans its owner too — unban with: cipi ban unban <IP>"
+        warn "One mistyped password bans its owner too — lift it with: cipi ban lift <IP>"
     fi
 }
 

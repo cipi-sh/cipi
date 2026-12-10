@@ -9,7 +9,8 @@
 # `logs` and `eject` to read; `setup`, `enable`, `disable`, `deploy`,
 # `env sync`, `cutover` and `failback`. `serverless run` (artisan on Lambda)
 # and `serverless uninstall` stay the server's: not here, and uninstall
-# refuses www-data too.
+# refuses www-data too. It also adds `ban lift` (one source with --from, a
+# jail or crowdsec; `ban unban` stays, the same command) and `ban check`.
 #
 # 5.30.0 adds `audit` (read-only: the ledger of what was changed through cipi
 # — over SSH, by cron, by the panel itself — and the check of its chain; the
@@ -457,6 +458,8 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi firewall unblock *, \
                                /usr/local/bin/cipi firewall attempts *, \
                                /usr/local/bin/cipi ban unban *, \
+                               /usr/local/bin/cipi ban lift *, \
+                               /usr/local/bin/cipi ban check *, \
                                /usr/local/bin/cipi crowdsec enable, \
                                /usr/local/bin/cipi crowdsec enable *, \
                                /usr/local/bin/cipi crowdsec disable --force, \

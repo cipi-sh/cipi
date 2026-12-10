@@ -237,7 +237,8 @@ grep -q 'cipi-agent-public:/cipi/' "$V" && grep -q 'location ^~ /cipi/ {' "$V" &
 awk '/location \^~ \/cipi\/ \{/,/^    \}/' "$V" > "${TMP}/loc"
 grep -q 'auth_basic off;' "${TMP}/loc" && grep -q 'rewrite ^ /index.php break;' "${TMP}/loc" && ! grep -q 'auth_basic_user_file' "${TMP}/loc" \
     && pass "the agent location has no basic auth and stays in place" || fail "agent location body: $(cat "${TMP}/loc")"
-[[ "$(grep -c 'auth_basic_user_file' "$V")" == 2 ]] && pass "the rest of the app is still protected" || fail "other locations"
+# 3: location /, PHP, and Vite's build (5.30.0, #618).
+[[ "$(grep -c 'auth_basic_user_file' "$V")" == 3 ]] && pass "the rest of the app is still protected" || fail "other locations"
 grep -q '^    location / {' "$V" && pass "next location on its own line" || fail "newline after agent block"
 [[ "$(ba '_basicauth_agent_in_vhost shop1')" == "cipi" ]] && pass "the deploy check reads the marker" || fail "marker"
 ba 'app_set shop1 basic_auth_agent protected; _create_nginx_vhost_http shop1 shop.test 8.4'

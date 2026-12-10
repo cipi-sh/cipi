@@ -1660,15 +1660,12 @@ _sync_push() {
     echo "────────────────────────────────────────────────"
     _sync_export "${app_args[@]}" "${export_flags[@]}" 2>&1
 
-    # Find the archive (use path from export when available, else glob)
-    local archive
-    if [[ -n "${_SYNC_LAST_ARCHIVE:-}" && -f "${_SYNC_LAST_ARCHIVE}" ]]; then
-        archive="$_SYNC_LAST_ARCHIVE"
-        _SYNC_LAST_ARCHIVE=""
-    else
-        archive=$(ls -t /tmp/cipi-sync-*.tar.gz.enc /tmp/cipi-sync-*.tar.gz 2>/dev/null | head -1)
-    fi
-    [[ -z "$archive" || ! -f "$archive" ]] && { error "Export archive not found"; exit 1; }
+    # The archive this export wrote, and no other. There was a fallback, the
+    # newest /tmp/cipi-sync-*.tar.gz(.enc): a file any local user can put in
+    # /tmp, which would have been sent to the target and imported there as root.
+    local archive="${_SYNC_LAST_ARCHIVE:-}"
+    _SYNC_LAST_ARCHIVE=""
+    [[ -n "$archive" && -f "$archive" && ! -L "$archive" ]] || { error "Export archive not found"; exit 1; }
 
     local archive_name; archive_name=$(basename "$archive")
     local archive_sz; archive_sz=$(du -h "$archive" | cut -f1)

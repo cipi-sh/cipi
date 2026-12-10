@@ -16,6 +16,9 @@ if [[ -z "${CIPI_LOG:-}" ]]; then
 fi
 
 source "${CIPI_LIB}/vault.sh"
+# What was changed through cipi, by whom, from where: actions.jsonl (5.30.0).
+# shellcheck source=lib/actions-ledger.sh
+[[ -f "${CIPI_LIB}/actions-ledger.sh" ]] && source "${CIPI_LIB}/actions-ledger.sh"
 
 info()    { echo -e "${GREEN}[INFO]${NC} $*"; }
 warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
@@ -26,6 +29,10 @@ step()    { echo -e "${CYAN}→${NC} $*"; }
 log_action() {
     mkdir -p "${CIPI_LOG}"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "${CIPI_LOG}/cipi.log"
+    # The same, as a record of the ledger: who, from where, which command.
+    if declare -F _cipi_audit_record >/dev/null; then
+        { _cipi_audit_record "$*"; } 2>/dev/null || true
+    fi
 }
 
 log_event() {
@@ -1725,7 +1732,8 @@ _update_apps_public() {
             ssl_dns_provider, backup_profiles, search, databases, page_cache,
             runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports, node_shared_dirs, shared_dirs, node_switch,
             framework,
-            preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on")
+            preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on"),
+            aws: ((.aws // null) | if . == null then null else {user, key_id, mail, storage} end)
         })
     ' > "${CIPI_CONFIG}/apps-public.json" 2>/dev/null || return 0
     _cipi_safe_chmod 640 "${CIPI_CONFIG}/apps-public.json"

@@ -266,12 +266,19 @@ _cmp_tl_auth() {   # <from> <to>
 }
 
 _cmp_tl_cipi() {
-    local f
+    local f upto=""
+    # From the first record of the ledger of actions on, cipi.log says the same
+    # with less (no who, no from where): the ledger is read instead.
+    if [[ -s "${CIPI_LOG}/actions.jsonl" ]]; then
+        upto=$(head -n 1 "${CIPI_LOG}/actions.jsonl" | jq -r '.ts // empty' 2>/dev/null || true)
+        [[ -n "$upto" ]] && upto=$(date -d "$upto" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true)
+    fi
     for f in "${CIPI_LOG}/cipi.log" "${CIPI_LOG}/events.log"; do
         [[ -f "$f" ]] || continue
-        awk -v src="$(basename "$f")" '
+        awk -v src="$(basename "$f")" -v upto="$upto" '
             /^\[[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\]/ {
                 ts = substr($0, 2, 19); msg = substr($0, 23); ip = ""; actor = ""
+                if (src == "cipi.log" && upto != "" && ts >= upto) next
                 if (src == "events.log" && match(msg, /^\[[^]]*\]/)) { ip = substr(msg, 2, RLENGTH - 2); msg = substr(msg, RLENGTH + 2)
                     if (match(msg, /^\[key:[^]]*\]/)) { actor = substr(msg, 6, RLENGTH - 6); msg = substr(msg, RLENGTH + 2) } }
                 app = ""; if (match(msg, /app=[a-z][a-z0-9]+/)) app = substr(msg, RSTART + 4, RLENGTH - 4)
@@ -341,9 +348,18 @@ _cmp_timeline_cmd() {
                actor: ((.operator // "") + (if (.claimed.actor // "") != "" then " / " + .claimed.actor + " (claimed)" else "" end)),
                ip: (.ip // ""), app, summary: (.event + " " + (.release // "") + (if (.commit // "") != "" then " " + .commit[0:12] else "" end) + " (" + (.origin // "") + ")")})' \
         "${CIPI_LOG}/deploys.jsonl" 2>/dev/null) || dep='[]'
-    [[ -n "$ev" ]] || ev='[]'; [[ -n "$api" ]] || api='[]'; [[ -n "$dep" ]] || dep='[]'
+    # The ledger of actions: every change made through cipi, with who and from where.
+    local act='[]'
+    [[ -f "${CIPI_LOG}/actions.jsonl" ]] && act=$(jq -s -c --arg f "$fiso" --arg t "$tiso" --arg app "$app" '
+        map(select(type == "object" and (.ts // "") >= $f and (.ts // "") <= $t and ($app == "" or (.app // "") == $app))
+            | {epoch: (.ts | fromdateiso8601? // 0), ts, source: "actions.jsonl", category: "cipi",
+               actor: ((.operator // "") + (if (.key // "") != "" then " (" + .key + ")" elif (.sudo_user // "") != "" then " / " + .sudo_user else "" end)),
+               ip: (.ip // ""), app: (.app // ""),
+               summary: ((.action // "") + "  [" + (.command // "") + ", " + (.origin // "") + "]")})' \
+        "${CIPI_LOG}/actions.jsonl" 2>/dev/null) || act='[]'
+    [[ -n "$ev" ]] || ev='[]'; [[ -n "$api" ]] || api='[]'; [[ -n "$dep" ]] || dep='[]'; [[ -n "$act" ]] || act='[]'
     local all
-    all=$(jq -c -n --argjson a "$ev" --argjson b "$api" --argjson c "$dep" '$a + $b + $c | sort_by(.epoch) | map(del(.epoch))')
+    all=$(jq -c -n --argjson a "$ev" --argjson b "$api" --argjson c "$dep" --argjson d "$act" '$a + $b + $c + $d | sort_by(.epoch) | map(del(.epoch))')
 
     local meta
     meta=$(jq -n -c --arg host "$(hostname -f 2>/dev/null || hostname)" --arg f "$fiso" --arg t "$tiso" --arg app "$app" \
@@ -357,7 +373,7 @@ _cmp_timeline_cmd() {
           profile: $nis2,
           deadlines: (if $aware == "" then null else {aware: $aware,
               nis2_early_warning: $w24, nis2_notification: $w72, gdpr_art33: $w72, nis2_final_report: $m1} end),
-          sources: ["auth.log (SSH, sudo, su)", "cipi.log", "events.log", "fail2ban.log", "audit.log (panel API)", "deploys.jsonl"],
+          sources: ["auth.log (SSH, sudo, su)", "actions.jsonl (changes made through cipi)", "cipi.log (before the ledger)", "events.log", "fail2ban.log", "audit.log (panel API)", "deploys.jsonl"],
           note: "Times in UTC. Local-time logs converted with the server offset at the time of export."}')
     local doc; doc=$(jq -n --argjson m "$meta" --argjson e "$all" '{meta: $m, events: $e}')
     log_action "COMPLIANCE TIMELINE: ${fiso} → ${tiso}${app:+ app=${app}} events=$(jq length <<<"$all")"

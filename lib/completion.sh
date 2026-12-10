@@ -55,8 +55,8 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance backup ini yml nginx cache api gui git sync ssh notification smtp reset credentials completion help"
-    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache api gui notification smtp reset credentials server updates valkey completion all"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance audit backup ini yml nginx cache aws api gui git sync ssh notification smtp reset credentials completion help"
+    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache aws api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
     local start=1 j
@@ -118,6 +118,22 @@ _cipi_complete() {
                        auto) sub="on off" ;;
                    esac ;;
                 3) case "$w2" in on) sub="--at=" ;; esac ;;
+            esac ;;
+        aws)
+            case $pos in
+                1) sub="policy install uninstall status doctor mail storage keys" ;;
+                2) case "$w1" in
+                       status|doctor|mail|storage|keys) sub="$(_cipi_apps)" ;;
+                   esac ;;
+                3) case "$w1" in
+                       mail)    sub="on off status destroy" ;;
+                       storage) sub="on off sync status destroy" ;;
+                       keys)    sub="rotate" ;;
+                   esac ;;
+                4) case "$w1" in
+                       mail)    sub="--domain= --force --confirm=" ;;
+                       storage) sub="--public= --force --from= --to= --confirm=" ;;
+                   esac ;;
             esac ;;
         valkey)
             case $pos in
@@ -450,6 +466,15 @@ _cipi_complete() {
                        retention)   if (( pos == 2 )); then sub="show set --json"; else sub="--security= --admin= --http= --apps= --force"; fi ;;
                        seal)        sub="run verify --json" ;;
                        timeline)    sub="--from= --to= --aware= --app= --json --out=" ;;
+                   esac ;;
+            esac ;;
+
+        audit)
+            case $pos in
+                1) sub="list verify --days= --app= --origin= --not-origin= --operator= --page= --per-page= --json" ;;
+                *) case "$w1" in
+                       verify) sub="--json" ;;
+                       *)      sub="--days= --app= --origin=ssh --origin=api --origin=cron --not-origin=api --operator= --page= --per-page= --json" ;;
                    esac ;;
             esac ;;
 

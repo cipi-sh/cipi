@@ -1240,12 +1240,28 @@ _cmp_check_admin_audit() {
     local days="${CMP_DAYS:-90}" since status=pass detail=""
     since=$(date -u -d "-${days} days" '+%Y-%m-%dT%H:%M:%SZ')
     _cmp_add detail "Period: last ${days} days"
-    # Every root command: Cipi's own log of what it did, and sudo in auth.log.
-    if [[ -f "${CIPI_LOG}/cipi.log" ]]; then
-        _cmp_add detail "Cipi's actions: ${CIPI_LOG}/cipi.log ($(wc -l < "${CIPI_LOG}/cipi.log") line(s)); sudo and SSH logins: auth.log"
+    # Every change made through cipi, whatever the channel (SSH, the panel,
+    # cron): the ledger of actions — who (PAM's login uid, the SSH key), from
+    # where, the command. sudo and SSH logins: auth.log.
+    local led="${CIPI_LOG}/actions.jsonl" v
+    if [[ -f "$led" ]]; then
+        v=$(cipi_ledger_verify "$led" 2>/dev/null || echo "broken 0 unreadable")
+        if [[ "$v" == broken* ]]; then
+            status=fail
+            _cmp_add detail "Ledger of actions ${led}: chain BROKEN at line $(awk '{ print $2 }' <<<"$v") — $(cut -d' ' -f3- <<<"$v")"
+        else
+            local by
+            by=$(jq -s -r --arg since "$since" '
+                map(select((.ts // "") >= $since)) | group_by(.origin // "?")
+                | map("\(.[0].origin // "?") \(length)") | join(", ")' "$led" 2>/dev/null || true)
+            _cmp_add detail "Changes made through cipi in the period: ${by:-none} — cipi audit (chain intact, $(awk '{ print $2 }' <<<"$v") record(s) in all)"
+            jq -c --arg since "$since" 'select((.ts // "") >= $since)' "$led" > "$(_cmp_ev actions.jsonl)" 2>/dev/null || true
+        fi
     else
-        status=warn; _cmp_add detail "${CIPI_LOG}/cipi.log not found"
+        status=warn
+        _cmp_add detail "No ledger of actions (${led}): changes made over SSH are only in cipi.log, without who and from where — run cipi self-update"
     fi
+    _cmp_add detail "sudo and SSH logins: auth.log"
     if [[ -f "$CMP_RSYSLOG_AUDIT" ]]; then
         _cmp_add detail "rsyslog keeps a root copy of the panel's and the deploys' records: ${CMP_AUDIT_LOG}"
     else
@@ -1256,7 +1272,11 @@ _cmp_check_admin_audit() {
     local root="${CIPI_API_ROOT:-/opt/cipi/api}"
     if [[ ! -f "${root}/artisan" ]]; then
         _cmp_add detail "Panel API not installed: every change is a root command (cipi.log, auth.log)"
-        _cmp_result "$status" "administrative actions recorded (CLI only)" "$detail"
+        if [[ "$status" == fail ]]; then
+            _cmp_result "$status" "the ledger of actions was altered" "$detail"
+        else
+            _cmp_result "$status" "administrative actions recorded (CLI only)" "$detail"
+        fi
         return 0
     fi
     local sys rows db="" have_table=false
@@ -1309,7 +1329,7 @@ _cmp_check_admin_audit() {
     case "$status" in
         pass) summary="panel and CLI actions recorded, root's copy matches" ;;
         warn) summary="administrative actions recorded, with gaps" ;;
-        *)    summary="the panel's audit trail was altered" ;;
+        *)    summary="an audit trail was altered" ;;
     esac
     _cmp_result "$status" "$summary" "$detail"
 }

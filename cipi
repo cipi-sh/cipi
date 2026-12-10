@@ -124,7 +124,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt scan compliance backup ini yml nginx cache smtp notification valkey reset credentials completion)
+              crowdsec zt scan compliance backup ini yml nginx cache aws smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -1196,6 +1196,9 @@ show_help_topic() {
             _help_cmd "cipi compliance report"          "Evidence bundle for an auditor  ${DIM}[--days=90] [--out=] [--no-archive] [--json]${NC}"
             _help_cmd "cipi compliance list"            "Reports generated on this server  ${DIM}[--json]${NC}"
             _help_cmd "cipi compliance controls"        "Controls and their mappings  ${DIM}[--framework=iso27001|nis2] [--json]${NC}"
+            _help_h "Who changed what"
+            _help_cmd "cipi audit"                      "Every change made through cipi: SSH, the panel, cron — who, from where  ${DIM}[--days=7] [--app=] [--origin=ssh,api,cron] [--json]${NC}"
+            _help_cmd "cipi audit verify"               "The hash chain of the ledger, record by record  ${DIM}[--json]${NC}"
             _help_h "NIS2, CADA, GDPR"
             _help_cmd "cipi compliance profile"         "Who runs the server, where it and its backups are, NIS2 class, whom to notify  ${DIM}[--json]${NC}"
             _help_cmd "cipi compliance profile set"     "${DIM}--organisation= --provider= --country=DE --backup-country=DE,FI --nis2=essential|important|none --contact= --authority=${NC}"
@@ -1216,6 +1219,9 @@ show_help_topic() {
             _help_note "to /var/log/cipi/compliance/<host>-<time>/ and a root-only .tar.gz."
             _help_note "Rotated logs (auth.log, /var/log/cipi, fail2ban, ufw, deploys) are sealed daily in a hash"
             _help_note "chain (log-seal.jsonl); the panel API's records reach /var/log/cipi/audit.log through rsyslog."
+            _help_note "Every change made through cipi is a record of /var/log/cipi/actions.jsonl (root, hash-chained):"
+            _help_note "the user PAM logged in, the SSH key and address of the session, the origin (ssh, api, cron…),"
+            _help_note "the command without its secrets. Also in syslog as cipi-cli, and in audit.log."
             _help_note "--aware= on timeline: the NIS2 deadlines (24 h, 72 h, one month) and the 72 h of GDPR Art. 33."
             _help_note "No secrets in the bundle: fingerprints, names and metadata only."
             _help_note "Evidence for an audit, not a certification: Cipi itself cannot be certified."
@@ -1452,6 +1458,30 @@ show_help_topic() {
             echo ""
             ;;
 
+        aws|ses|s3)
+            _help_topic_header "AWS: SES and S3 for an app"
+            echo ""
+            _help_cmd "cipi aws policy"                    "The two IAM policies and the role to create in the AWS console  ${DIM}[--json]${NC}"
+            _help_cmd "cipi aws install"                   "Once per EC2 server: checks the role, installs the AWS CLI, lets only root use the role"
+            _help_cmd "cipi aws status [<app>] [--json]"   "The account, the metadata guard, and what each app has"
+            _help_cmd "cipi aws doctor <app>"              "What the code still needs: packages, plugins, DNS records  ${DIM}[--json]${NC}"
+            _help_cmd "cipi aws mail <app> on --domain=<d>" "Send mail through SES as <d>  ${DIM}[--force]${NC}"
+            _help_cmd "cipi aws mail <app> off"            "Back to the app's own mail settings; the identity stays"
+            _help_cmd "cipi aws mail <app> [status]"       "DKIM records to add, verification, SES sandbox"
+            _help_cmd "cipi aws mail <app> destroy --confirm=<app>" "Delete the identity Cipi created"
+            _help_cmd "cipi aws storage <app> on"          "Files on an S3 bucket of the app's own  ${DIM}[--public=avatars/,media/|none] [--force]${NC}"
+            _help_cmd "cipi aws storage <app> off"         "Back to the local disk; the bucket and its files stay"
+            _help_cmd "cipi aws storage <app> sync --from=<dir>" "Copy a folder of ~/shared to the bucket  ${DIM}[--to=<prefix>]${NC}"
+            _help_cmd "cipi aws storage <app> destroy --confirm=<app>" "Delete the bucket, only when it is empty"
+            _help_cmd "cipi aws keys <app> rotate"         "A new access key for the app, the old one deleted"
+            _help_cmd "cipi aws uninstall"                 "Remove AWS from the server (refused while an app has resources)"
+            _help_note "For Laravel, Symfony and WordPress apps on a Cipi server on EC2. Each app gets an IAM user of its own"
+            _help_note "(cipi-<app>) limited to its identity and its bucket; the instance role answers root only."
+            _help_note "From cipi.yml too: aws.mail.domain, aws.storage.public — sudo cipi yml plan <app>."
+            _help_note "From the panel too, except destroy and uninstall: deleting stays at the server's shell."
+            echo ""
+            ;;
+
         smtp|mail|email)
             _help_topic_header "SMTP (a notification channel)"
             echo ""
@@ -1623,6 +1653,8 @@ main() {
         use_fill_args "$cmd" "$@"
         if [[ ${#USE_ARGV[@]} -gt 0 ]]; then set -- "${USE_ARGV[@]}"; else set --; fi
     fi
+    # What the ledger of actions records as the command (lib/actions-ledger.sh).
+    declare -F cipi_audit_argv >/dev/null && cipi_audit_argv "$cmd" "$@"
 
     case "$cmd" in
         help|--help|-h)       show_help "$@" ;;
@@ -1667,6 +1699,7 @@ main() {
         zt|zerotrust) _maybe_cmd_help zt "$@";       require_root; source "${CIPI_LIB}/zt.sh";        zt_command "$@" ;;
         scan)       _maybe_cmd_help scan "$@";       require_root; source "${CIPI_LIB}/scan.sh";        scan_command "$@" ;;
         compliance) _maybe_cmd_help compliance "$@"; require_root; source "${CIPI_LIB}/compliance.sh";  compliance_command "$@" ;;
+        audit)      _maybe_cmd_help compliance "$@"; require_root; source "${CIPI_LIB}/audit.sh";       audit_command "$@" ;;
         backup)     _maybe_cmd_help backup "$@";     require_root; source "${CIPI_LIB}/backup.sh";      backup_command "$@" ;;
         ini)        _maybe_cmd_help ini "$@";        require_root; source "${CIPI_LIB}/ini.sh";         ini_command "$@" ;;
         yml|yaml)   _maybe_cmd_help yml "$@";        require_root; source "${CIPI_LIB}/yml.sh";        yml_command "$@" ;;
@@ -1678,6 +1711,7 @@ main() {
         git)        _maybe_cmd_help git "$@";        require_root; source "${CIPI_LIB}/git.sh";       git_command "$@" ;;
         sync)       _maybe_cmd_help sync "$@";       require_root; source "${CIPI_LIB}/sync.sh";      sync_command "$@" ;;
         ssh)        _maybe_cmd_help ssh "$@";        require_root; source "${CIPI_LIB}/ssh.sh";       ssh_command "$@" ;;
+        aws)        _maybe_cmd_help aws "$@";        require_root; source "${CIPI_LIB}/aws.sh";       aws_command "$@" ;;
         smtp)       _maybe_cmd_help smtp "$@";       require_root; source "${CIPI_LIB}/smtp.sh";      smtp_command "$@" ;;
         notification|notifications) _maybe_cmd_help notification "$@"; require_root; source "${CIPI_LIB}/notifications.sh"; notifications_command "$@" ;;
         reset)      _maybe_cmd_help reset "$@";      require_root; source "${CIPI_LIB}/reset.sh";     reset_command "$@" ;;

@@ -89,7 +89,7 @@ out=$(bash -c "source '${LIB}/log-audit.sh'; CIPI_LOGROTATE_D='${LR}' CIPI_LOG=/
 cp "${TMP}/al.bak" "${LR}/cipi-app-logs"
 out=$(bash -c "source '${LIB}/log-audit.sh'; CIPI_RSYSLOG_D='${TMP}/rsyslog.d' CIPI_LOG='${CL}' cipi_audit_rsyslog_write")
 f="${TMP}/rsyslog.d/30-cipi-audit.conf"
-[[ "$out" == changed ]] && grep -q '\$programname == "cipi-api" or \$programname == "cipi-deploy" or \$programname == "cipi-log-seal"' "$f" \
+[[ "$out" == changed ]] && grep -q '\$programname == "cipi-api" or \$programname == "cipi-deploy" or \$programname == "cipi-cli" or \$programname == "cipi-log-seal"' "$f" \
     && grep -qF "file=\"${CL}/audit.log\"" "$f" && [[ -f "${CL}/audit.log" ]] \
     && pass "rsyslog: cipi-api, cipi-deploy, cipi-log-seal → audit.log (created before rsyslog writes it)" || fail "rsyslog: ${out}"
 out=$(bash -c "source '${LIB}/log-audit.sh'; CIPI_RSYSLOG_D='${TMP}/rsyslog.d' CIPI_LOG='${CL}' cipi_audit_rsyslog_write")
@@ -202,6 +202,7 @@ if php -m 2>/dev/null | grep -i pdo_sqlite >/dev/null; then
     for s in 1 2 3; do echo "2026-12-09T10:00:0${s}+01:00 web1 cipi-api[42]: {\"v\":1,\"seq\":${s},\"ts\":\"${now}\",\"method\":\"POST\",\"path\":\"/api/apps\",\"status\":202,\"token\":{\"name\":\"gui\"},\"ip\":\"10.0.0.1\"}" >> "${CL}/audit.log"; done
     echo "2026-12-09T10:00:09+01:00 web1 cipi-deploy: {\"seq\":1,\"ts\":\"${now}\",\"app\":\"shop\"}" >> "${CL}/audit.log"
     echo '[2026-12-09 10:00:00] SOMETHING' > "${CL}/cipi.log"
+    : > "${CL}/actions.jsonl"   # 5.30.0: the ledger of actions, empty and intact
     out=$(J '_cmp_check_admin_audit'); jq -e '.status == "pass" and (.detail | test("3 in its database, 3 in root"))' <<< "$out" >/dev/null && pass "3 records in the panel and in root's copy: pass" || fail "match: ${out}"
     php -r '$p = new PDO("sqlite:" . $argv[1]); $p->exec("DELETE FROM cipi_audit_log WHERE seq = 2");' "${TMP}/api/database/db.sqlite"
     out=$(J '_cmp_check_admin_audit'); jq -e '.status == "fail" and (.detail | test("1 record\\(s\\) in root"))' <<< "$out" >/dev/null && pass "one deleted from the panel's database: fail" || fail "gone: ${out}"

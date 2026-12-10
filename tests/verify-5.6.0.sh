@@ -350,9 +350,9 @@ out=$(bk _bk_run_profile nightly)
 [[ $? -eq 0 ]] && grep -q "Backup 'nightly' complete" <<< "$out" || fail "run: ${out}"
 ts=$(ls -1 "${TMP}/local/nightly" 2>/dev/null | head -1)
 [[ -n "$ts" && -f "${TMP}/local/nightly/${ts}/apps/shop/files.tar.gz" ]] && pass "run: local copy written" || fail "run: no local copy ($(ls -R "${TMP}/local" 2>/dev/null))"
-grep -q "^KEY=AKIADEFAULT ARGS=s3 --region eu-central-1 cp ${TMP}/tmp/cipi-bk-nightly-${ts}/ s3://default-bucket/cipi/nightly/${ts}/ --recursive" "${TMP}/aws.log" \
+grep -Eq "^KEY=AKIADEFAULT ARGS=s3 --region eu-central-1 cp ${TMP}/tmp/cipi-bk-nightly-${ts}-[0-9]+-[A-Za-z0-9]{10}/ s3://default-bucket/cipi/nightly/${ts}/ --recursive" "${TMP}/aws.log" \
     && pass "run: uploaded to the bucket s3 with its own keys" || fail "run default upload: $(cat "${TMP}/aws.log")"
-grep -q "^KEY=AKIAOFF ARGS=s3 --region us-east-1 --endpoint-url https://s3.example.test cp ${TMP}/tmp/cipi-bk-nightly-${ts}/ s3://off-bucket/cipi/nightly/${ts}/ --recursive" "${TMP}/aws.log" \
+grep -Eq "^KEY=AKIAOFF ARGS=s3 --region us-east-1 --endpoint-url https://s3.example.test cp ${TMP}/tmp/cipi-bk-nightly-${ts}-[0-9]+-[A-Za-z0-9]{10}/ s3://off-bucket/cipi/nightly/${ts}/ --recursive" "${TMP}/aws.log" \
     && pass "run: uploaded to the named destination with its own keys" || fail "run named upload: $(cat "${TMP}/aws.log")"
 grep -q "s3://off-bucket/cipi/nightly/${ts}/ (offsite)" <<< "$out" && pass "run: the named destination is reported" || fail "run report: ${out}"
 rm -rf "${TMP:?}/local/nightly"

@@ -4155,6 +4155,39 @@ _nginx_cipi_yml_deny_block() {
 EOF
 }
 
+# Files a web root must never hand out (#618): database dumps, backups and
+# editors' copies — a config.php~ or a wp-config.php.bak is the source, with
+# its passwords, as text — logs (WordPress's wp-content/debug.log, PHP's
+# error_log), ini, dist and lock files, Composer's manifest and credentials
+# (auth.json), and PHP under vendor/ or node_modules/ — PHPUnit's
+# eval-stdin.php runs whatever it is sent. A 404, not a 403: nothing is said
+# to exist. For the vhosts whose web root is the project itself, custom and
+# WordPress — Laravel and Symfony serve public/ — and written before the
+# locations that run PHP: of the regex locations, nginx takes the first that
+# matches. Not .sh: an installer served for `curl … | bash` is a .sh.
+_nginx_sensitive_files_block() {
+    cat <<'EOF'
+    # Never served (#618): dumps, backups, editors' copies, logs, ini/dist/lock files, Composer's files, PHP under vendor/ and node_modules/.
+    location ~* (?:\.(?:sql(?:\.(?:gz|bz2|xz|zst|zip))?|bak|old|orig|save|swp|swo|log|ini|dist|lock)|~|/error_log)$ { return 404; }
+    location ~* ^/(?:composer\.json|auth\.json)$ { return 404; }
+    location ~* (?:^/(?:vendor|node_modules)/.*\.(?:php[0-9]?|phtml|phar)$|/vendor/(?:composer|phpunit)/) { return 404; }
+EOF
+}
+
+# Vite's build of a Laravel app (public/build/assets): every file is named
+# after its content, and a new build brings new names — the browser may keep
+# them as long as it likes, and asks again for none (#618). `expires`, not
+# add_header: the server's security headers still apply. Nothing else gets a
+# lifetime: a stylesheet that keeps its name would stay old in the browser
+# after a deploy. One the app's own directives already give (cipi nginx edit)
+# is theirs. The access log keeps these requests (CrowdSec, metrics).
+# Usage: _nginx_build_assets_block <app> <auth_block>
+_nginx_build_assets_block() {
+    local app="$1" auth="${2:-}"
+    nginx_custom_get "$app" 2>/dev/null | grep -q '/build/assets' && return 0
+    printf '    location ^~ /build/assets/ {\n%s        expires max;\n        try_files $uri =404;\n    }\n' "$auth"
+}
+
 _nginx_reverb_location_block() {
     local app="$1"
     local port
@@ -4648,9 +4681,15 @@ EOF
     else
         nginx_octane_upstream_remove "$app"
     fi
-    local reverb_block="" cipi_yml_deny=""
+    local reverb_block="" cipi_yml_deny="" sensitive_deny build_assets=""
     reverb_block=$(_nginx_reverb_location_block "$app")
     cipi_yml_deny=$(_nginx_cipi_yml_deny_block)
+    # $(…) drops the trailing newline the next location needs.
+    sensitive_deny=$(_nginx_sensitive_files_block)$'\n'
+    if [[ "$vhost_type" == "laravel" ]]; then
+        build_assets=$(_nginx_build_assets_block "$app" "$auth_block")
+        [[ -n "$build_assets" ]] && build_assets+=$'\n'
+    fi
 
     # The PHP files this app runs (cipi php entry): every .php under the
     # document root, or the ones named and no other — the rest answer 404.
@@ -4701,7 +4740,7 @@ ${cache_header}    client_max_body_size 256M;
 ${fw_webhook}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
-    location ~* ^/(?:${wp_uploads})/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }
+${sensitive_deny}    location ~* ^/(?:${wp_uploads})/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }
     location ~ \.php$ {
 ${auth_block}        try_files \$uri =404;
         fastcgi_pass unix:/run/php/${app}.sock;
@@ -4767,7 +4806,7 @@ ${cache_header}    client_max_body_size 256M;
 ${reverb_block}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
-    ${php_location}
+${sensitive_deny}    ${php_location}
 ${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
@@ -4795,7 +4834,7 @@ ${www_redirect_block}server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 ${cache_header}    client_max_body_size 256M;
-${agent_block}${reverb_block}${route_blocks}    location /index.php {
+${agent_block}${reverb_block}${route_blocks}${build_assets}    location /index.php {
 ${auth_block}        try_files /not_exists @octane;
     }
     location / {
@@ -4841,7 +4880,7 @@ ${www_redirect_block}server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 ${cache_header}    client_max_body_size 256M;
-${agent_block}${reverb_block}${route_blocks}    location / {
+${agent_block}${reverb_block}${route_blocks}${build_assets}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$query_string;
     }
     ${php_location}

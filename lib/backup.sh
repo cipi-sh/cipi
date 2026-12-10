@@ -227,7 +227,69 @@ _bk_tmp_base() {
         error "Backup temp directory not writable: ${dir}"
         exit 1
     fi
+    if ! _bk_dir_root_safe "$dir"; then
+        error "Backup temp directory ${dir} is not root's, or others can write in it and it is not sticky — a staging folder could be swapped there between two writes: a folder of root's (cipi backup configure --tmpdir=…), or /var/tmp"
+        exit 1
+    fi
     echo "$dir"
+}
+
+# A folder where nobody but root can rename or replace what root puts in it:
+# root's (the user running cipi), and — if others may write in it — sticky,
+# as /var/tmp and /tmp are. A folder an app user can write in would let them
+# move the staging folder away and put one of their own under its name.
+_bk_dir_root_safe() {
+    local dir="$1" own mode
+    own=$(stat -Lc '%u' -- "$dir" 2>/dev/null) || return 1
+    mode=$(stat -Lc '%a' -- "$dir" 2>/dev/null) || return 1
+    [[ "$own" == 0 || "$own" == "$(id -u)" ]] || return 1
+    if (( 8#$mode & 8#022 )); then
+        (( 8#$mode & 8#1000 )) || return 1
+    fi
+    return 0
+}
+
+# A folder for one run's archives and dumps, in plain text until they are
+# encrypted: made by mktemp -d — 0700, root's, with a name nobody can guess
+# or make first. Until 5.30.0 it was <tmpdir>/cipi-bk-<profile>-<time>, made
+# with `mkdir -p` under umask 022: every dump readable by any local user for as
+# long as the run lasted, and a folder an app user had made beforehand, with
+# that name, was taken as it was — root wrote every backup in it.
+# bk and verify carry the PID of the run, so that one left behind by a run
+# that stopped half-way can be told from one in use (_bk_clean_stale).
+# Usage: _bk_stage_dir <bk|verify|restore> <profile> <ts>
+_bk_stage_dir() {
+    local kind="$1" p="$2" ts="$3" base d tpl
+    base=$(_bk_tmp_base) || return 1
+    tpl="${base}/cipi-${kind}-${p}-${ts}"
+    [[ "$kind" == "restore" ]] || tpl="${tpl}-$$"
+    d=$(mktemp -d "${tpl}-XXXXXXXXXX" 2>/dev/null) && [[ -n "$d" && -d "$d" && ! -L "$d" ]] || {
+        error "Cannot create a private directory under ${base}"
+        return 1
+    }
+    chmod 700 "$d"
+    echo "$d"
+}
+
+# What a run that stopped half-way (disk full, OOM, a reboot) left in the temp
+# folder: root's staging folders of that kind whose run is no longer alive.
+# They were 0700, nobody else could read them; this gives the disk back.
+# Folders of that name that are not root's are never touched.
+# Usage: _bk_clean_stale <bk|verify>
+_bk_clean_stale() {
+    local kind="$1" base d name pid
+    local re="^cipi-${kind}-[a-z][a-z0-9-]*-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}-([0-9]+)-[A-Za-z0-9]{10}$"
+    base=$(_bk_tmp_base 2>/dev/null) || return 0
+    while IFS= read -r -d '' d; do
+        name="${d##*/}"
+        [[ "$name" =~ $re ]] || continue
+        pid="${BASH_REMATCH[1]}"
+        [[ "$pid" == "$$" ]] && continue
+        kill -0 "$pid" 2>/dev/null && continue
+        rm -rf -- "$d"
+    done < <(find "$base" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" \
+                 -name "cipi-${kind}-*" -print0 2>/dev/null)
+    return 0
 }
 
 # Wrapper: adds --endpoint-url and --region when a custom endpoint is configured.
@@ -1384,7 +1446,24 @@ _bk_run_profile() {
         return 0
     fi
 
-    local tmp; tmp="$(_bk_tmp_base)/cipi-bk-${p}-${ts}"
+    # Every archive and dump is staged in a folder of root's alone (0700, a name
+    # nobody can guess or make first: _bk_stage_dir), and written 0600 — what
+    # this run writes until `rm -rf "$tmp"`, the local copy included. One left
+    # by a run that stopped half-way goes first.
+    _bk_clean_stale bk
+    local tmp
+    if ! tmp=$(_bk_stage_dir bk "$p" "$ts"); then
+        _bk_state_set "$p" "error" "no private staging directory" "$started"
+        error "Backup '${p}' not run: no private staging directory"
+        cipi_notify \
+            "Cipi backup failed: profile ${p} on $(hostname)" \
+            "Backup profile '${p}' did not run: no private staging directory in the backup temp folder.\n\nServer: $(hostname)\nProfile: ${p}\nRun: ${ts}\nTime: $(notify_now)\n\nLog: ${CIPI_LOG}/backup.log" \
+            backup_fail
+        log_action "BACKUP ERROR: profile=${p} run=${ts} staging"
+        return 1
+    fi
+    local _bk_umask; _bk_umask=$(umask)
+    umask 077
     mkdir -p "${tmp}/apps" "${tmp}/databases"
     local errors=""
 
@@ -1520,6 +1599,7 @@ _bk_run_profile() {
     done <<< "$dests"
 
     rm -rf "$tmp"
+    umask "$_bk_umask"
 
     if [[ -n "$errors" ]]; then
         _bk_state_set "$p" "error" "$errors" "$started"
@@ -2303,9 +2383,11 @@ _bk_verify_run() {
             info  "  Use --deep to download and decompress them"
             return 0
         fi
-        dir="$(_bk_tmp_base)/cipi-verify-${p}-${ts}"
+        # Root's alone, as a run's staging folder (_bk_stage_dir): what is
+        # downloaded is the backup, and an unencrypted one is in plain text.
+        _bk_clean_stale verify
+        dir=$(_bk_stage_dir verify "$p" "$ts") || return 1
         cleanup="$dir"
-        mkdir -p "$dir"
         step "  Downloading from ${dn}..."
         _bk_aws "$dn" cp "$uri" "$dir/" --recursive &>/dev/null \
             || { error "  download failed"; rm -rf "$cleanup"; return 1; }
@@ -2345,10 +2427,35 @@ _bk_fetch() {
     local p="${1:-}" ts="${2:-}"; shift 2 2>/dev/null || true
     [[ -z "$p" || -z "$ts" ]] && { error "Usage: cipi backup fetch <profile> <timestamp> [--dest=<dir>]"; exit 1; }
     _bk_profile_exists "$p" || { error "No such profile: ${p}"; exit 1; }
+    [[ "$ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}$ ]] || { error "Not the time of a run: ${ts} (YYYY-MM-DD_HHMMSS — cipi backup list ${p})"; exit 1; }
     parse_args "$@"
 
-    local dest="${ARG_dest:-$(_bk_tmp_base)/cipi-restore-${p}-${ts}}"
-    mkdir -p "$dest" || { error "Cannot create ${dest}"; exit 1; }
+    # What is fetched is decrypted here: root's alone. The folder is made 0700
+    # and every file in it 0600. Until 5.30.0 it was
+    # <tmpdir>/cipi-restore-<profile>-<time>, 0755 with files 0644, left there:
+    # every app's database and .env, readable by any local user — or written
+    # in a folder an app user had made beforehand with that name.
+    umask 077
+    local dest
+    if [[ -n "${ARG_dest:-}" && "${ARG_dest}" != "true" ]]; then
+        dest="${ARG_dest%/}"
+        [[ "$dest" == /* ]] || { error "--dest: an absolute path"; exit 1; }
+        if [[ -e "$dest" || -L "$dest" ]]; then
+            [[ -d "$dest" && ! -L "$dest" ]] || { error "--dest: ${dest} is not a folder"; exit 1; }
+            # A folder of someone else's, or one others can write in: what is
+            # decrypted there would be theirs to read, or to swap.
+            _bk_dir_root_safe "$dest" && (( ! (8#$(stat -c '%a' -- "$dest") & 8#022) )) || {
+                error "--dest: ${dest} is not root's, or others can write in it — a new folder, or one of root's that only root can write in"
+                exit 1
+            }
+        else
+            mkdir -p -- "$(dirname -- "$dest")" && mkdir -m 700 -- "$dest" || { error "Cannot create ${dest}"; exit 1; }
+        fi
+    elif [[ -n "${ARG_dest:-}" ]]; then
+        error "--dest takes a path: --dest=/root/restore"; exit 1
+    else
+        dest=$(_bk_stage_dir restore "$p" "$ts") || exit 1
+    fi
 
     local src="$(_bk_local_root)/${p}/${ts}"
     if [[ -d "$src" ]]; then
@@ -2464,6 +2571,11 @@ _bk_configure() {
     cl="${cl:-$BACKUP_DEFAULT_LOCAL}"
     [[ "$cl" == /* && "$cl" != *..* && "$cl" =~ ^[A-Za-z0-9._/-]+$ ]] || { error "Invalid local directory '${cl}' (an absolute path)"; exit 1; }
     [[ "$ct" == /* && "$ct" != *..* && "$ct" =~ ^[A-Za-z0-9._/-]+$ ]] || { error "Invalid temp directory '${ct}' (an absolute path)"; exit 1; }
+    # Archives and dumps are staged there in plain text until encrypted.
+    if [[ -d "$ct" ]] && ! _bk_dir_root_safe "$ct"; then
+        error "Temp directory ${ct} is not root's, or others can write in it and it is not sticky — a folder of root's, or /var/tmp"
+        exit 1
+    fi
 
     # The folders change; destinations and profiles stay as they are.
     _bk_cfg | jq --arg t "$ct" --arg l "$cl" '

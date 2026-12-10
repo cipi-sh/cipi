@@ -102,6 +102,11 @@ if OLD=$(git -C "$ROOT" show f3027fe:lib/app.sh 2>/dev/null) && [[ -n "$OLD" ]];
                       -e '/# one that did is never sent twice, nor one Octane is slow to answer./d' \
                       -e '/^        proxy_next_upstream error;$/d' <<< "$new")
         fi
+        # 5.30.0 (#618): Vite's build kept by the browser (Laravel, Octane) and the
+        # files a web root never serves (custom, WordPress) — that, and nothing else, is new.
+        new=$(sed -e '/^    location ^~ \/build\/assets\/ {$/,/^    }$/d' \
+                  -e '/^    # Never served (#618):/d' \
+                  -e '/^    location ~\* .* { return 404; }$/d' <<< "$new")
         [[ "$new" == "$old" ]] || fail "vhost of ${a} differs from the previous version's: $(diff <(echo "$old") <(echo "$new") | head -5)"
     done
     pass "…byte for byte the vhost the previous version writes — for a Laravel, a custom, a WordPress, a Symfony and an Octane app"

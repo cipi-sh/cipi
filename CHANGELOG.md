@@ -6,7 +6,7 @@ All notable changes to Cipi are documented in this file.
 
 ## [5.31.0] — 2026-12-10
 
-**A Laravel app can run on AWS Lambda, from its Cipi server.** Some routes — the PDF that takes 40 seconds, the export that eats the CPU — or the whole app behind CloudFront, with Bref's runtime. The server keeps the state: the database, Valkey, the queues and the scheduler stay where they are, and Lambda reaches them on the server's private address. Every deploy and every rollback moves Lambda with it. Second part of RFC 0001 (`rfcs/0001-aws-resources-and-lambda.md`), on top of `cipi aws` (5.30.0). Panel and API: cipi/api 1.59.0, cipi/gui 4.24.0.
+**A Laravel app can run on AWS Lambda, from its Cipi server.** Some routes — the PDF that takes 40 seconds, the export that eats the CPU — or the whole app behind CloudFront, with Bref's runtime. The server keeps the state: the database, Valkey, the queues and the scheduler stay where they are, and Lambda reaches them on the server's private address. Every deploy and every rollback moves Lambda with it. Second part of RFC 0001 (`rfcs/0001-aws-resources-and-lambda.md`), on top of `cipi aws` (5.30.0). Panel and API: cipi/api 1.59.0, cipi/gui 4.24.0. Also: **`cipi ban lift <IP> --from=recidive`**, one ban lifted at a time, and `cipi ban check <IP>`.
 
 ### Added — `cipi serverless`
 
@@ -20,6 +20,13 @@ All notable changes to Cipi are documented in this file.
 - **`cipi.yml`: `serverless:`** — `mode`, `runtime: bref`, `web.memory|timeout|concurrency`, `offload.routes`, `primary.assets|routes_vps|origin`; `serverless: false` turns Lambda off. Planned and applied like the rest of the file; `previews` and `queues` are refused as not available yet.
 - The panel may run `serverless status|setup|doctor|enable|disable|deploy|env sync|logs|cutover|failback|eject` (sudoers); `run` and `uninstall` stay the server's shell. Notification triggers `serverless_change` and `serverless_deploy_fail` (urgent). `cipi help serverless`, completion.
 
+### Added — `cipi ban`: lift one ban, see where an address is banned
+
+- **`cipi ban lift <IP> [--from=<jail>|crowdsec]`**: lifts every ban of the address, in each fail2ban jail that holds it and in CrowdSec, as `cipi ban unban` did. With `--from` it lifts only one source. `--from=recidive` is what `fail2ban-client set recidive unbanip <IP>` did by hand. Other sources are `sshd`, any other jail fail2ban runs, or `crowdsec`. After one source is lifted, it says where the address is still banned, and for how long. An unknown jail is refused with the list of jails, and so is a range for a jail (fail2ban bans addresses). An unban fail2ban refuses is now an error, where it used to be reported as done. Lifting a ban in a jail also clears the address's record there (fail2ban's database), so its next ban starts short again (`bantime.increment`).
+- **`cipi ban check <IP> [--json]`**: where an address is banned now — each jail, with since, until and what is left (from `fail2ban-client get <jail> banip --with-time`), and CrowdSec's decisions with their reason. recidive is explained: an address banned again and again within a day, kept out for a week.
+- **`cipi ban list [--from=<jail>|crowdsec] [--json]`**: by jail, with what is left of each ban ("for good" when it never ends).
+- `cipi ban unban <IP>` stays and is the same as `lift`. `cipi firewall status --json` gives, for each jail, `repeat_offenders` and `bans` with each address's times, next to `banned` as before. The panel may run `ban lift` and `ban check` (sudoers); `cipi help ban` (and `cipi help recidive`), completion.
+
 ### Changed
 
 - **`cipi deploy`** and **`cipi deploy --rollback`** say what happened on Lambda in their notification; a deploy whose Lambda did not follow ends with an error (the EC2 release stays live).
@@ -30,6 +37,7 @@ All notable changes to Cipi are documented in this file.
 ### Tests
 
 - `tests/verify-serverless.sh` (145 checks): policies, validator, the environment plan, the package, layers, CloudFront's configuration, `nginx -t`, the proxy through a real nginx with every signature checked by botocore, and the helpers reaching a server (setup, self-update, migration 5.31.0).
+- `tests/verify-ban.sh` (51 checks): check, lift from one source or from all, `unban`, CrowdSec, list, the times in the firewall's status, with fail2ban-client, cscli and systemctl as stubs that keep state.
 - `tests/verify-serverless-flow.sh` (74 checks, root in a throwaway container): setup, enable, deploys, rollbacks, a release that answers 500, env sync, run, primary with cutover and failback, both NAT modes, disable, uninstall — against a stand-in AWS CLI, with a real app user and the real phpdotenv.
 
 ## [5.30.0] — 2026-12-10

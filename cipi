@@ -1106,11 +1106,16 @@ show_help_topic() {
             echo ""
             ;;
 
-        ban|fail2ban)
+        ban|fail2ban|unban|recidive)
             _help_topic_header "Ban"
             echo ""
-            _help_cmd "cipi ban list"                  "List banned IPs (fail2ban + CrowdSec if enabled)"
-            _help_cmd "cipi ban unban <IP>"            "Unban an IP from both  ${DIM}(a CIDR: CrowdSec ranges)${NC}"
+            _help_cmd "cipi ban list"                  "Who is banned, by which jail, for how long  ${DIM}[--from=<jail>|crowdsec] [--json]${NC}"
+            _help_cmd "cipi ban check <IP>"            "Where one address is banned, and until when  ${DIM}[--json]${NC}"
+            _help_cmd "cipi ban lift <IP>"             "Lift every ban of the address (fail2ban and CrowdSec)  ${DIM}(a CIDR: CrowdSec ranges)${NC}"
+            _help_cmd "cipi ban lift <IP> --from=recidive" "Lift one ban only: a jail (sshd, recidive) or crowdsec"
+            _help_note "recidive keeps out, for a week, an address fail2ban banned again and again within a day."
+            _help_note "Lifting a ban in a jail also clears the address's record there: its next ban starts short."
+            _help_note "cipi ban unban <IP> is the same as lift."
             echo ""
             ;;
 

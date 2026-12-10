@@ -78,6 +78,23 @@ if [[ -f "${CIPI_CONFIG}/backup.json" ]]; then
     bk_tmp=$(vault_read backup.json 2>/dev/null | jq -r '.tmpdir // "/var/tmp"' 2>/dev/null) || bk_tmp=/var/tmp
     [[ -n "$bk_tmp" && "$bk_tmp" == /* ]] || bk_tmp=/var/tmp
 fi
+# From now on a run refuses a temp folder that is not root's, or that others
+# can write in without the sticky bit (/var/tmp is fine): said now, not at the
+# next night's run.
+if [[ -f "${CIPI_CONFIG}/backup.json" && -d "$bk_tmp" ]]; then
+    t_own=$(stat -Lc '%u' -- "$bk_tmp" 2>/dev/null || echo x)
+    t_grp=$(stat -Lc '%g' -- "$bk_tmp" 2>/dev/null || echo x)
+    t_mode=$(stat -Lc '%a' -- "$bk_tmp" 2>/dev/null || echo 0)
+    t_bad=false
+    [[ "$t_own" == 0 ]] || t_bad=true
+    if (( 8#$t_mode & 8#002 )) || { (( 8#$t_mode & 8#020 )) && [[ "$t_grp" != 0 ]]; }; then
+        (( 8#$t_mode & 8#1000 )) || t_bad=true
+    fi
+    if [[ "$t_bad" == true ]]; then
+        echo "  WARNING: the backup temp folder ${bk_tmp} is not root's, or others can write in it and it is not sticky — backups will refuse it from now on."
+        echo "           Give them one of root's: cipi backup configure --tmpdir=/var/tmp (or a folder of root's, 0755)"
+    fi
+fi
 bk_dirs=()
 for base in "$bk_tmp" /var/tmp; do
     [[ -d "$base" ]] || continue
@@ -127,6 +144,12 @@ if [[ -f "${CIPI_CONFIG}/apps.json" ]] && command -v nginx >/dev/null 2>&1; then
     source "${CIPI_LIB}/app.sh"
     apps_json=$(vault_read apps.json 2>/dev/null || echo '{}')
     php_apps=$(jq -r 'to_entries[] | select((.value.runtime // "") != "node") | .key' <<< "$apps_json" 2>/dev/null || true)
+    if [[ -n "$php_apps" ]] && ! nginx -t >/dev/null 2>&1; then
+        # Broken before anything is written: whatever is written could not be
+        # told apart from what was already wrong. Left as it is.
+        echo "  WARNING: nginx -t fails before any vhost is written — the vhosts of PHP apps are left as they are (#618). Fix nginx, then: cipi app edit <app> --domain=<its domain>"
+        php_apps=""
+    fi
     if [[ -n "$php_apps" ]]; then
         vb=$(mktemp -d /tmp/cipi-mig-5300.XXXXXX)
         chmod 700 "$vb"

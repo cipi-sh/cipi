@@ -7,11 +7,17 @@
 #     vendor/ and node_modules/ — answer 404 in the vhost of a custom app and
 #     of a WordPress app (their web root is the project), before any location
 #     that runs PHP. An installer (.sh) and everything else is served as before.
-#  2. Vite's build of a Laravel app (public/build/assets, every name hashed)
-#     gets `expires max`, behind the app's basic auth when it has one, the
-#     server's security headers still on; nothing else gets a lifetime.
-#     Directives of the app's own that already name /build/assets win.
-#  3. Laravel and Symfony vhosts are otherwise as they were.
+#  2. Vite's build of a Laravel app (public/build/assets) gets `expires max`
+#     for names that carry a hash only — not app.js, not app-settings.js, not
+#     PHP — behind the app's basic auth when it has one, the server's security
+#     headers still on, a missing file going where it went; a ^~ prefix of the
+#     app's own still wins. Directives of the app's own that name
+#     /build/assets win. Nothing else gets a lifetime.
+#  3. Custom with `cipi php entry`: a file the operator named runs, even under
+#     vendor/; the rules come after it.
+#  4. Laravel and Symfony vhosts are otherwise as they were.
+#  5. Migration 5.30.0: every PHP app's vhost written again; put back when
+#     nginx -t refuses them; left alone when nginx -t failed already.
 #
 # The vhosts are the real ones Cipi writes; when nginx is installed they are
 # loaded in an nginx of their own on 127.0.0.1 and asked over HTTP.
@@ -30,7 +36,7 @@ bash -n "${ROOT}/lib/app.sh" && pass "app.sh parses" || fail "app.sh parse"
 TMP=$(mktemp -d) && [[ -n "$TMP" && -d "$TMP" ]] || exit 1
 TMP="$(cd "$TMP" && pwd -P)"
 NGX_PID=""
-trap '[[ -n "$NGX_PID" ]] && kill "$NGX_PID" 2>/dev/null; rm -rf "${TMP:?}"' EXIT
+trap '[[ -n "$NGX_PID" ]] && kill "$NGX_PID" 2>/dev/null; [[ -n "${KEEP:-}" ]] || rm -rf "${TMP:?}"' EXIT
 export T="$TMP"
 LIB="${TMP}/lib"; cp -r "${ROOT}/lib" "$LIB"
 SITES="${TMP}/sites"; mkdir -p "$SITES" "${TMP}/cfg" "${TMP}/log" "${TMP}/bin" "${TMP}/home"
@@ -88,16 +94,30 @@ pass "not in the Laravel, Octane and Symfony vhosts: they serve public/"
 grep -q 'return 404; }' "${TMP}/site.vhost" && ! grep -q 'deny all; } *# 618' "${TMP}/site.vhost" && pass "404, not 403: nothing is said to exist" || fail "status"
 grep -qE '\.sh\b|\|sh\|' <<< "$(grep 'location ~\* (?:\\.(?:sql' "${TMP}/site.vhost")" && fail "a .sh is refused: an installer for curl | bash is one" || pass "an installer (.sh) is still served"
 for a in shop old fast; do
-    grep -qF '    location ^~ /build/assets/ {' "${TMP}/${a}.vhost" && grep -qF '        expires max;' "${TMP}/${a}.vhost" || fail "${a}: no /build/assets location"
+    grep -qF '    location ~ "^/build/assets/' "${TMP}/${a}.vhost" && grep -qF '        expires max;' "${TMP}/${a}.vhost" || fail "${a}: no /build/assets location"
 done
-pass "Laravel (PHP-FPM, with or without php entry) and Octane: /build/assets/ kept by the browser (expires max)"
+pass "Laravel (PHP-FPM, with or without php entry) and Octane: hashed names under /build/assets/ kept by the browser (expires max)"
+grep -A3 'location ~ "^/build/assets/' "${TMP}/shop.vhost" | grep -qF 'try_files $uri /index.php?$query_string;' \
+    && grep -A3 'location ~ "^/build/assets/' "${TMP}/fast.vhost" | grep -qF 'try_files $uri @octane;' \
+    && pass "a build file that is not there goes where it went: index.php, or Octane" || fail "fallback: $(grep -A3 'build/assets' "${TMP}/shop.vhost" "${TMP}/fast.vhost")"
 for a in site blog sym; do grep -q 'build/assets' "${TMP}/${a}.vhost" && fail "${a}: /build/assets in a vhost that is not Laravel's"; done
 pass "custom, WordPress, Symfony: no lifetime given to anything"
-! grep -q 'add_header' <<< "$(sed -n '/location ^~ \/build\/assets\//,/^    }/p' "${TMP}/shop.vhost")" && pass "expires, no add_header: the server's security headers still apply there" || fail "add_header in build location"
-grep -q 'access_log off' <<< "$(sed -n '/location ^~ \/build\/assets\//,/^    }/p' "${TMP}/shop.vhost")" && fail "access_log off: CrowdSec and metrics read that log" || pass "the access log keeps those requests"
+! grep -q 'add_header' <<< "$(sed -n '/location ~ "^\/build\/assets\//,/^    }/p' "${TMP}/shop.vhost")" && pass "expires, no add_header: the server's security headers still apply there" || fail "add_header in build location"
+grep -q 'access_log off' <<< "$(sed -n '/location ~ "^\/build\/assets\//,/^    }/p' "${TMP}/shop.vhost")" && fail "access_log off: CrowdSec and metrics read that log" || pass "the access log keeps those requests"
+# The regex, said by PCRE itself: which names get a lifetime.
+re=$(grep -oE 'location ~ "[^"]+"' "${TMP}/shop.vhost" | grep build | sed -E 's/^location ~ "(.*)"$/\1/')
+ok=1
+for u in /build/assets/app-BqKz3Lx9.js /build/assets/app-4f2a91c3.css /build/assets/Inter-Bold-a1B2c3D4.woff2 /build/assets/logo-Ab_cdEfg.svg /build/assets/app-Bq-z3Lx9.js; do
+    python3 -c 'import re,sys; sys.exit(0 if re.search(sys.argv[1], sys.argv[2]) else 1)' "$re" "$u" || { ok=0; fail "hashed name not matched: ${u}"; }
+done
+for u in /build/assets/app.js /build/assets/app-settings.js /build/assets/vendor-abcdefgh.js /build/assets/x-4f2a91c3.php /build/assets/.hidden-4f2a91c3.js /build/assets/sub/app-4f2a91c3.js /build/manifest.json /build/assets/app-4f2a91c3.js.php; do
+    python3 -c 'import re,sys; sys.exit(0 if re.search(sys.argv[1], sys.argv[2]) else 1)' "$re" "$u" && { ok=0; fail "matched: ${u}"; }
+done
+[[ $ok -eq 1 ]] && pass "hashed names only: app-BqKz3Lx9.js, app-4f2a91c3.css, a font, a dash in the hash — not app.js, app-settings.js, PHP, dotfiles, subfolders, the manifest"
 
 # Before this change: the vhosts are what they were, but for these lines.
-if OLD=$(git -C "$ROOT" show HEAD:lib/app.sh 2>/dev/null) && [[ -n "$OLD" ]] && grep -q '_nginx_sensitive_files_block' "${ROOT}/lib/app.sh" && ! grep -q '_nginx_sensitive_files_block' <<< "$OLD"; then
+# 3df2a2f: version-5.30.0 before #618.
+if OLD=$(git -C "$ROOT" show 3df2a2f:lib/app.sh 2>/dev/null) && [[ -n "$OLD" ]]; then
     printf '%s\n' "$OLD" | sed "s#/etc/nginx/sites-available#${SITES}#g; s#/etc/nginx/sites-enabled#${TMP}/enabled#g; s#/etc/nginx/cipi-custom#${TMP}/custom#g" > "${TMP}/app-old.sh"
     ok=1
     for a in shop old site blog sym fast; do
@@ -125,8 +145,18 @@ A 'app_set shop basic_auth true' >/dev/null
 sed -i "s#/etc/nginx/cipi-basicauth#${TMP}/ba#g" "$LIB/app.sh"
 mkdir -p "${TMP}/ba" && echo 'u:$apr1$x$y' > "${TMP}/ba/shop.htpasswd"
 v=$(vh shop)
-grep -A2 'location ^~ /build/assets/ {' <<< "$v" | grep -q 'auth_basic "Restricted";' && pass "with basic auth on, /build/assets/ is behind it like every other location" || fail "basic auth: ${v}"
+grep -A2 'location ~ "^/build/assets/' <<< "$v" | grep -q 'auth_basic "Restricted";' && pass "with basic auth on, /build/assets/ is behind it like every other location" || fail "basic auth: ${v}"
 A 'app_set shop basic_auth false' >/dev/null; vh shop > "${TMP}/shop.vhost"
+
+# Custom with a list (cipi php entry): what the operator named runs, even under vendor/.
+A 'app_set site php_entry "index.php,vendor/tool/run.php"' >/dev/null
+v=$(vh site)
+e=$(grep -n '^    location ~ ^/(index\\.php|vendor/tool/run\\.php)\$ {$' <<< "$v" | cut -d: -f1)
+r=$(grep -n 'location ~\* (?:\\.(?:sql' <<< "$v" | cut -d: -f1)
+o=$(grep -n '^    location ~ \\.php\$ { return 404; }$' <<< "$v" | cut -d: -f1)
+[[ -n "$e" && -n "$r" && -n "$o" && "$e" -lt "$r" && "$r" -lt "$o" ]] && pass "custom with php entry: the named files first, then the files never served, then 404 for every other .php" || fail "entry order: e=${e} r=${r} o=${o} ${v}"
+cp "$SITES/site" "${TMP}/site-entry.vhost"
+A 'app_set site php_entry ""' >/dev/null; vh site > "${TMP}/site.vhost"
 
 # ── what nginx does with them ────────────────────────────────
 echo "--- nginx"
@@ -137,11 +167,14 @@ else
     cp /etc/nginx/fastcgi_params "$NG/conf/" 2>/dev/null || touch "$NG/conf/fastcgi_params"
     cp /etc/nginx/mime.types "$NG/conf/" 2>/dev/null || echo 'types { text/css css; application/javascript js; }' > "$NG/conf/mime.types"
     PORT=$(( 20000 + RANDOM % 20000 ))
-    for a in shop site blog sym fast; do
+    sed 's/server_name site.example.com;/server_name entry.example.com;/' "${TMP}/site-entry.vhost" > "${TMP}/entry.vhost"
+    # A prefix of the app's own (as cipi proxy writes them) next to the build regex.
+    sed -i 's#^    location / {$#    location ^~ /build/assets/legacy/ { return 418; }\n    location / {#' "${TMP}/shop.vhost"
+    for a in shop site blog sym fast entry; do
         mkdir -p "${NG}/apps/${a}"
         sed -e "s#/var/log/cipi-apps/${a}/#${NG}/apps/${a}/#g" \
             -e "s#listen 80;#listen 127.0.0.1:${PORT};#" -e '/listen \[::\]:80;/d' \
-            -e "s#/home/${a}/#${TMP}/www/${a}/#g" -e "s#unix:/run/php/${a}.sock#unix:${NG}/run/${a}.sock#g" \
+            -e "s#/home/${a}/#${TMP}/www/${a}/#g" -e "s#/home/site/#${TMP}/www/site/#g" -e "s#unix:/run/php/${a}.sock#unix:${NG}/run/${a}.sock#g" -e "s#/var/log/cipi-apps/site/#${NG}/apps/${a}/#g" \
             "${TMP}/${a}.vhost" > "$NG/conf/${a}.conf"
     done
     cat > "$NG/conf/nginx.conf" <<EOF
@@ -158,10 +191,11 @@ http {
     include ${NG}/conf/blog.conf;
     include ${NG}/conf/sym.conf;
     include ${NG}/conf/fast.conf;
+    include ${NG}/conf/entry.conf;
 }
 EOF
     if out=$(/usr/sbin/nginx -t -p "$NG" -c "$NG/conf/nginx.conf" 2>&1 || nginx -t -p "$NG" -c "$NG/conf/nginx.conf" 2>&1); then
-        pass "nginx -t takes the five vhosts"
+        pass "nginx -t takes the six vhosts (a ^~ prefix next to the build regex included)"
     else
         fail "nginx -t: ${out}"
     fi
@@ -180,6 +214,10 @@ EOF
         echo "x $f" > "$W/blog/current/$f"
     done
     echo 'console.log(1)' > "$W/shop/current/public/build/assets/app-4f2a91c3.js"
+    echo 'console.log(2)' > "$W/shop/current/public/build/assets/app.js"
+    echo 'console.log(3)' > "$W/shop/current/public/build/assets/app-settings.js"
+    echo '<?php echo 1;' > "$W/shop/current/public/build/assets/x-4f2a91c3.php"
+    mkdir -p "$W/site/htdocs/vendor/tool"; echo '<?php' > "$W/site/htdocs/vendor/tool/run.php"
     echo 'body{}' > "$W/shop/current/public/css/app.css"
     # The custom vhost's error_page 404 /404.html: a site's own page (without
     # one the 404 goes on to index.php, the app's — never to the file asked).
@@ -219,10 +257,61 @@ EOF
     grep -q '^HTTP/1.1 200' <<< "$h" && ! grep -qi '^Cache-Control' <<< "$h" && ! grep -qi '^Expires' <<< "$h" \
         && pass "…a stylesheet outside the build gets no lifetime: after a deploy the browser asks again" || fail "plain css headers: ${h}"
     c=$(code shop.example.com /build/assets/gone-0000.js); [[ "$c" == 502 || "$c" == 404 ]] && pass "a build asset that is gone is not served from somewhere else (${c}: Laravel's 404 page through index.php)" || fail "missing asset: ${c}"
+    bad=""
+    for u in /build/assets/app.js /build/assets/app-settings.js; do
+        h=$(hdr shop.example.com "$u")
+        grep -q '^HTTP/1.1 200' <<< "$h" && ! grep -qi '^Cache-Control' <<< "$h" && ! grep -qi '^Expires' <<< "$h" || bad="${bad} ${u}"
+    done
+    [[ -z "$bad" ]] && pass "…a build that keeps its names (app.js, app-settings.js) gets no lifetime" || fail "unhashed build names cached:${bad}"
+    c=$(code shop.example.com /build/assets/x-4f2a91c3.php); [[ "$c" == 502 ]] && pass "…and PHP under build/assets goes to PHP-FPM as before, never served as text" || fail "php in build: ${c}"
+    [[ "$(code shop.example.com /build/assets/legacy/x-4f2a91c3.js)" == 418 ]] && pass "…a ^~ prefix of the app's own (cipi proxy, cipi redirect) still wins" || fail "prefix lost"
+    c=$(code entry.example.com /vendor/tool/run.php); c2=$(code entry.example.com /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php); c3=$(code entry.example.com /backup.sql)
+    [[ "$c" == 502 && "$c2" == 404 && "$c3" == 404 ]] && pass "custom with php entry: vendor/tool/run.php, named, runs; PHPUnit and backup.sql answer 404" || fail "entry site: ${c} ${c2} ${c3}"
     h=$(hdr fast.example.com /build/assets/app-4f2a91c3.js)
     grep -q '^HTTP/1.1 200' <<< "$h" && grep -qi '^Cache-Control: max-age=315360000' <<< "$h" && pass "Octane: the same, served by nginx" || fail "octane build: ${h}"
     kill "$NGX_PID" 2>/dev/null; wait "$NGX_PID" 2>/dev/null; NGX_PID=""
 fi
+
+# ── migration 5.30.0, section 5: every PHP app's vhost written again ──
+echo "--- migration 5.30.0: the vhosts written again"
+MIG="${TMP}/mig5.sh"
+{
+    printf '%s\n' "$RUNC"
+    sed -n '/^# ── 5 ──/,/^echo "Migration 5.30.0 complete"/p' "${ROOT}/lib/migrations/5.30.0.sh" \
+        | sed "s#/etc/nginx/sites-available#${SITES}#g"
+} > "$MIG"
+cat > "$B/nginx" <<'NGX'
+#!/bin/bash
+echo "nginx $*" >> "$T/calls"
+[[ -f "$T/nginx-broken" ]] && exit 1
+if [[ -f "$T/nginx-refuses-new" ]] && grep -qs 'Never served (#618)' "$T"/sites/*; then exit 1; fi
+exit 0
+NGX
+printf '#!/bin/bash\nexit 0\n' > "$B/id"; chmod +x "$B/nginx" "$B/id"
+jq '. + {"front":{"user":"front","domain":"front.example.com","php":"8.4","custom":true,"runtime":"node","node_mode":"spa","node_output":"dist"}}' "${TMP}/cfg/apps.json" > "${TMP}/cfg/a.json" && mv "${TMP}/cfg/a.json" "${TMP}/cfg/apps.json"
+old_vhosts() { for a in shop old site blog sym fast front; do echo "OLD ${a}" > "${SITES}/${a}"; done; rm -f "$T/calls"; }
+mig() { PATH="${B}:${PATH}" bash "$MIG" 2>&1; }
+old_vhosts
+out=$(mig); rc=$?
+ok=1
+for a in site blog; do grep -q 'Never served (#618)' "${SITES}/${a}" || { ok=0; fail "${a}: not written again"; }; done
+for a in shop old fast; do grep -q 'build/assets' "${SITES}/${a}" || { ok=0; fail "${a}: not written again"; }; done
+grep -qF 'location ~ ^/index\.php(/|$) {' "${SITES}/sym" || { ok=0; fail "sym not written again"; }
+[[ "$(cat "${SITES}/front")" == "OLD front" ]] || { ok=0; fail "a Node app's vhost was touched"; }
+grep -q '# PHP runs from these files alone (cipi php entry shop): index.php' "${SITES}/shop" || { ok=0; fail "shop lost its php entry"; }
+[[ $rc -eq 0 && $ok -eq 1 ]] && grep -q 'vhosts: 6 PHP app(s) written again' <<< "$out" && grep -q 'systemctl reload nginx' "$T/calls" 2>/dev/null \
+    && pass "every PHP app's vhost is written again — php entry kept — a Node app's is not, nginx reloaded" || fail "migration rewrite: rc=${rc} ${out}"
+old_vhosts; touch "$T/nginx-refuses-new"
+out=$(mig); rc=$?
+ok=1; for a in shop old site blog sym fast front; do [[ "$(cat "${SITES}/${a}")" == "OLD ${a}" ]] || ok=0; done
+[[ $rc -eq 0 && $ok -eq 1 ]] && grep -q 'nginx -t refused the new vhosts — every one was put back' <<< "$out" \
+    && pass "nginx -t refuses them: every vhost is put back as it was, the migration goes on" || fail "rollback: rc=${rc} ${out} $(head -2 "${SITES}/site")"
+rm -f "$T/nginx-refuses-new"; old_vhosts; touch "$T/nginx-broken"
+out=$(mig); rc=$?
+ok=1; for a in shop old site blog sym fast front; do [[ "$(cat "${SITES}/${a}")" == "OLD ${a}" ]] || ok=0; done
+[[ $rc -eq 0 && $ok -eq 1 ]] && grep -q 'nginx -t fails before any vhost is written' <<< "$out" && ! grep -q 'reload' "$T/calls" \
+    && pass "nginx -t failing already: nothing is written, nothing reloaded, and it is said" || fail "broken before: rc=${rc} ${out}"
+rm -f "$T/nginx-broken"
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

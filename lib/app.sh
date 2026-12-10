@@ -4175,17 +4175,22 @@ EOF
 }
 
 # Vite's build of a Laravel app (public/build/assets): every file is named
-# after its content, and a new build brings new names — the browser may keep
-# them as long as it likes, and asks again for none (#618). `expires`, not
-# add_header: the server's security headers still apply. Nothing else gets a
-# lifetime: a stylesheet that keeps its name would stay old in the browser
-# after a deploy. One the app's own directives already give (cipi nginx edit)
-# is theirs. The access log keeps these requests (CrowdSec, metrics).
-# Usage: _nginx_build_assets_block <app> <auth_block>
+# after its content — app-BqKz3Lx9.js — and a new build brings new names, so
+# the browser may keep them as long as it likes and asks again for none
+# (#618). Only names that carry such a hash (a dash, eight characters with a
+# digit, a capital or an underscore among them, a static extension): a build
+# set up to keep its names (app.js, app-settings.js) gets no lifetime, nor
+# does PHP — it goes where it went. A regex location: a prefix of the app's
+# (cipi proxy, cipi redirect, ^~) still wins, and no two can clash. A file
+# that is not there goes where it went too (<fallback>). `expires`, not
+# add_header: the server's security headers still apply. Directives of the
+# app's own that already name /build/assets (cipi nginx edit) are theirs. The
+# access log keeps these requests (CrowdSec, metrics).
+# Usage: _nginx_build_assets_block <app> <auth_block> <fallback>
 _nginx_build_assets_block() {
-    local app="$1" auth="${2:-}"
+    local app="$1" auth="${2:-}" fallback="${3:-=404}"
     nginx_custom_get "$app" 2>/dev/null | grep -q '/build/assets' && return 0
-    printf '    location ^~ /build/assets/ {\n%s        expires max;\n        try_files $uri =404;\n    }\n' "$auth"
+    printf '    location ~ "^/build/assets/[^/.][^/]*-(?=[A-Za-z0-9_-]{0,7}[0-9A-Z_])[A-Za-z0-9_-]{8}\\.(?:css|js|mjs|map|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico|wasm|mp4|webm|mp3|ogg|wav)$" {\n%s        expires max;\n        try_files $uri %s;\n    }\n' "$auth" "$fallback"
 }
 
 _nginx_reverb_location_block() {
@@ -4687,7 +4692,10 @@ EOF
     # $(…) drops the trailing newline the next location needs.
     sensitive_deny=$(_nginx_sensitive_files_block)$'\n'
     if [[ "$vhost_type" == "laravel" ]]; then
-        build_assets=$(_nginx_build_assets_block "$app" "$auth_block")
+        # A missing build file goes where it always went: Octane, or index.php.
+        local build_fallback='/index.php?$query_string'
+        [[ -n "$octane_server" && -n "$octane_port" ]] && build_fallback='@octane'
+        build_assets=$(_nginx_build_assets_block "$app" "$auth_block" "$build_fallback")
         [[ -n "$build_assets" ]] && build_assets+=$'\n'
     fi
 
@@ -4703,6 +4711,11 @@ EOF
         php_others='    location ~ \.php$ { return 404; }
 '
     fi
+    # Custom: the files never served (#618) come before the location that runs
+    # every .php — or, with a list, right after it: a file the operator named
+    # (cipi php entry) runs even under vendor/, and nothing else does.
+    local sens_before="$sensitive_deny" sens_after=""
+    [[ -n "$php_entry" ]] && { sens_before=""; sens_after="$sensitive_deny"; }
 
     # $(…) drops the trailing newline the next location needs.
     local agent_block=""
@@ -4806,14 +4819,14 @@ ${cache_header}    client_max_body_size 256M;
 ${reverb_block}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
-${sensitive_deny}    ${php_location}
+${sens_before}    ${php_location}
 ${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
         fastcgi_read_timeout 300;
 ${cache_fpm}    }
-${php_others}${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
+${sens_after}${php_others}${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
     location = /favicon.ico { access_log off; log_not_found off; }
     location = /robots.txt  { access_log off; log_not_found off; }
     error_page 404 /404.html;

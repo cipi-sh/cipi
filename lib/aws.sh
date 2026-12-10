@@ -1506,7 +1506,7 @@ _aws_doctor() {   # <app> [--json]
         case "$t" in
             laravel)
                 if [[ -n "$php" ]] && ! "/usr/bin/php${php}" -m 2>/dev/null | grep -qix redis && ! _has_pkg predis/predis; then
-                    _chk fail "PHP ${php} has no redis extension" "sudo cipi php ext ${php} redis, or composer require predis/predis (REDIS_CLIENT=predis)"
+                    _chk fail "PHP ${php} has no redis extension" "Cipi installs it with each PHP, once the repository has it for ${php}: sudo cipi php upgrade — or composer require predis/predis (REDIS_CLIENT=predis)"
                 else
                     _chk ok "a Redis client for PHP"
                 fi

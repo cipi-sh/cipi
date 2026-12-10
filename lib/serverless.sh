@@ -1653,6 +1653,8 @@ _sls_doctor() {
             else _chk ok "SESSION_DRIVER=${sd}"; fi
             if [[ "$cs" == file || "$cs" == array ]]; then _chk "$sev" "CACHE_STORE=${cs}" "not shared with the server — database or redis"; else _chk ok "CACHE_STORE=${cs}"; fi
             if [[ "$dbc" == sqlite ]]; then _chk fail "DB_CONNECTION=sqlite" "a file on this server's disk: Lambda cannot open it — MariaDB, MySQL or PostgreSQL"
+            elif declare -F _aws_state >/dev/null && [[ "$(_aws_state "$app" 2>/dev/null | jq -r '.database.attached // false' 2>/dev/null)" == true ]]; then
+                _chk ok "DB_CONNECTION=${dbc} (on RDS, which lets the functions in)"
             else _chk ok "DB_CONNECTION=${dbc} (reached on the server's private address)"; fi
             [[ -n "$(jq -r '.DB_SOCKET // empty' <<< "$vals")" ]] && _chk fail "DB_SOCKET is set" "a Unix socket of this server: leave it empty, DB_HOST=127.0.0.1"
             [[ "$qc" == sync ]] && _chk info "QUEUE_CONNECTION=sync" "jobs dispatched on Lambda run inside the request"

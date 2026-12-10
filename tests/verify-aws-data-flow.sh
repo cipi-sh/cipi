@@ -33,15 +33,17 @@ pass() { echo "  OK: $*"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
 TMP=$(cd "$(mktemp -d)" && pwd -P) && [[ -n "$TMP" && -d "$TMP" ]] || exit 1
 USERS=(dlar dsym dwp dpg dcus)
+CREATED=()   # only the users this run made are removed
 cleanup() {
     local u
-    for u in "${USERS[@]}"; do id "$u" &>/dev/null && userdel -r "$u" &>/dev/null; done
+    for u in "${CREATED[@]}"; do id "$u" &>/dev/null && userdel -r "$u" &>/dev/null; done
     if [[ -n "${KEEP_TMP:-}" ]]; then echo "  (kept: ${TMP})"; else rm -rf "${TMP:?}"; fi
 }
 trap cleanup EXIT
 for u in "${USERS[@]}"; do
     id "$u" &>/dev/null && { echo "  (user $u exists already: not touching it)"; exit 1; }
     useradd -m -d "/home/${u}" -s /bin/bash "$u" || exit 1
+    CREATED+=("$u")
     mkdir -p "/home/${u}/shared"; chown -R "${u}:${u}" "/home/${u}"
 done
 

@@ -7,7 +7,8 @@
 #
 #   cipi_audit_rsyslog_write   /etc/rsyslog.d/30-cipi-audit.conf: a copy of
 #                              the panel API's records (cipi-api), of every
-#                              deploy (cipi-deploy) and of the seal
+#                              deploy (cipi-deploy), of every change made
+#                              through cipi (cipi-cli, 5.30.0) and of the seal
 #                              (cipi-log-seal) in /var/log/cipi/audit.log —
 #                              root's, where the API's user cannot write
 #   cipi_admin_logs_rule_write /etc/logrotate.d/cipi-admin-logs: /var/log/cipi
@@ -35,11 +36,13 @@ cipi_audit_rsyslog_write() {
     tmp=$(mktemp) || return 1
     cat > "$tmp" <<EOF
 # Cipi — the audit trail (cipi compliance). A copy, root's, of what the panel
-# API recorded (cipi-api), of every deploy (cipi-deploy) and of the log seal
-# (cipi-log-seal). They still go where they always went (auth.log, syslog);
-# this one is in ${log_dir}/audit.log, which the API's user cannot write —
-# kept by \`cipi compliance retention\` (admin), sealed every night.
-if (\$programname == "cipi-api" or \$programname == "cipi-deploy" or \$programname == "cipi-log-seal") then {
+# API recorded (cipi-api), of every deploy (cipi-deploy), of every change made
+# through cipi — over SSH, by the panel, by cron (cipi-cli, \`cipi audit\`) —
+# and of the log seal (cipi-log-seal). They still go where they always went
+# (auth.log, syslog); this one is in ${log_dir}/audit.log, which the API's
+# user cannot write — kept by \`cipi compliance retention\` (admin), sealed
+# every night.
+if (\$programname == "cipi-api" or \$programname == "cipi-deploy" or \$programname == "cipi-cli" or \$programname == "cipi-log-seal") then {
     action(type="omfile" file="${log_dir}/audit.log")
 }
 EOF

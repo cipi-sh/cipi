@@ -5,6 +5,10 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.30.0 adds `audit` (read-only: the ledger of what was changed through cipi
+# — over SSH, by cron, by the panel itself — and the check of its chain; the
+# panel's Audit trail shows it next to the API's own records).
+#
 # 5.29.0 adds the SBOM of an app (`app sbom`: read-only, the document on
 # standard output — the command refuses --output from www-data, so root never
 # writes a file where the panel says).
@@ -185,6 +189,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi app limits *, \
                                /usr/local/bin/cipi app jit *, \
                                /usr/local/bin/cipi app sbom *, \
+                               /usr/local/bin/cipi audit *, \
                                /usr/local/bin/cipi ini disable list *, \
                                /usr/local/bin/cipi ini disable add *, \
                                /usr/local/bin/cipi app logs read *, \

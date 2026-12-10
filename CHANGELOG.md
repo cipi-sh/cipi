@@ -4,6 +4,39 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.30.0] — 2026-12-10
+
+**What is done over SSH is recorded too, with who and from where.** Until now the audit trail of 5.29.0 had the panel's requests and the deploys; a change made with `sudo cipi …` in an SSH session was a line of `cipi.log` — what, not who, not from where. Now every change made through cipi, whatever the channel — SSH, the panel and the API, cron, systemd timers, a console — is a record of **`/var/log/cipi/actions.jsonl`**, root's and hash-chained: the user PAM logged in, **the SSH key that opened the session** (several people share the admin user, each with a key of their own), the address of the session, the origin, the command without its secrets, the app. **`cipi audit`** reads it; the panel's Audit trail shows it next to its own records (cipi/api 1.58.0, cipi/gui 4.23.0).
+
+### Added
+
+- **The ledger of actions** (`lib/actions-ledger.sh`): every `log_action` — what Cipi has always written to `cipi.log` when a command changes something, about 350 places — is also a record of `/var/log/cipi/actions.jsonl` (600, root): `seq`, `ts` (UTC), `host`, `event: cli.action`, `action` (the line of `cipi.log`), `command`, `app`, `origin`, `operator`, `sudo_user`, `ip`, `key`, `key_fp`, `pid`, `prev` (the SHA-256 of the line before it).
+  - **Who and from where are read by root from `/proc`**, never taken from the caller: the process chain above `cipi` gives the **origin** — `ssh` (an `sshd`/`sshd-session` above), `api` (www-data above: the panel's API, whose own trail says which token and who was signed in), `cron`, `systemd` (a timer), `console`, `local`; the **audit login uid** PAM set at login gives the **operator**, who is behind `sudo` even after `sudo -i`; `SSH_CONNECTION` of a process of the session gives the **address**; `SSH_USER_AUTH` (`ExposeAuthInfo`, which Cipi sets) gives **the key**: its comment in `authorized_keys` and its fingerprint.
+  - **The command without its secrets**: the command and its subcommand, the app, domains, addresses, numbers, versions, paths and short words are kept; a value after `=` only for flags that never carry one (`--php=`, `--days=`, `--domain=`, `--host=`…, else `--password=…`); `KEY=VALUE`, a key with spaces, what follows `github-token` or `password` — `…`. `cipi git github-token ghp_…` is recorded as `cipi git github-token …`.
+  - The app is named before the command runs, so `cipi app delete shop` still says `shop`.
+  - **Never in the way**: a record is written inside `|| true`, outside the ERR trap; a ledger that cannot be opened, or no `jq`, skips the record and the command goes on. About 35 ms a record; who and from where are worked out once per command.
+  - Each record goes to syslog as **`cipi-cli`** (authpriv): `auth.log`, and `/var/log/cipi/audit.log` through Cipi's rsyslog rule — next to the panel's (`cipi-api`), the deploys' and the seal's — so log forwarding keeps a copy off the server.
+- **`cipi audit [--days=7] [--app=] [--origin=ssh,cron] [--not-origin=api] [--operator=] [--page=] [--per-page=] [--json]`** (`lib/audit.sh`): the changes of the period, newest first — when, origin, who (with the key), from where, what. `--operator=` matches the login user, `sudo` user or the key's name. `--json`: `{data, meta: {page, per_page, total, days, ledger}}`, what the panel API reads.
+- **`cipi audit verify [--json]`**: the chain, record by record — intact (`records`, `first_seq`, `last_seq`), or broken at a line and why (a record changed, removed, a sequence that jumps). Exit 1 when broken, except with `--json`: the document says so. `cipi_ledger_verify` checks a ledger of years in a second with python3, line by line without it.
+- The panel API may run `cipi audit` (sudoers: read-only). `cipi help compliance` (and `cipi help audit`) and the completion have it.
+
+### Changed
+
+- **`cipi compliance admin_audit`** verifies the ledger: the changes of the period by origin (`ssh 3, api 12, cron 2`), the chain — **a record changed or removed is a fail** — and the period's records in the evidence bundle (`evidence/admin_audit/actions.jsonl`). No ledger yet: a warning, with what to run.
+- **`cipi compliance timeline`** reads the ledger: every change with who and from where, its command and origin. `cipi.log` is read only for what happened before the ledger began, so nothing is there twice.
+- **The rsyslog rule** (`/etc/rsyslog.d/30-cipi-audit.conf`) copies `cipi-cli` too.
+
+### Notes
+
+- **Migration 5.30.0**: the rsyslog rule rewritten and rsyslog restarted — only if it changed; a rule rsyslog refuses is taken out again. The ledger is created, 600, and its first record is the migration's own (`AUDIT LEDGER STARTED`). No app restarts, nothing is deployed, no log is deleted or shortened.
+- **What happened before this version** is in `cipi.log` (what) and `auth.log` (sudo and SSH logins: who, from where), not in the ledger.
+- The ledger is not rotated, like `deploys.jsonl`: a chain is checked from its first record. It is a few hundred bytes a change.
+- **Root can rewrite any file on the server**: the chain proves nothing older than the newest record was changed, and the syslog copy — forwarded off the server — is what makes that hold against root too.
+- **Tests**: `tests/verify-5.30.0-audit.sh` (71 checks) — the command without its secrets (a token after `github-token`, `--password=`, `KEY=VALUE`, a key with spaces; domains, addresses, versions, the app kept); who and from where from a `/proc` tree built for the test (`sudo cipi` over SSH with two keys in `authorized_keys`, the panel's PHP as www-data, cron, a systemd timer); records chained, 600, `cipi.log` still written; a ledger that cannot be opened and no `jq` never stop the command nor fire the ERR trap; `verify` intact, a record edited, one deleted, without python3; `cipi audit` filters and pages; the sudoers, the rsyslog rule, the completion, the help; `admin_audit` intact, broken, missing; the timeline with the ledger and `cipi.log` before it. `tests/verify-5.29.0-compliance.sh` takes the new rsyslog rule and an empty ledger. Every other suite as on 5.29.0.
+- Companion: cipi/api 1.58.0 (the server's records in `GET /api/audit-log`, `X-Cipi-Actor-Ip`), cipi/gui 4.23.0 (the Audit trail with both, the browser's address, the filters lined up), cipi/sdk (`auditLog()->server()`, `actor_ip`), cipi-cli (`audit-log --source`).
+
+---
+
 ## [5.29.0] — 2026-12-09
 
 **What a server under NIS2 is asked to show, it shows.** `cipi compliance` maps every control to the measures of NIS2 Article 21(2) and to the Annex of its Implementing Regulation (EU) 2024/2690 — the one written for cloud, data centre and managed service providers — next to ISO 27001 and SOC 2, and its report has a NIS2 table and where the server stands against the levels of the CADA proposal, which is not law. Six new controls: the SBOM of every app, the audit trail of administrative actions, log retention, log integrity, incident readiness and data location.

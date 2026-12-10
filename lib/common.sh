@@ -16,6 +16,9 @@ if [[ -z "${CIPI_LOG:-}" ]]; then
 fi
 
 source "${CIPI_LIB}/vault.sh"
+# What was changed through cipi, by whom, from where: actions.jsonl (5.30.0).
+# shellcheck source=lib/actions-ledger.sh
+[[ -f "${CIPI_LIB}/actions-ledger.sh" ]] && source "${CIPI_LIB}/actions-ledger.sh"
 
 info()    { echo -e "${GREEN}[INFO]${NC} $*"; }
 warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
@@ -26,6 +29,10 @@ step()    { echo -e "${CYAN}→${NC} $*"; }
 log_action() {
     mkdir -p "${CIPI_LOG}"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "${CIPI_LOG}/cipi.log"
+    # The same, as a record of the ledger: who, from where, which command.
+    if declare -F _cipi_audit_record >/dev/null; then
+        { _cipi_audit_record "$*"; } 2>/dev/null || true
+    fi
 }
 
 log_event() {

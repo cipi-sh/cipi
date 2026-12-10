@@ -103,6 +103,18 @@ run _aws_keys_cmd awslar rotate && NEWK=$(vault_read apps.json | jq -r '.awslar.
     && grep -qx "AWS_ACCESS_KEY_ID=${NEWK}" "$L" && [[ "$(fake '.users["cipi-awslar"].keys | join(",")')" == "\"${NEWK}\"" ]] \
     && pass "keys rotate: new key in .env, old one deleted" || fail "rotate: $(cat "${TMP}/out")"
 
+run _aws_status awslar --json && jq -e '.target == "laravel" and .mail.domain == "example.com" and .mail.attached and (.mail.verified | not)
+    and .mail.sandbox and .mail.max_24h == 200 and (.mail.records | length == 3) and .mail.records[0].name == "tok1abc._domainkey.example.com"
+    and .storage == null and (tostring | test("key_secret|env_prev") | not)' "${TMP}/out" >/dev/null \
+    && pass "status <app> --json: DKIM records, sandbox, no secret" || fail "status app json: $(cat "${TMP}/out")"
+run _aws_doctor awslar --json && jq -e '.app == "awslar" and (.ok | not) and ([.checks[] | select(.status == "fail") | .item] | index("aws/aws-sdk-php") != null)' "${TMP}/out" >/dev/null \
+    && pass "doctor --json: the missing package" || fail "doctor json: $(cat "${TMP}/out")"
+run _aws_status --json && jq -e '.installed and .account == "123456789012" and .boundary_policy == "cipi-app-boundary" and .apps[0].app == "awslar" and .apps[0].mail == "example.com"' "${TMP}/out" >/dev/null \
+    && pass "status --json: the server and its apps" || fail "server json: $(cat "${TMP}/out")"
+( _aws_identity_doc() { echo '{"accountId":"123456789012","region":"eu-south-1"}'; }; _aws_policy_cmd --json ) > "${TMP}/out" 2>&1 \
+    && jq -e '.account == "123456789012" and .boundary_name == "cipi-app-boundary" and (.server_policy.Statement | length > 5) and (.boundary_policy.Statement | length == 4)' "${TMP}/out" >/dev/null \
+    && pass "policy --json" || fail "policy json: $(cat "${TMP}/out")"
+
 run _aws_storage_on awslar --public=avatars/ && pass "storage on" || fail "storage on: $(cat "${TMP}/out")"
 BK=$(vault_read apps.json | jq -r '.awslar.aws.storage.bucket')
 _aws_bucket_ok "$BK" && pass "bucket ${BK}" || fail "bucket name '${BK}'"
@@ -128,6 +140,10 @@ cmp -s "$L" "${TMP}/lar.orig" && pass ".env back byte for byte" || fail ".env no
 [[ "$(fake ".buckets | has(\"${BK}\")")" == true ]] && pass "the bucket stays" || fail "bucket deleted by off"
 
 run _aws_storage_destroy awslar && fail "destroy without --confirm" || pass "destroy needs --confirm"
+( export SUDO_USER=www-data; _aws_storage_destroy awslar --confirm=awslar ) > "${TMP}/out" 2>&1 && fail "destroy from the panel" \
+    || { grep -q "server's shell" "${TMP}/out" && pass "destroy refused from the panel (www-data)" || fail "panel refusal: $(cat "${TMP}/out")"; }
+( export SUDO_USER=www-data; _aws_uninstall ) > "${TMP}/out" 2>&1 && fail "uninstall from the panel" || pass "uninstall refused from the panel"
+
 python3 - "${FAKE_AWS_STATE}/state.json" "$BK" <<'EOF'
 import json, sys
 s = json.load(open(sys.argv[1])); s["buckets"][sys.argv[2]]["objects"] = 3; json.dump(s, open(sys.argv[1], "w"))

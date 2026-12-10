@@ -38,6 +38,8 @@
 #     cipi-* buckets.
 #   - Data is never deleted by `off` or by editing cipi.yml: only `destroy`,
 #     with --confirm=<app>, deletes an identity Cipi created or an empty bucket.
+#     `destroy` and `uninstall` are the server's shell only: the panel's API
+#     (www-data, through sudoers) is refused them.
 #   - What Cipi changes in .env it can put back: the earlier value of every
 #     key it sets is kept, and `off` restores it.
 #############################################
@@ -246,13 +248,21 @@ _aws_policy_app() {   # <account> <region> <mail domain or ""> <bucket or "">
          ] end))}'
 }
 
-_aws_policy_cmd() {
+_aws_policy_cmd() {   # [--json]
     local doc acct region
+    unset ARG_json 2>/dev/null || true
+    parse_args "$@"
     if ! doc=$(_aws_identity_doc); then
         error "No instance metadata: this server is not an EC2 instance. SES and S3 for apps need a Cipi server on EC2."
         exit 1
     fi
     acct=$(jq -r '.accountId' <<< "$doc"); region=$(jq -r '.region' <<< "$doc")
+    if [[ "${ARG_json:-false}" == true ]]; then
+        jq -n --arg acct "$acct" --arg region "$region" --arg b "$AWS_BOUNDARY" --arg r "$AWS_ROLE_NAME" \
+              --argjson bp "$(_aws_policy_boundary)" --argjson sp "$(_aws_policy_server "$acct")" \
+            '{account: $acct, region: $region, boundary_name: $b, role_name: $r, boundary_policy: $bp, server_policy: $sp}'
+        return 0
+    fi
     echo -e "\n${BOLD}AWS for Cipi — two policies, one role${NC}  ${DIM}(account ${acct}, ${region})${NC}\n"
     echo -e "${BOLD}1.${NC} IAM → Policies → Create policy → JSON → paste → name it ${CYAN}${AWS_BOUNDARY}${NC}"
     echo -e "   ${DIM}The most any app of this server can ever do. Cipi cannot change it.${NC}\n"
@@ -343,6 +353,15 @@ _aws_guard_off() {
     command -v ufw &>/dev/null && ufw reload >/dev/null 2>&1 || true
 }
 
+# Deleting stays the server's: the panel's API (www-data) can turn things on
+# and off, never delete an identity, a bucket, or AWS from the server.
+_aws_refuse_panel() {   # <what>
+    if [[ "${SUDO_USER:-}" == "www-data" ]]; then
+        error "${1} is done at the server's shell, not from the panel: sudo cipi aws …"
+        exit 1
+    fi
+}
+
 # ── install / uninstall ──────────────────────────────────────
 
 _aws_install() {
@@ -389,6 +408,7 @@ _aws_apps_with_resources() {
 }
 
 _aws_uninstall() {
+    _aws_refuse_panel "Removing AWS from the server"
     local apps
     apps=$(_aws_apps_with_resources | paste -sd' ' -)
     if [[ -n "$apps" ]]; then
@@ -847,6 +867,7 @@ _aws_mail_destroy() {   # <app> --confirm=<app>
     local app="$1"; shift
     unset ARG_confirm 2>/dev/null || true
     parse_args "$@"
+    _aws_refuse_panel "Deleting an SES identity"
     _aws_need_installed; _aws_need_app "$app"
     [[ "${ARG_confirm:-}" == "$app" ]] || { error "Deleting needs --confirm=${app}"; exit 1; }
     local st d created other
@@ -872,7 +893,9 @@ _aws_mail_cmd() {   # <app> [on|off|status|destroy] …
     case "$sub" in
         on)        _aws_mail_on "$app" "$@" ;;
         off)       _aws_mail_off "$app" ;;
-        status|verify) _aws_need_installed; _aws_need_app "$app"; _aws_mail_show "$app" ;;
+        status|verify)
+            _aws_need_installed; _aws_need_app "$app"
+            if [[ " $* " == *" --json "* ]]; then _aws_mail_json "$app"; else _aws_mail_show "$app"; fi ;;
         destroy)   _aws_mail_destroy "$app" "$@" ;;
         *) error "Unknown: sudo cipi aws mail <app> ${sub}"; exit 1 ;;
     esac
@@ -1020,6 +1043,7 @@ _aws_storage_destroy() {   # <app> --confirm=<app>
     local app="$1"; shift
     unset ARG_confirm 2>/dev/null || true
     parse_args "$@"
+    _aws_refuse_panel "Deleting a bucket"
     _aws_need_installed; _aws_need_app "$app"
     [[ "${ARG_confirm:-}" == "$app" ]] || { error "Deleting needs --confirm=${app}"; exit 1; }
     local st bk created n
@@ -1050,7 +1074,9 @@ _aws_storage_cmd() {   # <app> [on|off|sync|status|destroy] …
         on)        _aws_storage_on "$app" "$@" ;;
         off)       _aws_storage_off "$app" ;;
         sync)      _aws_storage_sync "$app" "$@" ;;
-        status)    _aws_need_installed; _aws_need_app "$app"; _aws_storage_show "$app" ;;
+        status)
+            _aws_need_installed; _aws_need_app "$app"
+            if [[ " $* " == *" --json "* ]]; then _aws_state "$app" | jq '.storage // null'; else _aws_storage_show "$app"; fi ;;
         destroy)   _aws_storage_destroy "$app" "$@" ;;
         *) error "Unknown: sudo cipi aws storage <app> ${sub}"; exit 1 ;;
     esac
@@ -1078,33 +1104,71 @@ _aws_keys_cmd() {   # <app> rotate
 
 # ── status / doctor ──────────────────────────────────────────
 
+# The mail of an app as JSON — what Cipi keeps, and what SES says now — or null.
+_aws_mail_json() {   # <app>
+    local app="$1" st d j acct
+    st=$(_aws_state "$app"); d=$(jq -r '.mail.domain // empty' <<< "$st")
+    if [[ -z "$d" ]]; then echo null; return 0; fi
+    j=$(_aws_ses_identity "$d" || echo '{}')
+    acct=$(_aws sesv2 get-account 2>/dev/null || echo '{}')
+    jq -n --argjson m "$(jq -c '.mail' <<< "$st")" --argjson j "$j" --argjson a "$acct" '
+      $m + {
+        found: ($j | has("IdentityType")),
+        verified: ($j.VerifiedForSendingStatus // false),
+        dkim_status: ($j.DkimAttributes.Status // null),
+        records: [($j.DkimAttributes.Tokens // [])[] | {type: "CNAME", name: (. + "._domainkey." + $m.domain), value: (. + ".dkim.amazonses.com")}],
+        sandbox: (if ($a | has("ProductionAccessEnabled")) then ($a.ProductionAccessEnabled | not) else null end),
+        max_24h: (if ($a.SendQuota.Max24HourSend // null) == null then null else ($a.SendQuota.Max24HourSend | floor) end)
+      }'
+}
+
+# Everything about one app, as JSON. Never the secret, never what .env held.
+_aws_app_json() {   # <app>
+    local app="$1" st
+    st=$(_aws_state "$app")
+    jq -n --arg a "$app" --arg t "$(_aws_target "$app" 2>/dev/null || echo unsupported)" --arg r "$(_aws_region)" \
+          --argjson st "$st" --argjson mail "$(_aws_mail_json "$app")" '
+      {app: $a, target: $t, region: $r, user: ($st.user // null), key_id: ($st.key_id // null),
+       mail: $mail, storage: ($st.storage // null)}'
+}
+
+_aws_server_json() {
+    local c doc ec2=false guard=false apps
+    c=$(_aws_cfg)
+    doc=$(_aws_identity_doc 2>/dev/null || echo '{}')
+    [[ "$(jq -r '.accountId // empty' <<< "$doc")" != "" ]] && ec2=true
+    if _aws_installed && _aws_guard_effective; then guard=true; fi
+    apps=$(vault_read apps.json | jq -c '[to_entries[] | select((.value.aws.mail // null) != null or (.value.aws.storage // null) != null)
+        | {app: .key, mail: (.value.aws.mail.domain // null), mail_attached: (.value.aws.mail.attached // false),
+           bucket: (.value.aws.storage.bucket // null), storage_attached: (.value.aws.storage.attached // false)}]')
+    jq -n --argjson c "$c" --argjson d "$doc" --argjson ec2 "$ec2" --argjson guard "$guard" --argjson apps "$apps" \
+          --arg b "$AWS_BOUNDARY" --arg role "$AWS_ROLE_NAME" '
+      {installed: (($c.account // "") != ""), ec2: $ec2,
+       account: ($c.account // $d.accountId // null), region: ($c.region // $d.region // null),
+       role: ($c.role // null), installed_at: ($c.installed_at // null), guard: $guard,
+       boundary_policy: $b, suggested_role: $role, apps: $apps}'
+}
+
 _aws_status() {   # [<app>] [--json]
     local app="" a
     for a in "$@"; do [[ "$a" == --* ]] || app="$a"; done
     unset ARG_json 2>/dev/null || true
     parse_args "$@"
-    if [[ "${ARG_json:-}" == true ]]; then
-        if [[ -n "$app" ]]; then
-            _aws_app_ok "$app" && app_exists "$app" || { error "App '${app}' not found"; exit 1; }
-            _aws_state "$app" | jq --arg a "$app" '{app: $a, user: (.user // null), key_id: (.key_id // null), mail: (.mail // null), storage: (.storage // null)}'
-        else
-            jq -n --argjson c "$(_aws_cfg)" --argjson apps "$(_aws_apps_with_resources | jq -R -s -c 'split("\n") | map(select(. != ""))')" \
-                '{installed: (($c.account // "") != ""), account: ($c.account // null), region: ($c.region // null), role: ($c.role // null), apps: $apps}'
-        fi
-        return 0
-    fi
-    if ! _aws_installed; then
-        echo -e "  AWS: ${DIM}not set up — sudo cipi aws policy, then sudo cipi aws install${NC}"
-        return 0
-    fi
+    local json="${ARG_json:-false}"
     if [[ -n "$app" ]]; then
-        _aws_need_app "$app"
+        _aws_need_installed; _aws_need_app "$app"
+        if [[ "$json" == true ]]; then _aws_app_json "$app"; return 0; fi
         echo -e "\n${BOLD}AWS — ${app}${NC}  ${DIM}($(_aws_target "$app"), $(_aws_region))${NC}"
         local st; st=$(_aws_state "$app")
         echo -e "  IAM user: $(jq -r '.user // "none"' <<< "$st")   access key: $(jq -r '.key_id // "none"' <<< "$st")"
         _aws_mail_show "$app"
         _aws_storage_show "$app"
         echo ""
+        return 0
+    fi
+    if [[ "$json" == true ]]; then _aws_server_json; return 0; fi
+    if ! _aws_installed; then
+        echo -e "  AWS: ${DIM}not set up — sudo cipi aws policy, then sudo cipi aws install${NC}"
         return 0
     fi
     local c; c=$(_aws_cfg)
@@ -1122,32 +1186,38 @@ _aws_status() {   # [<app>] [--json]
     echo ""
 }
 
-_aws_doctor() {   # <app>
-    local app="${1:-}"
-    [[ -n "$app" ]] || { error "Usage: sudo cipi aws doctor <app>"; exit 1; }
+# What the code of an app still needs. Checks are "ok", "fail", "warn" or
+# "info"; with --json: {app, target, ok, checks: [{status, item, hint}]}.
+_aws_doctor() {   # <app> [--json]
+    local app="" a
+    for a in "$@"; do [[ "$a" == --* ]] || app="$a"; done
+    unset ARG_json 2>/dev/null || true
+    parse_args "$@"
+    [[ -n "$app" ]] || { error "Usage: sudo cipi aws doctor <app> [--json]"; exit 1; }
     _aws_need_installed; _aws_need_app "$app"
-    local t st md bk lock rel ok=true p plugins
+    local t st md bk lock rel p plugins s
+    local -a C=()
+    _chk() { C+=("${1}"$'\t'"${2}"$'\t'"${3:-}"); }
     t=$(_aws_target "$app"); st=$(_aws_state "$app"); md=$(_aws_mail_domain "$st"); bk=$(_aws_bucket "$st")
     rel="/home/${app}/current"
     [[ -d "$rel" ]] || rel="/home/${app}/htdocs"
     lock="${rel}/composer.lock"
-    echo -e "\n${BOLD}AWS doctor — ${app}${NC} ${DIM}(${t})${NC}"
     _has_pkg() { [[ -f "$lock" ]] && jq -e --arg p "$1" '[(.packages // [])[].name] | index($p) != null' "$lock" >/dev/null 2>&1; }
     _need_pkg() {   # <package> <why>
-        if _has_pkg "$1"; then echo -e "  ${GREEN}✓${NC} $1"; else echo -e "  ${RED}✗${NC} $1 — $2: composer require $1"; ok=false; fi
+        if _has_pkg "$1"; then _chk ok "$1"; else _chk fail "$1" "$2: composer require $1"; fi
     }
-    if _aws_guard_effective; then echo -e "  ${GREEN}✓${NC} metadata guard on"; else echo -e "  ${RED}✗${NC} metadata guard not working — sudo cipi aws install"; ok=false; fi
-    [[ -n "$md" || -n "$bk" ]] || echo -e "  ${DIM}Nothing attached: sudo cipi aws mail ${app} on --domain=…, sudo cipi aws storage ${app} on${NC}"
+    if _aws_guard_effective; then _chk ok "metadata guard on"; else _chk fail "metadata guard not working" "sudo cipi aws install"; fi
+    [[ -n "$md" || -n "$bk" ]] || _chk info "nothing attached" "sudo cipi aws mail ${app} on --domain=…, sudo cipi aws storage ${app} on"
     case "$t" in
         laravel)
             [[ -z "$md" ]] || _need_pkg aws/aws-sdk-php "Laravel's SES mailer"
             [[ -z "$bk" ]] || _need_pkg league/flysystem-aws-s3-v3 "Laravel's s3 disk"
-            [[ -z "$bk" ]] || echo -e "  ${DIM}•${NC} Cipi buckets have ACLs off: public files are the ones under the public prefixes, not 'public' visibility" ;;
+            [[ -z "$bk" ]] || _chk info "Cipi buckets have ACLs off" "public files are the ones under the public prefixes, not 'public' visibility" ;;
         symfony)
             [[ -z "$md" ]] || _need_pkg symfony/amazon-mailer "MAILER_DSN=ses+api://…"
             if [[ -n "$bk" ]]; then
                 _need_pkg league/flysystem-aws-s3-v3 "a Flysystem S3 storage"
-                echo -e "  ${DIM}•${NC} Point your Flysystem S3 adapter at %env(AWS_BUCKET)% and %env(AWS_DEFAULT_REGION)%, with the keys AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY"
+                _chk info "Flysystem S3 adapter" "point it at %env(AWS_BUCKET)% and %env(AWS_DEFAULT_REGION)%, with AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY"
             fi ;;
         wp-dotenv|wp-config)
             plugins=""
@@ -1157,27 +1227,47 @@ _aws_doctor() {   # <app>
             _wp_plugin() {   # <slug…> <name>
                 local name="${!#}" s found=false
                 for s in "${@:1:$#-1}"; do [[ -n "$plugins" && -d "${plugins}/${s}" ]] && found=true; done
-                if [[ "$found" == true ]]; then echo -e "  ${GREEN}✓${NC} ${name}"; else echo -e "  ${RED}✗${NC} ${name} — install and activate it (commit it to the repository)"; ok=false; fi
+                if [[ "$found" == true ]]; then _chk ok "$name"; else _chk fail "$name" "install and activate it (commit it to the repository)"; fi
             }
             [[ -z "$md" ]] || _wp_plugin wp-ses wp-offload-ses "WP Offload SES (Lite or full)"
             [[ -z "$bk" ]] || _wp_plugin amazon-s3-and-cloudfront amazon-s3-and-cloudfront-pro "WP Offload Media (Lite or full)"
             if [[ "$t" == wp-dotenv ]]; then
-                echo -e "  ${BOLD}Bedrock/Radicle:${NC} add to config/application.php:"
-                [[ -z "$md" ]] || printf "    %s\n" "Config::define('WPOSES_AWS_ACCESS_KEY_ID', env('AWS_ACCESS_KEY_ID'));" "Config::define('WPOSES_AWS_SECRET_ACCESS_KEY', env('AWS_SECRET_ACCESS_KEY'));"
-                [[ -z "$bk" ]] || printf "    %s\n" "Config::define('AS3CF_SETTINGS', serialize(['provider' => 'aws', 'access-key-id' => env('AWS_ACCESS_KEY_ID'), 'secret-access-key' => env('AWS_SECRET_ACCESS_KEY'), 'bucket' => env('AWS_BUCKET'), 'region' => env('AWS_DEFAULT_REGION')]));"
+                if [[ -n "$md" ]]; then
+                    _chk info "config/application.php" "Config::define('WPOSES_AWS_ACCESS_KEY_ID', env('AWS_ACCESS_KEY_ID'));"
+                    _chk info "config/application.php" "Config::define('WPOSES_AWS_SECRET_ACCESS_KEY', env('AWS_SECRET_ACCESS_KEY'));"
+                fi
+                [[ -z "$bk" ]] || _chk info "config/application.php" "Config::define('AS3CF_SETTINGS', serialize(['provider' => 'aws', 'access-key-id' => env('AWS_ACCESS_KEY_ID'), 'secret-access-key' => env('AWS_SECRET_ACCESS_KEY'), 'bucket' => env('AWS_BUCKET'), 'region' => env('AWS_DEFAULT_REGION')]));"
             fi
-            [[ -z "$md" ]] || echo -e "  ${DIM}•${NC} WP Offload SES: choose the region $(_aws_region) in its settings" ;;
+            [[ -z "$md" ]] || _chk info "WP Offload SES region" "choose $(_aws_region) in its settings" ;;
     esac
     if [[ -n "$md" ]]; then
         local j; j=$(_aws_ses_identity "$md" || echo '{}')
-        if [[ "$(jq -r '.VerifiedForSendingStatus // false' <<< "$j")" == true ]]; then echo -e "  ${GREEN}✓${NC} ${md} verified in SES"
-        else echo -e "  ${RED}✗${NC} ${md} not verified yet — the DKIM records: sudo cipi aws mail ${app}"; ok=false; fi
+        if [[ "$(jq -r '.VerifiedForSendingStatus // false' <<< "$j")" == true ]]; then _chk ok "${md} verified in SES"
+        else _chk fail "${md} not verified yet" "add the DKIM records: sudo cipi aws mail ${app}"; fi
     fi
     if [[ "$t" == laravel && -f "${rel}/bootstrap/cache/config.php" ]]; then
-        echo -e "  ${YELLOW}!${NC} config is cached: the new .env values apply after the next deploy or php artisan config:clear"
+        _chk warn "config is cached" "the new .env values apply after the next deploy or php artisan config:clear"
     fi
+
+    if [[ "${ARG_json:-false}" == true ]]; then
+        printf '%s\n' "${C[@]}" | jq -R -s --arg a "$app" --arg t "$t" '
+          split("\n") | map(select(. != "") | split("\t") | {status: .[0], item: .[1], hint: (.[2] // "")}) as $c
+          | {app: $a, target: $t, ok: ([$c[] | select(.status == "fail")] | length == 0), checks: $c}'
+        return 0
+    fi
+    echo -e "\n${BOLD}AWS doctor — ${app}${NC} ${DIM}(${t})${NC}"
+    local fails=0 line item hint
+    for line in "${C[@]}"; do
+        IFS=$'\t' read -r s item hint <<< "$line"
+        case "$s" in
+            ok)   echo -e "  ${GREEN}✓${NC} ${item}" ;;
+            fail) echo -e "  ${RED}✗${NC} ${item}$([[ -n "$hint" ]] && echo " — ${hint}")"; fails=$((fails + 1)) ;;
+            warn) echo -e "  ${YELLOW}!${NC} ${item}$([[ -n "$hint" ]] && echo " — ${hint}")" ;;
+            *)    echo -e "  ${DIM}•${NC} ${item}$([[ -n "$hint" ]] && echo ": ${hint}")" ;;
+        esac
+    done
     echo ""
-    [[ "$ok" == true ]] && success "Nothing missing" || warn "Some things are missing (above)"
+    if (( fails == 0 )); then success "Nothing missing"; else warn "Some things are missing (above)"; fi
     return 0
 }
 
@@ -1244,7 +1334,7 @@ aws_command() {
     local sub="${1:-status}"
     [[ $# -gt 0 ]] && shift
     case "$sub" in
-        policy)    _aws_policy_cmd ;;
+        policy)    _aws_policy_cmd "$@" ;;
         install)   _aws_install "$@" ;;
         uninstall) _aws_uninstall ;;
         status)    _aws_status "$@" ;;

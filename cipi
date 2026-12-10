@@ -1461,10 +1461,10 @@ show_help_topic() {
         aws|ses|s3)
             _help_topic_header "AWS: SES and S3 for an app"
             echo ""
-            _help_cmd "cipi aws policy"                    "The two IAM policies and the role to create in the AWS console"
+            _help_cmd "cipi aws policy"                    "The two IAM policies and the role to create in the AWS console  ${DIM}[--json]${NC}"
             _help_cmd "cipi aws install"                   "Once per EC2 server: checks the role, installs the AWS CLI, lets only root use the role"
             _help_cmd "cipi aws status [<app>] [--json]"   "The account, the metadata guard, and what each app has"
-            _help_cmd "cipi aws doctor <app>"              "What the code still needs: packages, plugins, DNS records"
+            _help_cmd "cipi aws doctor <app>"              "What the code still needs: packages, plugins, DNS records  ${DIM}[--json]${NC}"
             _help_cmd "cipi aws mail <app> on --domain=<d>" "Send mail through SES as <d>  ${DIM}[--force]${NC}"
             _help_cmd "cipi aws mail <app> off"            "Back to the app's own mail settings; the identity stays"
             _help_cmd "cipi aws mail <app> [status]"       "DKIM records to add, verification, SES sandbox"
@@ -1478,6 +1478,7 @@ show_help_topic() {
             _help_note "For Laravel, Symfony and WordPress apps on a Cipi server on EC2. Each app gets an IAM user of its own"
             _help_note "(cipi-<app>) limited to its identity and its bucket; the instance role answers root only."
             _help_note "From cipi.yml too: aws.mail.domain, aws.storage.public — sudo cipi yml plan <app>."
+            _help_note "From the panel too, except destroy and uninstall: deleting stays at the server's shell."
             echo ""
             ;;
 

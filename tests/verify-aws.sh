@@ -187,6 +187,16 @@ grep -q 'aws|ses|s3)' "${ROOT}/cipi" && grep -q 'nginx cache aws smtp' "${ROOT}/
 grep -q 'policy install uninstall status doctor mail storage keys' "${LIB}/completion.sh" && pass "completion" || fail "completion"
 grep -q 'awscli-exe-linux-${arch}.zip' "${LIB}/backup.sh" && pass "backup installs the CLI of the machine's architecture" || fail "backup CLI arch"
 
+echo "--- the panel"
+SUD="${LIB}/cipi-api-sudoers.sh"
+for c in "aws status *" "aws policy --json" "aws install" "aws doctor *" "aws mail *" "aws storage *" "aws keys *"; do
+    grep -qF "/usr/local/bin/cipi ${c}, " "$SUD" && pass "sudoers: cipi ${c}" || fail "sudoers misses cipi ${c}"
+done
+grep -qF "cipi aws uninstall" "$SUD" && fail "sudoers lets the panel uninstall AWS" || pass "sudoers: no aws uninstall"
+grep -c '_aws_refuse_panel "' "${LIB}/aws.sh" | grep -qx 3 && pass "destroy (mail, storage) and uninstall refuse www-data" || fail "panel refusals"
+grep -q ' public confirm "' "${LIB}/actions-ledger.sh" && pass "ledger shows --public= and --confirm=" || fail "ledger plain flags"
+grep -q '^### Added — AWS: SES and S3 for an app' "${ROOT}/CHANGELOG.md" && pass "changelog" || fail "changelog"
+
 echo ""
 echo "Passed: ${PASS}  Failed: ${FAIL}"
 [[ $FAIL -eq 0 ]]

@@ -2,7 +2,7 @@
 #############################################
 # Cipi — AWS: SES (mail) and S3 (storage) for an app
 #
-#   cipi aws policy                         the two IAM policies to create, and how
+#   cipi aws policy                         the IAM policies to create, and how
 #   cipi aws install                        once per server (EC2): checks the role,
 #                                           installs the AWS CLI, guards the metadata
 #   cipi aws uninstall                      refuses while an app still has resources
@@ -178,7 +178,106 @@ _aws_policy_boundary() {
          Resource: "arn:aws:s3:::cipi-*"},
         {Sid: "AppObjects", Effect: "Allow",
          Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
-         Resource: "arn:aws:s3:::cipi-*/*"}
+         Resource: "arn:aws:s3:::cipi-*/*"},
+        {Sid: "LambdaLogs", Effect: "Allow",
+         Action: ["logs:CreateLogStream", "logs:PutLogEvents"],
+         Resource: "arn:aws:logs:*:*:log-group:/aws/lambda/cipi-*:*"},
+        {Sid: "LambdaNetwork", Effect: "Allow",
+         Action: ["ec2:CreateNetworkInterface", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSubnets",
+                  "ec2:DeleteNetworkInterface", "ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses"],
+         Resource: "*"},
+        {Sid: "LambdaSecrets", Effect: "Allow",
+         Action: ["ssm:GetParameters", "ssm:GetParameter"],
+         Resource: "arn:aws:ssm:*:*:parameter/cipi/*"},
+        {Sid: "LambdaSecretsKey", Effect: "Allow", Action: ["kms:Decrypt"], Resource: "*",
+         Condition: {StringLike: {"kms:ViaService": "ssm.*.amazonaws.com"}}},
+        {Sid: "LambdaInvoke", Effect: "Allow", Action: ["lambda:InvokeFunction"],
+         Resource: "arn:aws:lambda:*:*:function:cipi-*"}
+      ]}'
+}
+
+# What the instance role needs on top of cipi-server for Lambda (cipi
+# serverless): the cipi-* functions, their execution roles — created only with
+# the boundary, passed only to Lambda — the network Cipi creates in the
+# server's VPC, the parameters under /cipi/, the logs of the functions, and
+# for primary mode API Gateway, ACM and CloudFront. A second policy: a server
+# that does not use Lambda does not need it, and one policy would pass IAM's
+# size limit.
+_aws_policy_server_lambda() {   # <account> [instance id]
+    local acct="$1" inst="${2:-}"
+    jq -n --arg acct "$acct" --arg b "$AWS_BOUNDARY" --arg inst "$inst" '
+      ("arn:aws:iam::" + $acct + ":policy/" + $b) as $boundary |
+      ("arn:aws:iam::" + $acct + ":role/cipi/*") as $roles |
+      {
+      Version: "2012-10-17",
+      Statement: [
+        {Sid: "Functions", Effect: "Allow",
+         Action: ["lambda:CreateFunction", "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration",
+                  "lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:DeleteFunction",
+                  "lambda:PublishVersion", "lambda:ListVersionsByFunction",
+                  "lambda:CreateAlias", "lambda:UpdateAlias", "lambda:GetAlias", "lambda:DeleteAlias",
+                  "lambda:PutFunctionConcurrency", "lambda:DeleteFunctionConcurrency", "lambda:GetFunctionConcurrency",
+                  "lambda:InvokeFunction", "lambda:AddPermission", "lambda:RemovePermission", "lambda:GetPolicy",
+                  "lambda:TagResource", "lambda:ListTags"],
+         Resource: ("arn:aws:lambda:*:" + $acct + ":function:cipi-*")},
+        {Sid: "BrefLayers", Effect: "Allow", Action: ["lambda:GetLayerVersion"],
+         Resource: "arn:aws:lambda:*:873528684822:layer:*:*"},
+        {Sid: "CreateRolesWithBoundary", Effect: "Allow", Action: ["iam:CreateRole"], Resource: $roles,
+         Condition: {StringEquals: {"iam:PermissionsBoundary": $boundary}}},
+        {Sid: "ManageRoles", Effect: "Allow",
+         Action: ["iam:GetRole", "iam:DeleteRole", "iam:TagRole", "iam:PutRolePolicy", "iam:GetRolePolicy",
+                  "iam:DeleteRolePolicy", "iam:ListRolePolicies"],
+         Resource: $roles},
+        {Sid: "PassRolesToLambdaOnly", Effect: "Allow", Action: ["iam:PassRole"], Resource: $roles,
+         Condition: {StringEquals: {"iam:PassedToService": "lambda.amazonaws.com"}}},
+        {Sid: "KeepTheRoleBoundary", Effect: "Deny",
+         Action: ["iam:DeleteRolePermissionsBoundary", "iam:PutRolePermissionsBoundary", "iam:AttachRolePolicy",
+                  "iam:UpdateAssumeRolePolicy"],
+         Resource: $roles},
+        {Sid: "CheckTheBoundary", Effect: "Allow", Action: ["iam:GetPolicy", "iam:GetPolicyVersion"], Resource: $boundary},
+        {Sid: "NetworkRead", Effect: "Allow", Action: ["ec2:Describe*"], Resource: "*"},
+        {Sid: "NetworkCreate", Effect: "Allow",
+         Action: ["ec2:CreateSubnet", "ec2:CreateSecurityGroup", "ec2:CreateRouteTable", "ec2:CreateRoute",
+                  "ec2:ReplaceRoute", "ec2:AssociateRouteTable", "ec2:DisassociateRouteTable",
+                  "ec2:AuthorizeSecurityGroupIngress", "ec2:AllocateAddress", "ec2:CreateNatGateway"],
+         Resource: "*"},
+        {Sid: "TagWhatIsCreated", Effect: "Allow", Action: ["ec2:CreateTags"], Resource: "*",
+         Condition: {StringEquals: {"ec2:CreateAction": ["CreateSubnet", "CreateSecurityGroup", "CreateRouteTable",
+                                                          "AllocateAddress", "CreateNatGateway"]}}},
+        {Sid: "NetworkDeleteOwn", Effect: "Allow",
+         Action: ["ec2:DeleteSubnet", "ec2:DeleteSecurityGroup", "ec2:DeleteRouteTable", "ec2:DeleteRoute",
+                  "ec2:RevokeSecurityGroupIngress", "ec2:DeleteNatGateway", "ec2:ReleaseAddress"],
+         Resource: "*", Condition: {StringLike: {"ec2:ResourceTag/cipi:server": "i-*"}}},
+        {Sid: "ThisInstance", Effect: "Allow", Action: ["ec2:ModifyInstanceAttribute"],
+         Resource: [("arn:aws:ec2:*:" + $acct + ":instance/" + (if $inst == "" then "*" else $inst end)),
+                    ("arn:aws:ec2:*:" + $acct + ":security-group/*")]},
+        {Sid: "Parameters", Effect: "Allow",
+         Action: ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters", "ssm:GetParametersByPath"],
+         Resource: ("arn:aws:ssm:*:" + $acct + ":parameter/cipi/*")},
+        {Sid: "FunctionLogs", Effect: "Allow",
+         Action: ["logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:PutRetentionPolicy", "logs:TagResource",
+                  "logs:TagLogGroup", "logs:DescribeLogStreams", "logs:FilterLogEvents", "logs:GetLogEvents",
+                  "logs:StartLiveTail"],
+         Resource: [("arn:aws:logs:*:" + $acct + ":log-group:/aws/lambda/cipi-*"),
+                    ("arn:aws:logs:*:" + $acct + ":log-group:/aws/lambda/cipi-*:*")]},
+        {Sid: "FunctionLogsList", Effect: "Allow", Action: ["logs:DescribeLogGroups"], Resource: "*"},
+        {Sid: "PrimaryApi", Effect: "Allow",
+         Action: ["apigateway:GET", "apigateway:POST", "apigateway:PATCH", "apigateway:PUT", "apigateway:DELETE",
+                  "apigateway:TagResource"],
+         Resource: ["arn:aws:apigateway:*::/apis", "arn:aws:apigateway:*::/apis/*", "arn:aws:apigateway:*::/tags/*"]},
+        {Sid: "PrimaryCertificates", Effect: "Allow",
+         Action: ["acm:RequestCertificate", "acm:DescribeCertificate", "acm:AddTagsToCertificate", "acm:ListCertificates"],
+         Resource: "*"},
+        {Sid: "PrimaryCertificatesDelete", Effect: "Allow", Action: ["acm:DeleteCertificate"], Resource: "*",
+         Condition: {StringLike: {"aws:ResourceTag/cipi:server": "i-*"}}},
+        {Sid: "PrimaryCdn", Effect: "Allow",
+         Action: ["cloudfront:CreateDistribution", "cloudfront:CreateDistributionWithTags", "cloudfront:GetDistribution",
+                  "cloudfront:GetDistributionConfig", "cloudfront:UpdateDistribution", "cloudfront:DeleteDistribution",
+                  "cloudfront:CreateInvalidation", "cloudfront:TagResource",
+                  "cloudfront:CreateOriginAccessControl", "cloudfront:GetOriginAccessControl", "cloudfront:DeleteOriginAccessControl",
+                  "cloudfront:CreateFunction", "cloudfront:DescribeFunction", "cloudfront:PublishFunction",
+                  "cloudfront:DeleteFunction"],
+         Resource: "*"}
       ]}'
 }
 
@@ -257,13 +356,17 @@ _aws_policy_cmd() {   # [--json]
         exit 1
     fi
     acct=$(jq -r '.accountId' <<< "$doc"); region=$(jq -r '.region' <<< "$doc")
+    local inst; inst=$(jq -r '.instanceId // ""' <<< "$doc")
     if [[ "${ARG_json:-false}" == true ]]; then
         jq -n --arg acct "$acct" --arg region "$region" --arg b "$AWS_BOUNDARY" --arg r "$AWS_ROLE_NAME" \
+              --arg lr "${AWS_ROLE_NAME}-lambda" \
               --argjson bp "$(_aws_policy_boundary)" --argjson sp "$(_aws_policy_server "$acct")" \
-            '{account: $acct, region: $region, boundary_name: $b, role_name: $r, boundary_policy: $bp, server_policy: $sp}'
+              --argjson lp "$(_aws_policy_server_lambda "$acct" "$inst")" \
+            '{account: $acct, region: $region, boundary_name: $b, role_name: $r, boundary_policy: $bp, server_policy: $sp,
+              server_lambda_policy_name: $lr, server_lambda_policy: $lp}'
         return 0
     fi
-    echo -e "\n${BOLD}AWS for Cipi — two policies, one role${NC}  ${DIM}(account ${acct}, ${region})${NC}\n"
+    echo -e "\n${BOLD}AWS for Cipi — the policies and the role${NC}  ${DIM}(account ${acct}, ${region})${NC}\n"
     echo -e "${BOLD}1.${NC} IAM → Policies → Create policy → JSON → paste → name it ${CYAN}${AWS_BOUNDARY}${NC}"
     echo -e "   ${DIM}The most any app of this server can ever do. Cipi cannot change it.${NC}\n"
     _aws_policy_boundary
@@ -271,9 +374,15 @@ _aws_policy_cmd() {   # [--json]
     echo -e "${BOLD}2.${NC} IAM → Policies → Create policy → JSON → paste → name it ${CYAN}${AWS_ROLE_NAME}${NC}\n"
     _aws_policy_server "$acct"
     echo ""
-    echo -e "${BOLD}3.${NC} IAM → Roles → Create role → AWS service: EC2 → attach ${CYAN}${AWS_ROLE_NAME}${NC} → name it ${CYAN}${AWS_ROLE_NAME}${NC}"
-    echo -e "${BOLD}4.${NC} EC2 → this instance → Actions → Security → Modify IAM role → ${CYAN}${AWS_ROLE_NAME}${NC}"
-    echo -e "${BOLD}5.${NC} ${CYAN}sudo cipi aws install${NC}\n"
+    echo -e "${BOLD}3.${NC} Only for Lambda (sudo cipi serverless): IAM → Policies → Create policy → JSON → paste → name it ${CYAN}${AWS_ROLE_NAME}-lambda${NC}"
+    echo -e "   ${DIM}Functions, their roles (with the boundary, for Lambda only), the network Cipi creates, the parameters under /cipi/;${NC}"
+    echo -e "   ${DIM}the statements whose Sid starts with Primary are for primary mode only (API Gateway, ACM, CloudFront).${NC}\n"
+    _aws_policy_server_lambda "$acct" "$inst"
+    echo ""
+    echo -e "${BOLD}4.${NC} IAM → Roles → Create role → AWS service: EC2 → attach ${CYAN}${AWS_ROLE_NAME}${NC} (and ${CYAN}${AWS_ROLE_NAME}-lambda${NC}) → name it ${CYAN}${AWS_ROLE_NAME}${NC}"
+    echo -e "${BOLD}5.${NC} EC2 → this instance → Actions → Security → Modify IAM role → ${CYAN}${AWS_ROLE_NAME}${NC}"
+    echo -e "${BOLD}6.${NC} ${CYAN}sudo cipi aws install${NC}"
+    echo -e "   ${DIM}A role set up before Lambda: update ${AWS_BOUNDARY} (Edit → JSON) and attach ${AWS_ROLE_NAME}-lambda to it.${NC}\n"
 }
 
 # ── The metadata guard ───────────────────────────────────────
@@ -410,6 +519,10 @@ _aws_apps_with_resources() {
 _aws_uninstall() {
     _aws_refuse_panel "Removing AWS from the server"
     local apps
+    if [[ -f "${CIPI_CONFIG}/serverless.json" ]]; then
+        error "Lambda is set up on this server — sudo cipi serverless uninstall first"
+        exit 1
+    fi
     apps=$(_aws_apps_with_resources | paste -sd' ' -)
     if [[ -n "$apps" ]]; then
         error "These apps still have AWS resources (detached ones count): ${apps} — sudo cipi aws mail|storage <app> destroy --confirm=<app> first"

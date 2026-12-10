@@ -1733,7 +1733,11 @@ _update_apps_public() {
             runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports, node_shared_dirs, shared_dirs, node_switch,
             framework,
             preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on"),
-            aws: ((.aws // null) | if . == null then null else {user, key_id, mail, storage} end)
+            aws: ((.aws // null) | if . == null then null else {user, key_id, mail, storage} end),
+            serverless: ((.serverless // null) | if . == null then null else
+                {mode, memory, timeout, concurrency, routes, version, release, deployed_at,
+                 primary: ((.primary // null) | if . == null then null else
+                    {domains, api_endpoint, cert_status, distribution_domain, live: (.live // false)} end)} end)
         })
     ' > "${CIPI_CONFIG}/apps-public.json" 2>/dev/null || return 0
     _cipi_safe_chmod 640 "${CIPI_CONFIG}/apps-public.json"

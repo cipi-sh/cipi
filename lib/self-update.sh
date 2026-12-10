@@ -415,6 +415,18 @@ selfupdate_command() {
     cp "${tmp}/lib/gui-reset-admin.php" /opt/cipi/lib/ 2>/dev/null || true
     cp "${tmp}/lib/cipi-webhook.php" /opt/cipi/lib/ 2>/dev/null || true
     chmod 644 /opt/cipi/lib/gui-reset-admin.php 2>/dev/null || true
+    # The Python helpers of lib/serverless.sh (cipi serverless), run by root
+    # with python3 -I: root's, readable by root alone. The proxy of Lambda
+    # routes runs a copy of its own: refreshed here, and restarted if it runs.
+    local pyf
+    for pyf in cipi-serverless.py cipi-lambda-proxy.py; do
+        [[ -f "${tmp}/lib/${pyf}" ]] && install -o root -g root -m 600 "${tmp}/lib/${pyf}" "/opt/cipi/lib/${pyf}"
+    done
+    if [[ -f /usr/local/lib/cipi-lambda/proxy.py && -f /opt/cipi/lib/cipi-lambda-proxy.py ]] \
+        && ! cmp -s /opt/cipi/lib/cipi-lambda-proxy.py /usr/local/lib/cipi-lambda/proxy.py; then
+        install -o root -g root -m 644 /opt/cipi/lib/cipi-lambda-proxy.py /usr/local/lib/cipi-lambda/proxy.py \
+            && { systemctl try-restart cipi-lambda-proxy.service >/dev/null 2>&1 || true; }
+    fi
     [[ -d "${tmp}/lib/deployer" ]] && cp -r "${tmp}/lib/deployer" /opt/cipi/lib/
     [[ -f "${tmp}/lib/cipi-worker.sh" ]] && cp "${tmp}/lib/cipi-worker.sh" /usr/local/bin/cipi-worker && chmod 700 /usr/local/bin/cipi-worker
     [[ -f "${tmp}/lib/cipi-cron-notify.sh" ]] && cp "${tmp}/lib/cipi-cron-notify.sh" /usr/local/bin/cipi-cron-notify && chmod 700 /usr/local/bin/cipi-cron-notify

@@ -1493,6 +1493,11 @@ install_cipi() {
     cp cipi-install/lib/gui-reset-admin.php /opt/cipi/lib/ 2>/dev/null || true
     cp cipi-install/lib/cipi-webhook.php /opt/cipi/lib/ 2>/dev/null || true
     chmod 644 /opt/cipi/lib/gui-reset-admin.php 2>/dev/null || true
+    # The Python helpers of lib/serverless.sh (cipi serverless), run by root
+    # with python3 -I: root's, readable by root alone.
+    for f in cipi-serverless.py cipi-lambda-proxy.py; do
+        [[ -f "cipi-install/lib/${f}" ]] && install -o root -g root -m 600 "cipi-install/lib/${f}" "/opt/cipi/lib/${f}"
+    done
 
     # Deployer templates (per app type: laravel, custom)
     if [ -d "cipi-install/lib/deployer" ]; then

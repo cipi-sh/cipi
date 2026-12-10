@@ -167,6 +167,24 @@ _routes_check_path() {
     fi
 
     local new_key existing
+    # The app's Lambda routes (cipi serverless, offload mode) own their
+    # prefixes as a proxy does; kind "lambda" is one of them being checked.
+    local lambda_routes=""
+    lambda_routes=$(vault_read apps.json 2>/dev/null | jq -r --arg a "$app" '.[$a].serverless.routes // [] | .[]' 2>/dev/null || true)
+    if [[ -n "$lambda_routes" && "$kind" != lambda ]]; then
+        local lr lk
+        while IFS= read -r lr; do
+            [[ -n "$lr" ]] || continue
+            while IFS= read -r lk; do
+                while IFS= read -r new_key; do
+                    if [[ "$lk" == "$new_key" ]]; then
+                        error "${path} collides with the Lambda route ${lr} (cipi serverless)"
+                        return 1
+                    fi
+                done < <(_routes_rule_keys "$kind" "$path")
+            done < <(_routes_rule_keys proxy "$lr")
+        done <<< "$lambda_routes"
+    fi
     [[ -z "$rules" ]] && rules=$(_routes_current_rules "$app")
     existing=$(jq -r --arg k "$kind" --arg id "$path" '
         ((.redirects // []) | map(select(($k == "redirect" and .from == $id) | not)) | .[] | "redirect\t\(.from)"),

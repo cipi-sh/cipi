@@ -124,7 +124,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt scan compliance backup ini yml nginx cache aws smtp notification valkey reset credentials completion)
+              crowdsec zt scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -1461,7 +1461,7 @@ show_help_topic() {
         aws|ses|s3)
             _help_topic_header "AWS: SES and S3 for an app"
             echo ""
-            _help_cmd "cipi aws policy"                    "The two IAM policies and the role to create in the AWS console  ${DIM}[--json]${NC}"
+            _help_cmd "cipi aws policy"                    "The IAM policies and the role to create in the AWS console  ${DIM}[--json]${NC}"
             _help_cmd "cipi aws install"                   "Once per EC2 server: checks the role, installs the AWS CLI, lets only root use the role"
             _help_cmd "cipi aws status [<app>] [--json]"   "The account, the metadata guard, and what each app has"
             _help_cmd "cipi aws doctor <app>"              "What the code still needs: packages, plugins, DNS records  ${DIM}[--json]${NC}"
@@ -1479,6 +1479,31 @@ show_help_topic() {
             _help_note "(cipi-<app>) limited to its identity and its bucket; the instance role answers root only."
             _help_note "From cipi.yml too: aws.mail.domain, aws.storage.public — sudo cipi yml plan <app>."
             _help_note "From the panel too, except destroy and uninstall: deleting stays at the server's shell."
+            _help_note "Lambda for a Laravel app: cipi help serverless."
+            echo ""
+            ;;
+
+        serverless|lambda|bref)
+            _help_topic_header "Lambda: a Laravel app on AWS Lambda (Bref), from this server"
+            echo ""
+            _help_cmd "cipi serverless setup"              "Once per EC2 server: private subnet, NAT, proxy, bucket  ${DIM}[--nat=instance|gateway]${NC}"
+            _help_cmd "cipi serverless enable <app> --mode=offload --routes=/pdf/" "Some prefixes on Lambda, the rest on this server  ${DIM}[--memory=1024] [--timeout=30] [--concurrency=10]${NC}"
+            _help_cmd "cipi serverless enable <app> --mode=primary" "The whole app behind CloudFront and API Gateway  ${DIM}[--assets=build,favicon.ico] [--routes-vps=/exports/] [--origin=<host>]${NC}"
+            _help_cmd "cipi serverless deploy <app>"       "The release live on this server, to Lambda (a deploy does it)  ${DIM}[--force]${NC}"
+            _help_cmd "cipi serverless status [<app>] [--json]" "Version live, routes, environment, CloudFront"
+            _help_cmd "cipi serverless doctor <app>"       "What the app still needs for Lambda  ${DIM}[--mode=primary] [--json]${NC}"
+            _help_cmd "cipi serverless env sync <app>"     "The .env to SSM, and a new version that reads it"
+            _help_cmd "cipi serverless logs <app>"         "The function's logs (CloudWatch)  ${DIM}[--since=1h] [--follow] [--function=web|artisan]${NC}"
+            _help_cmd "cipi serverless run <app> -- <args>" "artisan on Lambda (the console function)"
+            _help_cmd "cipi serverless cutover <app>"      "Primary: checks CloudFront, prints the DNS records to move"
+            _help_cmd "cipi serverless failback <app>"     "Primary: the DNS records back to this server"
+            _help_cmd "cipi serverless eject <app>"        "A serverless.yml for plain Bref, on standard output"
+            _help_cmd "cipi serverless disable <app>"      "Functions, parameters, routes and CDN removed; the app stays here"
+            _help_cmd "cipi serverless uninstall"          "Remove Lambda from the server (refused while an app uses it)"
+            _help_note "Needs sudo cipi aws install, the cipi-server-lambda policy on the role and the current"
+            _help_note "cipi-app-boundary (sudo cipi aws policy). The app: Laravel 10+, a PHP Bref has a layer for,"
+            _help_note "bref/bref 3, bref/laravel-bridge, bref/secrets-loader. A deploy or a rollback moves Lambda with it."
+            _help_note "From cipi.yml too: serverless.mode, .web, .offload.routes, .primary — sudo cipi yml plan <app>."
             echo ""
             ;;
 
@@ -1712,6 +1737,7 @@ main() {
         sync)       _maybe_cmd_help sync "$@";       require_root; source "${CIPI_LIB}/sync.sh";      sync_command "$@" ;;
         ssh)        _maybe_cmd_help ssh "$@";        require_root; source "${CIPI_LIB}/ssh.sh";       ssh_command "$@" ;;
         aws)        _maybe_cmd_help aws "$@";        require_root; source "${CIPI_LIB}/aws.sh";       aws_command "$@" ;;
+        serverless|lambda) _maybe_cmd_help serverless "$@"; require_root; source "${CIPI_LIB}/serverless.sh"; serverless_command "$@" ;;
         smtp)       _maybe_cmd_help smtp "$@";       require_root; source "${CIPI_LIB}/smtp.sh";      smtp_command "$@" ;;
         notification|notifications) _maybe_cmd_help notification "$@"; require_root; source "${CIPI_LIB}/notifications.sh"; notifications_command "$@" ;;
         reset)      _maybe_cmd_help reset "$@";      require_root; source "${CIPI_LIB}/reset.sh";     reset_command "$@" ;;

@@ -5,6 +5,12 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.31.0 adds `serverless` (Lambda for a Laravel app): `status`, `doctor`,
+# `logs` and `eject` to read; `setup`, `enable`, `disable`, `deploy`,
+# `env sync`, `cutover` and `failback`. `serverless run` (artisan on Lambda)
+# and `serverless uninstall` stay the server's: not here, and uninstall
+# refuses www-data too.
+#
 # 5.30.0 adds `audit` (read-only: the ledger of what was changed through cipi
 # — over SSH, by cron, by the panel itself — and the check of its chain; the
 # panel's Audit trail shows it next to the API's own records).
@@ -204,6 +210,19 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi aws mail *, \
                                /usr/local/bin/cipi aws storage *, \
                                /usr/local/bin/cipi aws keys *, \
+                               /usr/local/bin/cipi serverless status, \
+                               /usr/local/bin/cipi serverless status *, \
+                               /usr/local/bin/cipi serverless setup, \
+                               /usr/local/bin/cipi serverless setup *, \
+                               /usr/local/bin/cipi serverless doctor *, \
+                               /usr/local/bin/cipi serverless enable *, \
+                               /usr/local/bin/cipi serverless disable *, \
+                               /usr/local/bin/cipi serverless deploy *, \
+                               /usr/local/bin/cipi serverless env sync *, \
+                               /usr/local/bin/cipi serverless logs *, \
+                               /usr/local/bin/cipi serverless cutover *, \
+                               /usr/local/bin/cipi serverless failback *, \
+                               /usr/local/bin/cipi serverless eject *, \
                                /usr/local/bin/cipi ini disable list *, \
                                /usr/local/bin/cipi ini disable add *, \
                                /usr/local/bin/cipi app logs read *, \

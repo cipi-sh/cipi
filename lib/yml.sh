@@ -193,6 +193,9 @@ DOMAIN_RE = re.compile(
     r"(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$"
 )
 DB_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
+# aws: (lib/aws.sh) — the SES domain, and the S3 prefixes anyone may read.
+AWS_DOMAIN_RE = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+AWS_PREFIX_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,126}/$")
 QUEUE_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 PROFILE_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 EVERY_RE = re.compile(r"^([0-9]+)([mhd])$")
@@ -570,7 +573,7 @@ class Validator:
             return None
 
         allowed = {"version", "app", "databases", "workers", "backup", "schedule", "health", "deploy",
-                   "redirect", "redirects", "proxies", "search", "node", "ssl", "env", "crons"}
+                   "redirect", "redirects", "proxies", "search", "node", "ssl", "env", "crons", "aws"}
         self.unknown_keys(doc, allowed, "cipi.yml")
 
         version = doc.get("version")
@@ -614,6 +617,61 @@ class Validator:
             out["env"] = self.v_env(doc["env"])
         if "crons" in doc:
             out["crons"] = self.v_crons(doc["crons"])
+        if "aws" in doc:
+            out["aws"] = self.v_aws(doc["aws"])
+        return out
+
+    # ── aws (lib/aws.sh): SES and S3 for the app. database, cache and queues
+    # are names kept for what comes later: refused, never skipped.
+
+    def v_aws(self, node):
+        m = self.expect_map(node, "aws")
+        if m is None:
+            return None
+        self.unknown_keys(m, {"mail", "storage", "database", "cache", "queues"}, "aws")
+        for k in ("database", "cache", "queues"):
+            if k in m:
+                self.err("aws." + k, "not available yet — this Cipi wires aws.mail (SES) and aws.storage (S3)")
+        out = {}
+        if "mail" in m:
+            mm = self.expect_map(m["mail"], "aws.mail")
+            if mm is not None:
+                self.unknown_keys(mm, {"domain"}, "aws.mail")
+                if "domain" not in mm:
+                    self.err("aws.mail", "'domain' is required")
+                else:
+                    d = self.as_str(mm.get("domain"), "aws.mail.domain")
+                    if d is not None:
+                        d = d.lower()
+                        if len(d) > 253 or not AWS_DOMAIN_RE.match(d):
+                            self.err("aws.mail.domain", "invalid domain %r" % d)
+                        else:
+                            out["mail"] = {"domain": d}
+        if "storage" in m:
+            s = m["storage"]
+            if isinstance(s, bool):
+                if s:
+                    out["storage"] = {"public": []}
+            else:
+                sm = self.expect_map(s, "aws.storage")
+                if sm is not None:
+                    self.unknown_keys(sm, {"public"}, "aws.storage")
+                    pub = []
+                    if "public" in sm:
+                        lst = self.expect_list(sm["public"], "aws.storage.public")
+                        if lst is not None:
+                            if len(lst) > 10:
+                                self.err("aws.storage.public", "at most 10 prefixes")
+                            for i, p in enumerate(lst):
+                                path = "aws.storage.public[%d]" % i
+                                ps = self.as_str(p, path)
+                                if ps is None:
+                                    continue
+                                if not AWS_PREFIX_RE.match(ps) or ".." in ps or "//" in ps:
+                                    self.err(path, "invalid prefix %r — relative, ending with / (avatars/)" % ps)
+                                elif ps not in pub:
+                                    pub.append(ps)
+                    out["storage"] = {"public": pub}
         return out
 
     # ── ssl (cipi ssl force)
@@ -2377,6 +2435,14 @@ _yml_build_plan() {
     # The declared list is what this file wants: profiles it created earlier
     # (the app's backup_profiles) and no longer declares are removed. Profiles
     # made with `cipi backup profile add` are never touched unless declared.
+    # ── aws: SES and S3 (lib/aws.sh). Without the key nothing changes; with it,
+    # what it leaves out is detached — never deleted.
+    if echo "$_YML_DATA" | jq -e 'has("aws") and .aws != null' &>/dev/null; then
+        # shellcheck source=/dev/null
+        declare -f _aws_yml_plan >/dev/null 2>&1 || source "${CIPI_LIB}/aws.sh"
+        _aws_yml_plan "$app" "$(echo "$_YML_DATA" | jq -c '.aws')"
+    fi
+
     if echo "$_YML_DATA" | jq -e 'has("backup")' &>/dev/null; then
         local pname dests d needs_s3=false configured=true
         _bk_configured || configured=false
@@ -3193,6 +3259,14 @@ _yml_apply_action() {
         routes)
             step "nginx routes"
             _yml_apply_routes
+            ;;
+        aws-mail|aws-storage)
+            # shellcheck source=/dev/null
+            declare -f _aws_yml_apply >/dev/null 2>&1 || source "${CIPI_LIB}/aws.sh"
+            step "${kind} ${rest%%|*}"
+            # Subshell: the aws commands exit on refusal, and one failed action
+            # must not end the whole apply.
+            ( _aws_yml_apply "$app" "$kind" "${rest%%|*}" ) || return 1
             ;;
         backup-init)
             step "backup: local copies only"

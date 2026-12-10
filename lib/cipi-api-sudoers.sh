@@ -9,6 +9,12 @@
 # — over SSH, by cron, by the panel itself — and the check of its chain; the
 # panel's Audit trail shows it next to the API's own records).
 #
+# 5.30.0 also adds `aws` (SES and S3 for an app): `status` and `policy --json`
+# to read, `install` (the role is checked, the metadata guard added), `doctor`,
+# and `mail`, `storage`, `keys` — on, off, sync, rotate. Deleting stays the
+# server's: `mail *` and `storage *` reach `destroy`, which the command refuses
+# from www-data, and `aws uninstall` is not here.
+#
 # 5.29.0 adds the SBOM of an app (`app sbom`: read-only, the document on
 # standard output — the command refuses --output from www-data, so root never
 # writes a file where the panel says).
@@ -190,6 +196,14 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi app jit *, \
                                /usr/local/bin/cipi app sbom *, \
                                /usr/local/bin/cipi audit *, \
+                               /usr/local/bin/cipi aws status, \
+                               /usr/local/bin/cipi aws status *, \
+                               /usr/local/bin/cipi aws policy --json, \
+                               /usr/local/bin/cipi aws install, \
+                               /usr/local/bin/cipi aws doctor *, \
+                               /usr/local/bin/cipi aws mail *, \
+                               /usr/local/bin/cipi aws storage *, \
+                               /usr/local/bin/cipi aws keys *, \
                                /usr/local/bin/cipi ini disable list *, \
                                /usr/local/bin/cipi ini disable add *, \
                                /usr/local/bin/cipi app logs read *, \

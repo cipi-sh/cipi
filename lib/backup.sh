@@ -190,9 +190,12 @@ _bk_s3_find_run() {
 
 _ensure_awscli() {
     if ! command -v aws &>/dev/null; then
-        step "Installing AWS CLI v2..."
+        # The build of this machine: an x86_64 CLI does not run on Graviton (arm64).
+        local arch="x86_64"
+        case "$(uname -m)" in aarch64|arm64) arch="aarch64" ;; esac
+        step "Installing AWS CLI v2 (${arch})..."
         local tmp; tmp=$(mktemp -d)
-        curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "${tmp}/awscliv2.zip"
+        curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" -o "${tmp}/awscliv2.zip"
         unzip -q "${tmp}/awscliv2.zip" -d "${tmp}"
         "${tmp}/aws/install" --update -i /usr/local/aws-cli -b /usr/local/bin &>/dev/null
         rm -rf "${tmp}"

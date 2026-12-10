@@ -262,7 +262,7 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
     merged=$(jq -n --argjson src "$src" --argjson cur "$cur" '
         ["node_ports", "go_ssr_port", "valkey_port", "databases", "php", "created_at", "git_provider", "git_deploy_key_id", "git_webhook_id"] as $own
         | ($src + ($cur | with_entries(select(.key as $k | $own | index($k)))))
-        | del(.reverb, .reverb_port, .reverb_prev_broadcast)
+        | del(.reverb, .reverb_port, .reverb_prev_broadcast, .serverless)
         | if ($cur | has("go_ssr_port")) then . else del(.go_ssr_port) end
         | if ($cur | has("valkey_port")) then . else del(.valkey_port) end
         | if ($cur | has("databases")) then . else del(.databases) end')
@@ -290,6 +290,10 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
     fi
     if [[ "$(jq -r '.reverb // empty' <<< "$src")" == "true" ]]; then
         warn "Reverb was on for '${app}': here, cipi app reverb enable ${app}"
+    fi
+    # Lambda's functions, roles and network belong to the source server.
+    if [[ -n "$(jq -r '.serverless.mode // empty' <<< "$src")" ]]; then
+        warn "'${app}' ran on Lambda too on the source server: here, sudo cipi serverless enable ${app} (and disable it there)"
     fi
     php_ver=$(app_get "$app" php); domain=$(app_get "$app" domain)
 

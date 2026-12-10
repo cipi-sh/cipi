@@ -31,7 +31,7 @@ _CIPI_AUDIT_CTX=""
 _CIPI_AUDIT_CTX_PID=""
 
 # Flags whose value is never a secret: shown as typed (when it looks like a value).
-_CIPI_AUDIT_PLAIN_FLAGS=" app php domain alias branch env engine format days release mode port node framework docroot country backup-country nis2 organisation provider security admin http apps from to aware limit type switch octane worker scheduler shared-dirs buffer gb memory cpu disk keep level proto tls host name user abilities expires profile destination schedule retention version build start output health-path engine-version go-main public confirm "
+_CIPI_AUDIT_PLAIN_FLAGS=" app php domain alias branch env engine format days release mode port node framework docroot country backup-country nis2 organisation provider security admin http apps from to aware limit type switch octane worker scheduler shared-dirs buffer gb memory cpu disk keep level proto tls host name user abilities expires profile destination schedule retention version build start output health-path engine-version go-main public confirm routes timeout concurrency nat assets routes-vps origin since function "
 
 # main() in cipi: what was typed (after `cipi use` filled in the app), and the app it names.
 cipi_audit_argv() {

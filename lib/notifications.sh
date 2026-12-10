@@ -49,6 +49,8 @@ deploy_rollback|Deploy|Deploy rollback
 deploy_snapshot_fail|Deploy|Pre-deploy DB snapshot failed
 health_fail|Health|HTTP healthcheck failed (periodic, after 3 failures)
 deploy_health_fail|Health|Post-deploy healthcheck failed
+serverless_change|Serverless|Lambda turned on or off, cut over or failed back
+serverless_deploy_fail|Serverless|Lambda deploy failed (the routes keep the version they had)
 monitor_disk|Monitor|Disk usage over threshold
 monitor_app_disk|Monitor|App near or over its disk limit
 monitor_ssl|Monitor|SSL certificate expiring
@@ -167,7 +169,7 @@ _notify_trigger_category_id() {   # <trigger> → its category, as an id
 # raise these in priority; "urgent" sends a channel these alone.
 _notify_trigger_urgent() {
     local urgent=" ssh_login sudo su scan_hit scan_integrity scan_incomplete crowdsec_rescue"
-    urgent+=" backup_fail backup_stale deploy_fail deploy_health_fail deploy_snapshot_fail health_fail"
+    urgent+=" backup_fail backup_stale deploy_fail deploy_health_fail deploy_snapshot_fail health_fail serverless_deploy_fail"
     urgent+=" monitor_services monitor_workers monitor_fs monitor_disk monitor_app_disk monitor_http_5xx monitor_tunnel monitor_mesh"
     urgent+=" cron_fail yml_fail yml_post_fail "
     [[ -n "${1:-}" && "$urgent" == *" ${1} "* ]]

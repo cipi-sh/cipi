@@ -531,6 +531,12 @@ _deploy_run() {
         local post_line post_rc=0
         post_line=$(_deploy_run_post_deploy "$app") || post_rc=$?
         local health_line; health_line=$(_deploy_health_check "$app")
+        # Lambda (cipi serverless): the release live now — the one deployed, or
+        # the one an automatic rollback went back to — on Lambda too.
+        local sls_line="" sls_rc=0
+        if declare -F _deploy_serverless >/dev/null; then
+            sls_line=$(_deploy_serverless "$app") || sls_rc=$?
+        fi
         # The nginx page cache (cipi cache <app> on): the pages of the release
         # before name its assets. Before Cloudflare's purge, so that the edge
         # fetches the new pages and not what nginx still held.
@@ -569,12 +575,16 @@ _deploy_run() {
         [[ -n "${_DEPLOY_YML_LINE:-}" ]] && yml_mail="cipi.yml: ${_DEPLOY_YML_LINE}\n"
         cipi_notify \
             "Cipi deploy succeeded: ${app} release ${rel_after:-?} on $(hostname)" \
-            "Deploy completed successfully.\n\n$(_deploy_release_details "$app" "$rel_after" "$branch_disp" "$secs")Previous release: ${rel_before:-none}\nPost-deploy: ${post_line}\n${yml_mail}Healthcheck: ${health_line}\n${cache_line:+${cache_line}\n}${purge_line:+${purge_line}\n}" \
+            "Deploy completed successfully.\n\n$(_deploy_release_details "$app" "$rel_after" "$branch_disp" "$secs")Previous release: ${rel_before:-none}\nPost-deploy: ${post_line}\n${yml_mail}Healthcheck: ${health_line}\n${sls_line:+Lambda: ${sls_line}\n}${cache_line:+${cache_line}\n}${purge_line:+${purge_line}\n}" \
             deploy_success
         # A plain return: `[[ … ]] && return` on this line was false (status 1)
         # whenever the steps passed, and under `set -e` that 1 became the exit
         # code of a deploy that had just published — the API and the panel
         # reported every successful deploy as failed.
+        if [[ $post_rc -eq 0 && $sls_rc -ne 0 ]]; then
+            warn "The release is live on this server, but not on Lambda: ${sls_line}"
+            return "$sls_rc"
+        fi
         return "$post_rc"
     else
         deploy_log_close "$app" "FAILED" "$rel_after" "$secs" "$rc"
@@ -950,6 +960,26 @@ _deploy_apply_yml() {
 # The verdict deliberately does not change the deploy's exit code: the release
 # *is* live either way, and rolling back is a decision for whoever reads the
 # alert. `cipi deploy <app> --rollback` is one command away.
+# Lambda (cipi serverless): what is live on this server, on Lambda too — a
+# release that has a version already published moves the alias back to it,
+# another one is packaged and published. Its progress goes to the deploy log;
+# the line for the notification to stdout. Nothing for an app without Lambda.
+_deploy_serverless() {
+    local app="$1" lf line rc=0 had_e=0
+    vault_read apps.json 2>/dev/null | jq -e --arg a "$app" '(.[$a].serverless.mode // "") != ""' >/dev/null 2>&1 || return 0
+    # shellcheck source=/dev/null
+    declare -f serverless_after_deploy >/dev/null 2>&1 || source "${CIPI_LIB}/serverless.sh"
+    lf=$(deploy_log_file "$app")
+    [[ $- == *e* ]] && had_e=1
+    set +e
+    { echo ""; step "Lambda (cipi serverless)..."; } >&2
+    line=$(serverless_after_deploy "$app" 2> >(deploy_log_tee "$lf" >&2))
+    rc=$?
+    [[ $had_e -eq 1 ]] && set -e
+    printf '%s' "$line"
+    return "$rc"
+}
+
 # Runs the verification (and any opted-in recovery), streams its output to the
 # terminal and the deploy log, and prints a one-line verdict on stdout for the
 # success notification to quote.
@@ -1461,11 +1491,21 @@ _deploy_rollback() {
             fi
         fi
         success "Rollback done${rel_after:+  (now on release ${rel_after})}"
+        # Lambda follows: the version of that release, already published,
+        # takes the alias back — or the release is built for Lambda.
+        local rb_sls="" rb_sls_rc=0
+        if declare -F _deploy_serverless >/dev/null; then
+            rb_sls=$(_deploy_serverless "$app") || rb_sls_rc=$?
+        fi
+        if [[ -n "$rb_sls" ]]; then
+            if [[ $rb_sls_rc -eq 0 ]]; then info "Lambda: ${rb_sls}"; else warn "Lambda did not follow the rollback: ${rb_sls}"; fi
+        fi
         log_action "ROLLBACK OK: $app ${rel_before:-?} → ${rel_after:-?}"
         cipi_notify \
             "Cipi deploy rollback: ${app} on $(hostname)" \
-            "Deploy rollback completed.\n\nServer: $(hostname)\nApp: ${app}\nRelease: ${rel_before:-?} → ${rel_after:-?}\nTime: $(notify_now)" \
+            "Deploy rollback completed.\n\nServer: $(hostname)\nApp: ${app}\nRelease: ${rel_before:-?} → ${rel_after:-?}\n${rb_sls:+Lambda: ${rb_sls}\n}Time: $(notify_now)" \
             deploy_rollback
+        return "$rb_sls_rc"
     else
         deploy_log_close "$app" "ROLLBACK FAILED" "$rel_after" "$secs" "$rc"
         error "Rollback failed (exit $rc)"

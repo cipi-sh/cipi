@@ -360,6 +360,21 @@ case "$HRC" in
     *) HEALTH_LINE="FAILED — a separate alert has been sent" ;;
 esac
 
+# Lambda (cipi serverless): the release live now — this one, or the one an
+# automatic rollback went back to — on Lambda too. Through the one sudoers
+# rule `cipi serverless enable` writes for this app; asked of sudo, as above.
+LAMBDA_LINE=""
+if sudo -n -l /usr/local/bin/cipi serverless deploy "$APP" --auto >/dev/null 2>&1; then
+    printf '[%(%Y-%m-%d %H:%M:%S)T] ===== Lambda (cipi serverless) =====\n' -1 >> "$LOG" 2>/dev/null || true
+    SLS_MARK=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+    SLS_RC=0
+    sudo -n /usr/local/bin/cipi serverless deploy "$APP" --auto >> "$LOG" 2>&1 || SLS_RC=$?
+    LAMBDA_LINE=$(tail -n +"$((SLS_MARK + 1))" "$LOG" 2>/dev/null | grep 'cipi-serverless-result:' | tail -1 | sed 's/.*cipi-serverless-result: //' || true)
+    if [[ -z "$LAMBDA_LINE" ]]; then
+        if [[ $SLS_RC -eq 0 ]]; then LAMBDA_LINE="ok"; else LAMBDA_LINE="FAILED — see the deploy log"; fi
+    fi
+fi
+
 # Sent last, so "deploy succeeded" can say whether the app actually answers.
 # Announcing success while the site returns 500 would be worse than silence.
 POST_LINE=$(tail -n +"$((POST_MARK + 1))" "$LOG" 2>/dev/null | grep 'post-deploy summary:' | tail -1 | sed 's/.*post-deploy summary: //; s/ (exit=.*//')
@@ -371,7 +386,8 @@ sudo /usr/local/bin/cipi-app-notify "$APP" deploy-ok 0 "$LOG" \
     "${DETAIL}
 Post-deploy: ${POST_LINE}
 ${YML_LINE:+cipi.yml: ${YML_LINE}
-}Healthcheck: ${HEALTH_LINE}" 2>/dev/null || true
+}Healthcheck: ${HEALTH_LINE}${LAMBDA_LINE:+
+Lambda: ${LAMBDA_LINE}}" 2>/dev/null || true
 
 # Integrity manifest for cipi scan: hash of this release (symlinks not followed).
 # Root-only writer, reached through the per-app sudoers entry — the manifest

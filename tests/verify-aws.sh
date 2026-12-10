@@ -41,8 +41,12 @@ echo "--- IAM policies"
 ACCT=123456789012
 B=$(_aws_policy_boundary)
 jq -e . <<< "$B" >/dev/null && pass "boundary: valid JSON" || fail "boundary JSON"
-jq -e '[.Statement[].Action[]] | all(startswith("ses:") or startswith("s3:"))' <<< "$B" >/dev/null \
-    && pass "boundary: SES and S3 actions only" || fail "boundary grants more than SES and S3"
+# SES and S3 for the apps; the Lambda statements (logs, network interfaces,
+# /cipi/ parameters, invoking cipi-*) are what the functions and the proxy of
+# cipi serverless need — tests/verify-serverless.sh checks them.
+jq -e '[.Statement[] | select(.Sid | startswith("Lambda") | not) | .Action[]] | all(startswith("ses:") or startswith("s3:"))' <<< "$B" >/dev/null \
+    && jq -e '[.Statement[].Action[]] | all(startswith("iam:") | not)' <<< "$B" >/dev/null \
+    && pass "boundary: SES and S3 for the apps, Lambda's own statements, no IAM" || fail "boundary grants more than SES and S3"
 jq -e '[.Statement[] | select(.Action[] | startswith("s3:")) | .Resource] | all(startswith("arn:aws:s3:::cipi-"))' <<< "$B" >/dev/null \
     && pass "boundary: S3 only on cipi-* buckets" || fail "boundary S3 resources"
 
@@ -183,7 +187,7 @@ grep -q '_aws_yml_plan "\$app"' "${LIB}/yml.sh" && grep -q 'aws-mail|aws-storage
 
 echo "--- command, help, completion"
 grep -q 'aws)        _maybe_cmd_help aws' "${ROOT}/cipi" && pass "cipi aws dispatched" || fail "dispatch"
-grep -q 'aws|ses|s3)' "${ROOT}/cipi" && grep -q 'nginx cache aws smtp' "${ROOT}/cipi" && pass "help topic" || fail "help topic"
+grep -q 'aws|ses|s3)' "${ROOT}/cipi" && grep -q 'nginx cache aws serverless smtp' "${ROOT}/cipi" && pass "help topic" || fail "help topic"
 grep -q 'policy install uninstall status doctor mail storage keys' "${LIB}/completion.sh" && pass "completion" || fail "completion"
 grep -q 'awscli-exe-linux-${arch}.zip' "${LIB}/backup.sh" && pass "backup installs the CLI of the machine's architecture" || fail "backup CLI arch"
 
@@ -194,7 +198,7 @@ for c in "aws status *" "aws policy --json" "aws install" "aws doctor *" "aws ma
 done
 grep -qF "cipi aws uninstall" "$SUD" && fail "sudoers lets the panel uninstall AWS" || pass "sudoers: no aws uninstall"
 grep -c '_aws_refuse_panel "' "${LIB}/aws.sh" | grep -qx 3 && pass "destroy (mail, storage) and uninstall refuse www-data" || fail "panel refusals"
-grep -q ' public confirm "' "${LIB}/actions-ledger.sh" && pass "ledger shows --public= and --confirm=" || fail "ledger plain flags"
+grep -q ' public confirm ' "${LIB}/actions-ledger.sh" && pass "ledger shows --public= and --confirm=" || fail "ledger plain flags"
 grep -q '^### Added — AWS: SES and S3 for an app' "${ROOT}/CHANGELOG.md" && pass "changelog" || fail "changelog"
 
 echo ""

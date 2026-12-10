@@ -2574,6 +2574,12 @@ app_delete() {
     [[ -z "$app" ]] && { error "Usage: cipi app delete <app> [--force]"; exit 1; }
     app_exists "$app" || { error "App '$app' not found"; exit 1; }
     parse_args "$@"
+    # Functions on Lambda answer with this app's code and database: they go
+    # first, by their own command (a cut-over app moves its DNS back first).
+    if [[ -n "$(vault_read apps.json | jq -r --arg a "$app" '.[$a].serverless.mode // empty' 2>/dev/null)" ]]; then
+        error "'${app}' runs on AWS Lambda too — sudo cipi serverless disable ${app} first"
+        exit 1
+    fi
     local d; d=$(app_get "$app" domain); local p; p=$(app_get "$app" php)
 
     if [[ "${ARG_force:-}" != "true" ]]; then
@@ -4547,6 +4553,16 @@ EOF
     proxy_blocks=$(_nginx_proxy_location_blocks "$app" "$auth_block")
     [[ -n "$redirect_blocks" ]] && route_blocks+="${redirect_blocks}"$'\n'
     [[ -n "$proxy_blocks" ]] && route_blocks+="${proxy_blocks}"$'\n'
+    # Lambda routes (cipi serverless, offload mode): only for an app that has
+    # them, and only once a version is live — lib/serverless.sh is not even
+    # read for the others.
+    if vault_read apps.json 2>/dev/null | jq -e --arg a "$app" '(.[$a].serverless.routes // []) | length > 0' >/dev/null 2>&1; then
+        # shellcheck source=/dev/null
+        declare -f serverless_nginx_blocks >/dev/null 2>&1 || source "${CIPI_LIB}/serverless.sh"
+        local lambda_blocks
+        lambda_blocks=$(serverless_nginx_blocks "$app" "$auth_block")
+        [[ -n "$lambda_blocks" ]] && route_blocks+="${lambda_blocks}"$'\n'
+    fi
 
     # The app's own directives (cipi nginx edit <app>): a file of their own,
     # included in the server block of every kind of vhost. They are kept in

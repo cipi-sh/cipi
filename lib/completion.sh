@@ -55,8 +55,8 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance audit backup ini yml nginx cache aws api gui git sync ssh notification smtp reset credentials completion help"
-    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache aws api gui notification smtp reset credentials server updates valkey completion all"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
     local start=1 j
@@ -133,6 +133,27 @@ _cipi_complete() {
                 4) case "$w1" in
                        mail)    sub="--domain= --force --confirm=" ;;
                        storage) sub="--public= --force --from= --to= --confirm=" ;;
+                   esac ;;
+            esac ;;
+        serverless|lambda)
+            case $pos in
+                1) sub="setup enable disable deploy status doctor env logs run cutover failback eject uninstall" ;;
+                2) case "$w1" in
+                       enable|disable|deploy|status|doctor|logs|run|cutover|failback|eject) sub="$(_cipi_apps)" ;;
+                       env)   sub="sync" ;;
+                       setup) sub="--nat=instance --nat=gateway" ;;
+                   esac ;;
+                3) case "$w1" in
+                       env)    sub="$(_cipi_apps)" ;;
+                       enable) sub="--mode=offload --mode=primary --routes= --memory= --timeout= --concurrency= --assets= --routes-vps= --origin= --nat=" ;;
+                       deploy) sub="--force" ;;
+                       status|doctor) sub="--json --mode=primary" ;;
+                       logs)   sub="--since= --follow --function=web --function=artisan" ;;
+                       run)    sub="--" ;;
+                   esac ;;
+                *) case "$w1" in
+                       enable) sub="--mode=offload --mode=primary --routes= --memory= --timeout= --concurrency= --assets= --routes-vps= --origin= --nat=" ;;
+                       logs)   sub="--since= --follow --function=web --function=artisan" ;;
                    esac ;;
             esac ;;
         valkey)
@@ -396,7 +417,7 @@ _cipi_complete() {
             esac ;;
 
         firewall) [[ $pos -eq 1 ]] && sub="status list allow deny remove block unblock attempts" ;;
-        ban)      [[ $pos -eq 1 ]] && sub="list unban" ;;
+        ban)      [[ $pos -eq 1 ]] && sub="list check lift unban" ;;
 
         crowdsec)
             case $pos in

@@ -573,7 +573,7 @@ class Validator:
             return None
 
         allowed = {"version", "app", "databases", "workers", "backup", "schedule", "health", "deploy",
-                   "redirect", "redirects", "proxies", "search", "node", "ssl", "env", "crons", "aws"}
+                   "redirect", "redirects", "proxies", "search", "node", "ssl", "env", "crons", "aws", "serverless"}
         self.unknown_keys(doc, allowed, "cipi.yml")
 
         version = doc.get("version")
@@ -619,6 +619,124 @@ class Validator:
             out["crons"] = self.v_crons(doc["crons"])
         if "aws" in doc:
             out["aws"] = self.v_aws(doc["aws"])
+        if "serverless" in doc:
+            sl = self.v_serverless(doc["serverless"])
+            if sl is not None:
+                out["serverless"] = sl
+        return out
+
+    # ── serverless (lib/serverless.sh): the app on AWS Lambda with Bref.
+    # false turns it off; previews and queues are names kept for later:
+    # refused, never skipped.
+
+    def v_serverless(self, node):
+        if isinstance(node, bool):
+            if node:
+                self.err("serverless", "true is not enough — give mode: offload or primary (false turns Lambda off)")
+                return None
+            return {"disabled": True}
+        m = self.expect_map(node, "serverless")
+        if m is None:
+            return None
+        self.unknown_keys(m, {"mode", "runtime", "web", "offload", "primary", "previews", "queues"}, "serverless")
+        for k in ("previews", "queues"):
+            if k in m:
+                self.err("serverless." + k, "not available yet — this Cipi runs the web requests of a Laravel app on Lambda (offload or primary)")
+        mode = self.as_str(m.get("mode"), "serverless.mode") if "mode" in m else None
+        if mode not in ("offload", "primary"):
+            self.err("serverless.mode", "offload (some routes on Lambda) or primary (the whole app behind CloudFront)")
+            return None
+        out = {"mode": mode}
+        if "runtime" in m:
+            rt = self.as_str(m["runtime"], "serverless.runtime")
+            if rt is not None and rt != "bref":
+                self.err("serverless.runtime", "bref is the runtime this Cipi deploys")
+        if "web" in m:
+            w = self.expect_map(m["web"], "serverless.web")
+            if w is not None:
+                self.unknown_keys(w, {"memory", "timeout", "concurrency"}, "serverless.web")
+                web = {}
+                if "memory" in w:
+                    v = self.as_int(w["memory"], "serverless.web.memory", 128, 10240)
+                    if v is not None:
+                        web["memory"] = v
+                if "timeout" in w:
+                    hi = 28 if mode == "primary" else 900
+                    v = self.as_int(w["timeout"], "serverless.web.timeout", 1, hi)
+                    if v is not None:
+                        web["timeout"] = v
+                if "concurrency" in w:
+                    v = self.as_int(w["concurrency"], "serverless.web.concurrency", 1, 1000)
+                    if v is not None:
+                        web["concurrency"] = v
+                out["web"] = web
+        # The characters lib/routes.sh accepts in a path nginx matches.
+        prefix_re = re.compile(r"^/[A-Za-z0-9._~+@:,=/-]*/$")
+        def prefixes(node, path, lo, hi):
+            lst = self.expect_list(node, path)
+            if lst is None:
+                return []
+            if len(lst) < lo or len(lst) > hi:
+                self.err(path, "between %d and %d prefixes" % (lo, hi))
+            res = []
+            for i, p in enumerate(lst):
+                ps = self.as_str(p, "%s[%d]" % (path, i))
+                if ps is None:
+                    continue
+                if ps == "/" or not prefix_re.match(ps) or ".." in ps or "//" in ps or "%" in ps:
+                    self.err("%s[%d]" % (path, i), "invalid prefix %r — like /pdf/, with both slashes, not /" % ps)
+                elif ps.startswith("/.well-known/"):
+                    self.err("%s[%d]" % (path, i), "%s is Let's Encrypt's" % ps)
+                elif ps not in res:
+                    res.append(ps)
+            return res
+        if "offload" in m:
+            if mode != "offload":
+                self.err("serverless.offload", "only with mode: offload")
+            else:
+                o = self.expect_map(m["offload"], "serverless.offload")
+                if o is not None:
+                    self.unknown_keys(o, {"routes"}, "serverless.offload")
+                    if "routes" not in o:
+                        self.err("serverless.offload", "'routes' is required: the prefixes Lambda serves")
+                    else:
+                        out["offload"] = {"routes": prefixes(o["routes"], "serverless.offload.routes", 1, 10)}
+        elif mode == "offload":
+            self.err("serverless.offload", "mode: offload needs offload.routes — the prefixes Lambda serves")
+        if "primary" in m:
+            if mode != "primary":
+                self.err("serverless.primary", "only with mode: primary")
+            else:
+                pm = self.expect_map(m["primary"], "serverless.primary")
+                if pm is not None:
+                    self.unknown_keys(pm, {"assets", "routes_vps", "origin"}, "serverless.primary")
+                    po = {}
+                    if "assets" in pm:
+                        lst = self.expect_list(pm["assets"], "serverless.primary.assets")
+                        if lst is not None:
+                            if len(lst) > 20:
+                                self.err("serverless.primary.assets", "at most 20")
+                            assets = []
+                            for i, a in enumerate(lst):
+                                av = self.as_str(a, "serverless.primary.assets[%d]" % i)
+                                if av is None:
+                                    continue
+                                if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$", av) or ".." in av:
+                                    self.err("serverless.primary.assets[%d]" % i, "a file or folder of public/, like build or favicon.ico")
+                                elif av not in assets:
+                                    assets.append(av)
+                            po["assets"] = assets
+                    if "routes_vps" in pm:
+                        po["routes_vps"] = prefixes(pm["routes_vps"], "serverless.primary.routes_vps", 0, 4)
+                    if "origin" in pm:
+                        ov = self.as_str(pm["origin"], "serverless.primary.origin")
+                        if ov is not None:
+                            ov = ov.lower()
+                            if len(ov) > 253 or not AWS_DOMAIN_RE.match(ov):
+                                self.err("serverless.primary.origin", "a hostname of this server, like origin.example.com")
+                            else:
+                                po["origin"] = ov
+                    out["primary"] = po
         return out
 
     # ── aws (lib/aws.sh): SES and S3 for the app. database, cache and queues
@@ -2442,6 +2560,13 @@ _yml_build_plan() {
         declare -f _aws_yml_plan >/dev/null 2>&1 || source "${CIPI_LIB}/aws.sh"
         _aws_yml_plan "$app" "$(echo "$_YML_DATA" | jq -c '.aws')"
     fi
+    # ── serverless: Lambda (lib/serverless.sh). Without the key nothing
+    # changes; serverless: false turns it off.
+    if echo "$_YML_DATA" | jq -e 'has("serverless") and .serverless != null' &>/dev/null; then
+        # shellcheck source=/dev/null
+        declare -f _sls_yml_plan >/dev/null 2>&1 || source "${CIPI_LIB}/serverless.sh"
+        _sls_yml_plan "$app" "$(echo "$_YML_DATA" | jq -c '.serverless')"
+    fi
 
     if echo "$_YML_DATA" | jq -e 'has("backup")' &>/dev/null; then
         local pname dests d needs_s3=false configured=true
@@ -3259,6 +3384,14 @@ _yml_apply_action() {
         routes)
             step "nginx routes"
             _yml_apply_routes
+            ;;
+        serverless)
+            # shellcheck source=/dev/null
+            declare -f _sls_yml_apply >/dev/null 2>&1 || source "${CIPI_LIB}/serverless.sh"
+            step "serverless ${rest%%:*}"
+            # Subshell: the serverless commands exit on refusal, and one failed
+            # action must not end the whole apply.
+            ( _sls_yml_apply "$app" "${rest%%|*}" ) || return 1
             ;;
         aws-mail|aws-storage)
             # shellcheck source=/dev/null

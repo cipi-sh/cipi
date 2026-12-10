@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft — phase 1 (SES, S3) shipped in 5.30.0 (#621); `serverless:` offload and primary implemented for 5.31.0 (§17) |
+| Status | Draft — phase 1 (SES, S3) shipped in 5.30.0 (#621); `serverless:` offload and primary in 5.31.0 (§17); RDS, ElastiCache and SQS (phases 2 and 3) implemented for 5.32.0 (§18) |
 | Author | Andrea Pollastri |
 | Created | 2026-12-10 |
 | Repositories | cipi-sh/cipi, cipi-sh/api, cipi-sh/gui, cipi-sh/sdk, cipi-sh/cli, cipi-sh/website |
@@ -572,3 +572,39 @@ What was built for offload and primary mode, and where it departs from §8. The 
 
 `tests/verify-serverless.sh` (policies, validator, environment plan, package, CloudFront configuration, nginx -t, the proxy through a real nginx with SigV4 checked by botocore) and `tests/verify-serverless-flow.sh` (setup, enable, deploys, rollbacks, env sync, run, primary with cutover and failback, NAT modes, disable, uninstall against a stand-in AWS CLI, with a real app user and the real phpdotenv). Neither talks to AWS: the first deployment on a real account should be a disposable EC2 instance.
 
+## 18. Implementation notes — `aws.database`, `aws.cache`, `aws.queues` (5.32.0)
+
+Phases 2 and 3 of §14 together: RDS, ElastiCache and SQS, with the decisions taken for them. The code is `lib/aws-data.sh`; the security model is phase 1's.
+
+### 18.1 Decisions and departures from §7
+
+| §7 said | Built | Why |
+|---|---|---|
+| One instance per app and environment (§15 Q7 open) | **One shared instance per server** (RDS per engine family: `cipi-<instance>-db`, `cipi-<instance>-pg`; ElastiCache `cipi-<instance>-cache`), each app with a database, a user and a password of its own; `--dedicated` (or `dedicated: true`) for an instance of the app's own | The same model as MariaDB and Valkey on the server, and one fixed cost per server instead of one per app. |
+| `aws.database.engine: mariadb \| mysql \| pgsql` (§15 Q4) | **The server's engine and version**: MariaDB → RDS for MariaDB, MySQL (`cipi db switch mysql`) → RDS for MySQL, PostgreSQL → RDS for PostgreSQL, the newest RDS version of the same major (and minor) | The move is a dump and a restore, with no conversion to get wrong. |
+| `sudo cipi aws db migrate <app>` and `--rollback` (§7.5) | `sudo cipi aws database <app> on` copies, `off --yes` goes back; a later `on` refuses to copy over existing tables without `--replace` (`--no-copy` uses them) | Fewer commands; the dangerous direction (overwriting data on RDS) is explicit. |
+| RDS master password in SSM | In the vault (`aws-data.json`, root only) | Only root on the server uses it; Lambda never needs it. |
+| RDS Proxy (`proxy: auto`) | Not yet | The functions' `concurrency` caps their connections; the proxy is a fixed cost of its own. |
+| ElastiCache (node type unspecified) | **Node-based, one node, cluster mode off**, Valkey, TLS in transit, encryption at rest; user group with a `default` user that can do nothing | ElastiCache Serverless is cluster-mode only: Laravel's queues and multi-key commands would fail across slots. |
+| SQS queues `<queue>-cipi-<app>-<env>` | `<queue>-cipi-<app>`, each with `<queue>-cipi-<app>-dlq` after 5 receives, visibility timeout 900 s | One environment per app on a Cipi server (as `/cipi/<app>/<KEY>` in §17). |
+| WordPress (§7.4): RDS and ElastiCache | RDS (Cipi's `wp-config.php` and Bedrock read `DB_*` from `shared/.env`); ElastiCache and SQS: Laravel and Symfony | WordPress's object cache is Cipi's own (`object-cache.sh`), on the server; WordPress has no queues. |
+| TLS to RDS with the AWS CA bundle | Laravel on MariaDB/MySQL: `MYSQL_ATTR_SSL_CA` (the bundle in `/usr/local/share/cipi`, and in the Lambda package); PostgreSQL: `DB_SSLMODE=require`; Symfony and WordPress: inside the VPC | Laravel's default config reads `MYSQL_ATTR_SSL_CA`; there is no equivalent setting for the others without changing their code. |
+
+### 18.2 What runs where
+
+- **Network**: two private `/27` in the server's VPC — its zone and the next one — with a route table that has only the VPC's local route, and the security group `cipi-data-<instance>`: on each port in use (3306, 5432, 6379), this server's private address and, when Lambda is set up, its `/26`. Nothing public. `cipi serverless setup|uninstall` update the group; `cipi aws uninstall` deletes it all once no instance is left.
+- **RDS**: gp3, 20 GB growing to five times, encrypted, `--no-publicly-accessible`, deletion protection, 7 days of automated backups, tags copied to snapshots. A dedicated instance is deleted with a final snapshot; a shared one with `cipi aws instances destroy` once no app uses it.
+- **ElastiCache**: on a shared instance an app's user is `on ~cipi_<app>:* &cipi_<app>:* +@all -@dangerous` (`REDIS_PREFIX`, `HORIZON_PREFIX`): its own keys and channels, without FLUSHALL, FLUSHDB, KEYS or CONFIG — so `cache:clear` is refused there; on a dedicated one, `on ~* &* +@all`.
+- **SQS**: the app's IAM user (and its Lambda role) gets its queues and their dead-letter queues; the boundary's `AppQueues` allows `*-cipi-*` only, and never `CreateQueue` or `DeleteQueue`. Laravel's Supervisor workers of a queue on SQS run `queue:work sqs`.
+- **Backups**: a backup of a database on RDS dumps it from RDS (with the profile's excluded tables); `cipi backup restore` puts it back there.
+- **cipi.yml**: a database left out of the file blocks (going back silently would leave the writes on RDS behind); the post-deploy apply (`--auto`) never moves a database and never creates an instance.
+
+### 18.3 Not in this version
+
+- `serverless.queues` (Lambda consuming SQS) and `serverless.previews`.
+- RDS Proxy; Multi-AZ; read replicas; resizing an instance (`modify-db-instance`) from Cipi.
+- Moving an app between a shared and a dedicated instance in place (`destroy`, then `on`).
+
+### 18.4 Verification
+
+`tests/verify-aws-data.sh` (policies and their size, names, the lines each framework is given, workers, the CA in the Lambda package, `cipi.yml`, the panel's sudoers) and `tests/verify-aws-data-flow.sh` (the whole life of a database, a cache and queues against a stand-in AWS CLI and stand-in database clients, with real app users). Neither talks to AWS: the first run on a real account should be a disposable EC2 instance and a `db.t4g.micro`.

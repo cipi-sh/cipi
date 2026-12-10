@@ -196,6 +196,9 @@ DB_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 # aws: (lib/aws.sh) — the SES domain, and the S3 prefixes anyone may read.
 AWS_DOMAIN_RE = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 AWS_PREFIX_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,126}/$")
+AWS_DB_CLASS_RE = re.compile(r"^db\.[a-z0-9]+\.[a-z0-9]+$")
+AWS_CACHE_CLASS_RE = re.compile(r"^cache\.[a-z0-9]+\.[a-z0-9]+$")
+AWS_QUEUE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,35}$")
 QUEUE_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 PROFILE_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 EVERY_RE = re.compile(r"^([0-9]+)([mhd])$")
@@ -739,18 +742,74 @@ class Validator:
                     out["primary"] = po
         return out
 
-    # ── aws (lib/aws.sh): SES and S3 for the app. database, cache and queues
-    # are names kept for what comes later: refused, never skipped.
+    # ── aws (lib/aws.sh, lib/aws-data.sh): SES, S3, RDS, ElastiCache and SQS
+    # for the app.
+
+    def v_aws_instance(self, node, path, class_re, default_class, extra):
+        """true, or {dedicated, class[, sessions]}: an RDS or ElastiCache
+        instance — the server's shared one, or one of the app's own."""
+        if isinstance(node, bool):
+            if not node:
+                return None
+            out = {"dedicated": False, "class": default_class}
+            for k in extra:
+                out[k] = False
+            return out
+        mm = self.expect_map(node, path)
+        if mm is None:
+            return None
+        self.unknown_keys(mm, {"dedicated", "class"} | set(extra), path)
+        out = {"dedicated": False, "class": default_class}
+        if "dedicated" in mm:
+            b = self.as_bool(mm["dedicated"], path + ".dedicated")
+            if b is not None:
+                out["dedicated"] = b
+        if "class" in mm:
+            c = self.as_str(mm["class"], path + ".class")
+            if c is not None:
+                if len(c) > 40 or not class_re.match(c):
+                    self.err(path + ".class", "invalid class %r — like %s" % (c, default_class))
+                else:
+                    out["class"] = c
+        for k in extra:
+            out[k] = False
+            if k in mm:
+                b = self.as_bool(mm[k], "%s.%s" % (path, k))
+                if b is not None:
+                    out[k] = b
+        return out
 
     def v_aws(self, node):
         m = self.expect_map(node, "aws")
         if m is None:
             return None
         self.unknown_keys(m, {"mail", "storage", "database", "cache", "queues"}, "aws")
-        for k in ("database", "cache", "queues"):
-            if k in m:
-                self.err("aws." + k, "not available yet — this Cipi wires aws.mail (SES) and aws.storage (S3)")
         out = {}
+        if "database" in m:
+            d = self.v_aws_instance(m["database"], "aws.database", AWS_DB_CLASS_RE, "db.t4g.micro", [])
+            if d is not None:
+                out["database"] = d
+        if "cache" in m:
+            c = self.v_aws_instance(m["cache"], "aws.cache", AWS_CACHE_CLASS_RE, "cache.t4g.micro", ["sessions"])
+            if c is not None:
+                out["cache"] = c
+        if "queues" in m:
+            lst = self.expect_list(m["queues"], "aws.queues")
+            if lst is not None:
+                names = []
+                for i, q in enumerate(lst):
+                    path = "aws.queues[%d]" % i
+                    qs = self.as_str(q, path)
+                    if qs is None:
+                        continue
+                    if not AWS_QUEUE_RE.match(qs):
+                        self.err(path, "invalid queue %r — lowercase letters, digits, - and _ (36 at most)" % qs)
+                    elif qs not in names:
+                        names.append(qs)
+                if len(names) > 10:
+                    self.err("aws.queues", "at most 10 queues")
+                elif names:
+                    out["queues"] = names
         if "mail" in m:
             mm = self.expect_map(m["mail"], "aws.mail")
             if mm is not None:
@@ -3393,7 +3452,7 @@ _yml_apply_action() {
             # action must not end the whole apply.
             ( _sls_yml_apply "$app" "${rest%%|*}" ) || return 1
             ;;
-        aws-mail|aws-storage)
+        aws-mail|aws-storage|aws-database|aws-cache|aws-queues)
             # shellcheck source=/dev/null
             declare -f _aws_yml_apply >/dev/null 2>&1 || source "${CIPI_LIB}/aws.sh"
             step "${kind} ${rest%%|*}"

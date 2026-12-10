@@ -10,7 +10,7 @@
 #  - The metadata guard: one UFW rule before the COMMIT of *filter, written
 #    once, removed byte for byte.
 #  - cipi.yml: aws.mail.domain and aws.storage[.public] accepted and
-#    normalised; database, cache and queues refused, not skipped.
+#    normalised (database, cache and queues: tests/verify-aws-data.sh).
 # Needs jq, perl, python3; php for the wp-config.php checks (skipped without).
 # Run from repo root: bash tests/verify-aws.sh
 set -uo pipefail
@@ -44,9 +44,11 @@ jq -e . <<< "$B" >/dev/null && pass "boundary: valid JSON" || fail "boundary JSO
 # SES and S3 for the apps; the Lambda statements (logs, network interfaces,
 # /cipi/ parameters, invoking cipi-*) are what the functions and the proxy of
 # cipi serverless need — tests/verify-serverless.sh checks them.
-jq -e '[.Statement[] | select(.Sid | startswith("Lambda") | not) | .Action[]] | all(startswith("ses:") or startswith("s3:"))' <<< "$B" >/dev/null \
+# AppQueues (the apps' own SQS queues, *-cipi-*) is cipi aws queues' —
+# tests/verify-aws-data.sh checks it.
+jq -e '[.Statement[] | select((.Sid | startswith("Lambda")) or .Sid == "AppQueues" | not) | .Action[]] | all(startswith("ses:") or startswith("s3:"))' <<< "$B" >/dev/null \
     && jq -e '[.Statement[].Action[]] | all(startswith("iam:") | not)' <<< "$B" >/dev/null \
-    && pass "boundary: SES and S3 for the apps, Lambda's own statements, no IAM" || fail "boundary grants more than SES and S3"
+    && pass "boundary: SES and S3 for the apps, Lambda's and SQS's own statements, no IAM" || fail "boundary grants more than SES and S3"
 jq -e '[.Statement[] | select(.Action[] | startswith("s3:")) | .Resource] | all(startswith("arn:aws:s3:::cipi-"))' <<< "$B" >/dev/null \
     && pass "boundary: S3 only on cipi-* buckets" || fail "boundary S3 resources"
 
@@ -173,22 +175,24 @@ jq -e '.ok and .data.aws == {mail: {domain: "myapp.com"}, storage: {public: ["av
     && pass "aws.mail and aws.storage accepted, normalised" || fail "valid aws: $OUT"
 OUT=$(yv 'version: 1' 'aws:' '  storage: true')
 jq -e '.ok and .data.aws == {storage: {public: []}}' <<< "$OUT" >/dev/null && pass "storage: true" || fail "storage true: $OUT"
+# aws.database, aws.cache and aws.queues: tests/verify-aws-data.sh. The
+# engine is the server's: never a key of the file.
 OUT=$(yv 'version: 1' 'aws:' '  database:' '    engine: mariadb')
-jq -e '(.ok | not) and (.errors | any(test("aws.database: not available yet")))' <<< "$OUT" >/dev/null \
-    && pass "aws.database refused, not skipped" || fail "database: $OUT"
+jq -e '(.ok | not) and (.errors | any(test("aws.database.engine: unknown key")))' <<< "$OUT" >/dev/null \
+    && pass "aws.database.engine refused (the engine is the server's)" || fail "database: $OUT"
 OUT=$(yv 'version: 1' 'aws:' '  mail:' '    domain: "not a domain"')
 jq -e '(.ok | not) and (.errors | any(test("aws.mail.domain")))' <<< "$OUT" >/dev/null && pass "bad domain refused" || fail "bad domain: $OUT"
 OUT=$(yv 'version: 1' 'aws:' '  storage:' '    public: [../etc/]')
 jq -e '(.ok | not) and (.errors | any(test("aws.storage.public")))' <<< "$OUT" >/dev/null && pass "bad prefix refused" || fail "bad prefix: $OUT"
 OUT=$(yv 'version: 1' 'aws:' '  mail:' '    domain: myapp.com' '    from: x@myapp.com')
 jq -e '(.ok | not) and (.errors | any(test("aws.mail.from: unknown key")))' <<< "$OUT" >/dev/null && pass "unknown key refused" || fail "unknown key: $OUT"
-grep -q '_aws_yml_plan "\$app"' "${LIB}/yml.sh" && grep -q 'aws-mail|aws-storage)' "${LIB}/yml.sh" \
+grep -q '_aws_yml_plan "\$app"' "${LIB}/yml.sh" && grep -q 'aws-mail|aws-storage|aws-database|aws-cache|aws-queues)' "${LIB}/yml.sh" \
     && pass "plan and apply call lib/aws.sh" || fail "yml hooks"
 
 echo "--- command, help, completion"
 grep -q 'aws)        _maybe_cmd_help aws' "${ROOT}/cipi" && pass "cipi aws dispatched" || fail "dispatch"
-grep -q 'aws|ses|s3)' "${ROOT}/cipi" && grep -q 'nginx cache aws serverless smtp' "${ROOT}/cipi" && pass "help topic" || fail "help topic"
-grep -q 'policy install uninstall status doctor mail storage keys' "${LIB}/completion.sh" && pass "completion" || fail "completion"
+grep -q 'aws|ses|s3|rds|elasticache|sqs)' "${ROOT}/cipi" && grep -q 'nginx cache aws serverless smtp' "${ROOT}/cipi" && pass "help topic" || fail "help topic"
+grep -q 'policy install uninstall status doctor mail storage database cache queues instances keys' "${LIB}/completion.sh" && pass "completion" || fail "completion"
 grep -q 'awscli-exe-linux-${arch}.zip' "${LIB}/backup.sh" && pass "backup installs the CLI of the machine's architecture" || fail "backup CLI arch"
 
 echo "--- the panel"

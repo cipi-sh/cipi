@@ -4,6 +4,71 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.32.0] — 2026-12-10
+
+**The database, the cache and the queues of an app can move to AWS: RDS, ElastiCache (Valkey) and SQS, from its Cipi server.** One RDS instance and one ElastiCache instance per server are shared by the apps, as MariaDB and Valkey are on the server: each app gets a database, a user and a password of its own, or `--dedicated` an instance of its own. The engine is the server's — MariaDB, MySQL or PostgreSQL, the same version — so the move is a dump and a restore, in maintenance mode. With Lambda (5.31.0) the functions reach them too. Third part of RFC 0001 (`rfcs/0001-aws-resources-and-lambda.md`, §18). Panel and API: cipi/api 1.60.0, cipi/gui 4.25.0.
+
+### Added — `cipi aws database|cache|queues`
+
+- **`cipi aws database <app> on [--dedicated] [--class=db.t4g.micro] [--storage=20] [--no-copy|--replace] [--force] [--no-wait]`**: the app's database copied to RDS and used there.
+  - On first use the shared instance (`cipi-<instance>-db`, or `-pg` for PostgreSQL) is created: encrypted, private, deletion protection on, 7 days of automated backups, storage that grows up to five times.
+  - The app gets a database and a user of its own, with the same names as on the server. The master password stays in the vault (`aws-data.json`, root only).
+  - Laravel goes into maintenance (`php artisan down`) while the data moves. DEFINER clauses are left out, so triggers and routines belong to the app's user.
+  - After the copy, `.env` points at RDS, the cached config is rebuilt, and the workers, Octane, Reverb and Lambda restart with it.
+  - Laravel reaches MariaDB and MySQL over TLS with the RDS CA (`MYSQL_ATTR_SSL_CA`, installed in `/usr/local/share/cipi`) and PostgreSQL with `DB_SSLMODE=require`.
+  - Symfony gets a `DATABASE_URL`. WordPress gets `DB_HOST` as `host:port`; WordPress and Symfony have no maintenance mode, so copying them needs `--force`.
+  - **`off --yes`** goes back to the database on this server, which was left as it was. What was written on RDS since then stays there, and the command says so.
+  - A later `on` refuses to copy over the tables RDS already holds: `--no-copy` uses them as they are, `--replace` copies over them.
+  - `--no-wait` starts the instance and returns; the same command finishes the move once it is available (the panel does this).
+- **`cipi aws cache <app> on [--dedicated] [--class=cache.t4g.micro] [--sessions|--no-sessions] [--no-wait]`**: cache, and with `--sessions` sessions too, on ElastiCache for Valkey.
+  - The instance has one node, cluster mode off (Laravel's queues and Horizon work as on the server), TLS in transit and encryption at rest.
+  - Its user group's `default` user can do nothing. On a shared instance the app's own user reaches only its keys and channels (`cipi_<app>:`, through `REDIS_PREFIX` and `HORIZON_PREFIX`), without FLUSHALL, FLUSHDB, KEYS or CONFIG; on a dedicated one it reaches everything.
+  - Laravel gets `REDIS_URL=tls://…` and `CACHE_STORE` (`CACHE_DRIVER` before Laravel 11); Symfony gets `REDIS_URL=rediss://…`.
+- **`cipi aws queues <app> on --names=default,pdf`**: jobs on SQS queues of the app's own, `<queue>-cipi-<app>`.
+  - Each queue has a dead-letter queue after 5 receives and a 15-minute visibility timeout.
+  - The app's IAM user, and its Lambda role, may use those queues and no others.
+  - Laravel gets `QUEUE_CONNECTION=sqs`, `SQS_PREFIX`, `SQS_QUEUE` and `SQS_SUFFIX`, so `onQueue('pdf')` reads `pdf-cipi-<app>`. Symfony gets `MESSENGER_TRANSPORT_DSN` and `SQS_<NAME>_DSN`.
+  - Laravel's workers of those queues run `queue:work sqs`, and so does a worker added later. `off` brings them back to `database`.
+  - Refused with Horizon, which is Redis only.
+- **`status`, `destroy --confirm=<app>`** for each.
+  - `destroy` of a database keeps a last dump in `/var/backups/cipi-aws` (and a dedicated instance a final snapshot).
+  - Refused while in use, and refused from the panel.
+- **`cipi aws instances [--json]`**: the RDS and ElastiCache instances of the server and the apps on each, with a reminder that they cost by the hour.
+  - **`cipi aws instances destroy <id> --confirm=<id>`** deletes one no app uses: deletion protection off first, then a final snapshot.
+- **The network**: two private `/27` subnets in two zones of the server's VPC (RDS and ElastiCache ask for two), a route table with no way out, and a security group.
+  - The group lets in this server, and the subnet of its Lambda functions when there is one, only on the ports in use. `cipi serverless setup` and `uninstall` update it.
+  - Nothing has a public address. `cipi aws uninstall` deletes it once no instance is left.
+- **IAM**: **`cipi aws policy`** prints a fourth policy, **`cipi-server-data`**, to attach to the role.
+  - It covers `cipi-*` RDS and ElastiCache resources, `*-cipi-*` queues, the service-linked roles of RDS and ElastiCache, and network deletes only where a Cipi server tagged the resource.
+  - The boundary gets `AppQueues`: the apps use `*-cipi-*` queues and never create or delete one. `queues on` refuses a boundary without it and says how to update it.
+- **Backups and restores**: a backup of an app whose database is on RDS dumps it from RDS, with the profile's excluded tables. `cipi backup restore` puts it back there too.
+- **`cipi.yml`**: `aws.database` (`true`, or `dedicated`, `class`), `aws.cache` (`true`, or `dedicated`, `class`, `sessions`), `aws.queues` (a list), planned and applied like the rest of the file.
+  - A database left out of the file blocks instead of going back silently.
+  - The deploy-time apply (`--auto`) never moves a database and never creates an instance: it says to run it yourself.
+- The panel may run `aws database|cache|queues *` and `aws instances [--json]` (sudoers); `destroy` and `instances destroy` stay the server's shell. `cipi help aws`, completion.
+
+### Changed
+
+- `cipi aws status [<app>] [--json]` and `cipi aws doctor <app>`:
+  - they show the database, cache and queues of an app, and the instances of the server;
+  - the doctor checks that RDS and ElastiCache answer, and that the app has a Redis client and the SQS packages (`aws/aws-sdk-php`, `symfony/amazon-sqs-messenger`).
+- `apps-public.json` lists the database, cache and queues of an app, never a password.
+- `cipi serverless`: the package carries the RDS CA, and on Lambda `MYSQL_ATTR_SSL_CA` points at it. The functions' role reaches the app's queues.
+
+### Tests
+
+- `tests/verify-aws-data.sh` (59 checks): the policies and their size, names within ElastiCache's limits, the lines each framework is given, the workers' connection, the CA in the Lambda package, `cipi.yml`, help, completion, the panel's sudoers (with `visudo`).
+- `tests/verify-aws-data-flow.sh` (82 checks, root in a throwaway container) runs against the stand-in AWS CLI and stand-in database clients, with real app users:
+  - the network;
+  - database on and off with `.env` back byte for byte, the copy and its maintenance, `--replace` and `--no-copy`;
+  - backups and restores through RDS, PostgreSQL, WordPress;
+  - shared and dedicated caches and `--no-wait`, queues with their dead-letter queues and workers;
+  - the `cipi.yml` plan, destroy, `instances destroy`, uninstall.
+- `tests/verify-aws.sh`: the boundary's `AppQueues` and the new `cipi.yml` keys.
+- `tests/verify-aws-flow.sh`: `policy --json` gives the fourth policy and the boundary's `AppQueues`; a classic WordPress still gets no `.env` from `cipi aws mail|storage`.
+
+---
+
 ## [5.31.0] — 2026-12-10
 
 **A Laravel app can run on AWS Lambda, from its Cipi server.** Some routes — the PDF that takes 40 seconds, the export that eats the CPU — or the whole app behind CloudFront, with Bref's runtime. The server keeps the state: the database, Valkey, the queues and the scheduler stay where they are, and Lambda reaches them on the server's private address. Every deploy and every rollback moves Lambda with it. Second part of RFC 0001 (`rfcs/0001-aws-resources-and-lambda.md`), on top of `cipi aws` (5.30.0). Panel and API: cipi/api 1.59.0, cipi/gui 4.24.0. Also: **`cipi ban lift <IP> --from=recidive`**, one ban lifted at a time, and `cipi ban check <IP>`.

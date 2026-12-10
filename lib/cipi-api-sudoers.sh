@@ -5,6 +5,11 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.32.0 adds `aws database`, `aws cache`, `aws queues` (RDS, ElastiCache, SQS
+# for an app: on, off, status) and `aws instances` (read-only). Deleting stays
+# the server's: `database *`, `cache *` and `queues *` reach `destroy`, which
+# the commands refuse from www-data, and `instances destroy` is not here.
+#
 # 5.31.0 adds `serverless` (Lambda for a Laravel app): `status`, `doctor`,
 # `logs` and `eject` to read; `setup`, `enable`, `disable`, `deploy`,
 # `env sync`, `cutover` and `failback`. `serverless run` (artisan on Lambda)
@@ -211,6 +216,11 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi aws mail *, \
                                /usr/local/bin/cipi aws storage *, \
                                /usr/local/bin/cipi aws keys *, \
+                               /usr/local/bin/cipi aws database *, \
+                               /usr/local/bin/cipi aws cache *, \
+                               /usr/local/bin/cipi aws queues *, \
+                               /usr/local/bin/cipi aws instances, \
+                               /usr/local/bin/cipi aws instances --json, \
                                /usr/local/bin/cipi serverless status, \
                                /usr/local/bin/cipi serverless status *, \
                                /usr/local/bin/cipi serverless setup, \

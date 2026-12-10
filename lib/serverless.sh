@@ -55,6 +55,7 @@ declare -f _aws_cfg >/dev/null 2>&1 || source "${CIPI_LIB}/aws.sh"
 [[ -z "${SLS_VAR:-}" ]]       && readonly SLS_VAR="/var/lib/cipi-lambda"
 [[ -z "${SLS_BIN:-}" ]]       && readonly SLS_BIN="/usr/local/lib/cipi-lambda"
 [[ -z "${SLS_SOCK:-}" ]]      && readonly SLS_SOCK="/run/cipi-lambda.sock"
+[[ -z "${SLS_PACKAGE_CA:-}" ]] && readonly SLS_PACKAGE_CA=".cipi-rds-ca.pem"   # the RDS certificate authorities, in the package
 [[ -z "${SLS_UNITS:-}" ]]     && readonly SLS_UNITS="/etc/systemd/system"
 [[ -z "${SLS_SUDOERS:-}" ]]   && readonly SLS_SUDOERS="/etc/sudoers.d"
 [[ -z "${SLS_SYSCTL:-}" ]]    && readonly SLS_SYSCTL="/etc/sysctl.d/60-cipi-lambda-nat.conf"
@@ -705,6 +706,10 @@ _sls_setup() {
     inst=$(_sls_instance) || exit 1
     install -d -m 700 "$SLS_VAR" "${SLS_VAR}/build"
     _sls_net_ensure "$inst" "$nat" || exit 1
+    # RDS and ElastiCache (lib/aws-data.sh) let the functions in from now on.
+    if declare -F _awsd_net_exists >/dev/null 2>&1 && _awsd_net_exists; then
+        _awsd_sg_sync || warn "RDS and ElastiCache do not let the functions in yet: run sudo cipi serverless setup again"
+    fi
     _sls_bucket_ensure || exit 1
     _sls_proxy_install || exit 1
     _sls_invoke_user_ensure || exit 1
@@ -719,10 +724,11 @@ _sls_setup() {
 # ── The functions of an app ──────────────────────────────────
 
 _sls_role_policy() {   # <app>
-    local app="$1" acct region st md bk
+    local app="$1" acct region st md bk qs
     acct=$(_aws_account); region=$(_aws_region)
     st=$(_aws_state "$app"); md=$(_aws_mail_domain "$st"); bk=$(_aws_bucket "$st")
-    jq -n --arg acct "$acct" --arg region "$region" --arg a "$app" --argjson extra "$(_aws_policy_app "$acct" "$region" "$md" "$bk" | jq -c '.Statement')" '
+    qs=$(jq -r 'if (.queues.attached // false) then (.queues.names // []) | join(",") else "" end' <<< "$st")
+    jq -n --arg acct "$acct" --arg region "$region" --arg a "$app" --argjson extra "$(_aws_policy_app "$acct" "$region" "$md" "$bk" "$app" "$qs" | jq -c '.Statement')" '
       {Version: "2012-10-17", Statement: ([
         {Sid: "Logs", Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"],
          Resource: ["arn:aws:logs:" + $region + ":" + $acct + ":log-group:/aws/lambda/cipi-" + $a + "-*:*"]},
@@ -783,10 +789,13 @@ _sls_env_sync_inner() {   # <app> <release dir> <runtime class> <release name>
     jq -e 'type == "object"' <<< "$vals" >/dev/null 2>&1 || { error "The .env of '${app}' did not read as an object"; return 1; }
     SLS_ENV_VALS="$vals"
     st=$(_sls_state "$app"); prev=$(jq -c '.env_hash // {}' <<< "$st")
+    # The RDS certificate authorities travel in the package (_sls_package_ca):
+    # on Lambda the app reads them there.
     spec=$(jq -n --argjson v "$vals" --arg p "$(_sls_ssm_prefix "$app")" --argjson prev "$prev" --arg ip "$ip" \
-        --arg rt "$runtime" --arg rel "$relname" \
+        --arg rt "$runtime" --arg rel "$relname" --arg ca "${AWSD_CA_FILE:-/usr/local/share/cipi/rds-ca.pem}" --arg pca "$SLS_PACKAGE_CA" \
         '{values: $v, prefix: $p, previous: $prev, private_ip: $ip,
-          fixed: {LOG_CHANNEL: "stderr", BREF_RUNTIME: $rt, BREF_BINARY_RESPONSES: "1", CIPI_RELEASE: $rel}}')
+          fixed: ({LOG_CHANNEL: "stderr", BREF_RUNTIME: $rt, BREF_BINARY_RESPONSES: "1", CIPI_RELEASE: $rel}
+                  + (if ($v.MYSQL_ATTR_SSL_CA // "") == $ca then {MYSQL_ATTR_SSL_CA: ("/var/task/" + $pca)} else {} end))}')
     dir=$(mktemp -d "${SLS_VAR}/env.XXXXXX") || return 1
     plan=$(_sls_py env-plan "$dir" <<< "$spec") || { rm -rf "$dir"; error "The environment of '${app}' could not be planned"; return 1; }
     if [[ "$(jq -r .fits <<< "$plan")" != true ]]; then
@@ -986,7 +995,11 @@ _sls_deploy_locked() {   # <app> <force>
     local ev="${SLS_ENV_VALS:-}"; [[ -n "$ev" ]] || ev='{}'
     exts=$(_sls_extensions "$rel" "$ev")
     zip="${SLS_VAR}/build/${app}-${relname}.zip"
-    pack=$(_sls_py package "$rel" "$zip" ${exts:+--ext "$exts"}) || { rm -f "$zip" "${zip}.part"; error "Packaging failed"; return 1; }
+    local -a ca=()
+    if [[ "$(jq -r '.MYSQL_ATTR_SSL_CA // ""' <<< "$ev")" == "${AWSD_CA_FILE:-/usr/local/share/cipi/rds-ca.pem}" && -s "${AWSD_CA_FILE:-/usr/local/share/cipi/rds-ca.pem}" ]]; then
+        ca=(--ca "${AWSD_CA_FILE:-/usr/local/share/cipi/rds-ca.pem}" "$SLS_PACKAGE_CA")
+    fi
+    pack=$(_sls_py package "$rel" "$zip" ${exts:+--ext "$exts"} "${ca[@]}") || { rm -f "$zip" "${zip}.part"; error "Packaging failed"; return 1; }
     if (( $(jq -r .bytes <<< "$pack") > 220000000 )); then
         rm -f "$zip"
         error "The release is $(( $(jq -r .bytes <<< "$pack") / 1000000 )) MB unzipped; with Bref's layer Lambda takes 250 MB — trim the AWS SDK (Aws\\Script\\Composer\\Composer::removeUnusedServices) and the dev dependencies"
@@ -1923,6 +1936,7 @@ _sls_uninstall() {
         return 1
     fi
     rm -f "${CIPI_CONFIG}/${SLS_CFG}"
+    if declare -F _awsd_net_exists >/dev/null 2>&1 && _awsd_net_exists; then _awsd_sg_sync || true; fi
     id "$SLS_USER" &>/dev/null && userdel "$SLS_USER" >/dev/null 2>&1 || true
     log_action "SERVERLESS UNINSTALL"
     success "Lambda removed from this server (the policies in IAM are yours to keep or delete)"

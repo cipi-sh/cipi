@@ -113,9 +113,11 @@ run _aws_status --json && jq -e '.installed and .account == "123456789012" and .
     && pass "status --json: the server and its apps" || fail "server json: $(cat "${TMP}/out")"
 ( _aws_identity_doc() { echo '{"accountId":"123456789012","region":"eu-south-1"}'; }; _aws_policy_cmd --json ) > "${TMP}/out" 2>&1 \
     && jq -e '.account == "123456789012" and .boundary_name == "cipi-app-boundary" and (.server_policy.Statement | length > 5)
-        and ([.boundary_policy.Statement[] | select(.Sid | startswith("Lambda") | not)] | length == 4)
-        and .server_lambda_policy_name == "cipi-server-lambda" and (.server_lambda_policy.Statement | length > 10)' "${TMP}/out" >/dev/null \
-    && pass "policy --json (with the Lambda policy)" || fail "policy json: $(cat "${TMP}/out")"
+        and ([.boundary_policy.Statement[] | select(.Sid | startswith("Lambda") | not)] | length == 5)
+        and ([.boundary_policy.Statement[].Sid] | index("AppQueues") != null)
+        and .server_lambda_policy_name == "cipi-server-lambda" and (.server_lambda_policy.Statement | length > 10)
+        and .server_data_policy_name == "cipi-server-data" and (.server_data_policy.Statement | length > 5)' "${TMP}/out" >/dev/null \
+    && pass "policy --json (with the Lambda and the data policies)" || fail "policy json: $(cat "${TMP}/out")"
 
 run _aws_storage_on awslar --public=avatars/ && pass "storage on" || fail "storage on: $(cat "${TMP}/out")"
 BK=$(vault_read apps.json | jq -r '.awslar.aws.storage.bucket')

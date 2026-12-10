@@ -1,6 +1,7 @@
 #!/bin/bash
 #############################################
 # Cipi — AWS: SES (mail) and S3 (storage) for an app
+#   (RDS, ElastiCache and SQS: lib/aws-data.sh)
 #
 #   cipi aws policy                         the IAM policies to create, and how
 #   cipi aws install                        once per server (EC2): checks the role,
@@ -179,6 +180,10 @@ _aws_policy_boundary() {
         {Sid: "AppObjects", Effect: "Allow",
          Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
          Resource: "arn:aws:s3:::cipi-*/*"},
+        {Sid: "AppQueues", Effect: "Allow",
+         Action: ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility",
+                  "sqs:GetQueueAttributes", "sqs:GetQueueUrl"],
+         Resource: "arn:aws:sqs:*:*:*-cipi-*"},
         {Sid: "LambdaLogs", Effect: "Allow",
          Action: ["logs:CreateLogStream", "logs:PutLogEvents"],
          Resource: "arn:aws:logs:*:*:log-group:/aws/lambda/cipi-*:*"},
@@ -281,6 +286,55 @@ _aws_policy_server_lambda() {   # <account> [instance id]
       ]}'
 }
 
+# What the instance role needs on top of cipi-server for RDS, ElastiCache and
+# SQS (lib/aws-data.sh): cipi-* instances, users and queues, the subnets and
+# the security group Cipi creates in the server's VPC — and deletes only when
+# tagged by a Cipi server. A third policy, as for Lambda: a server that does
+# not use them does not need it.
+_aws_policy_server_data() {   # <account>
+    local acct="$1"
+    jq -n --arg acct "$acct" '
+      ("arn:aws:rds:*:" + $acct + ":") as $rds |
+      ("arn:aws:elasticache:*:" + $acct + ":") as $ec |
+      {
+      Version: "2012-10-17",
+      Statement: [
+        {Sid: "Databases", Effect: "Allow",
+         Action: ["rds:CreateDBInstance", "rds:ModifyDBInstance", "rds:DeleteDBInstance", "rds:CreateDBSnapshot",
+                  "rds:AddTagsToResource", "rds:ListTagsForResource",
+                  "rds:CreateDBSubnetGroup", "rds:DeleteDBSubnetGroup", "rds:ModifyDBSubnetGroup"],
+         Resource: [($rds + "db:cipi-*"), ($rds + "subgrp:cipi-*"), ($rds + "snapshot:cipi-*"),
+                    ($rds + "og:default*"), ($rds + "pg:default*")]},
+        {Sid: "DatabasesRead", Effect: "Allow", Action: ["rds:Describe*"], Resource: "*"},
+        {Sid: "Caches", Effect: "Allow",
+         Action: ["elasticache:CreateReplicationGroup", "elasticache:ModifyReplicationGroup", "elasticache:DeleteReplicationGroup",
+                  "elasticache:CreateCacheSubnetGroup", "elasticache:DeleteCacheSubnetGroup",
+                  "elasticache:CreateUser", "elasticache:ModifyUser", "elasticache:DeleteUser",
+                  "elasticache:CreateUserGroup", "elasticache:ModifyUserGroup", "elasticache:DeleteUserGroup",
+                  "elasticache:AddTagsToResource", "elasticache:ListTagsForResource"],
+         Resource: [($ec + "replicationgroup:cipi-*"), ($ec + "cluster:cipi-*"), ($ec + "subnetgroup:cipi-*"),
+                    ($ec + "user:cipi-*"), ($ec + "usergroup:cipi-*"), ($ec + "parametergroup:default*")]},
+        {Sid: "CachesRead", Effect: "Allow", Action: ["elasticache:Describe*"], Resource: "*"},
+        {Sid: "Queues", Effect: "Allow",
+         Action: ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:SetQueueAttributes",
+                  "sqs:GetQueueUrl", "sqs:TagQueue", "sqs:ListQueueTags"],
+         Resource: ("arn:aws:sqs:*:" + $acct + ":*-cipi-*")},
+        {Sid: "ServiceRoles", Effect: "Allow", Action: ["iam:CreateServiceLinkedRole"], Resource: "*",
+         Condition: {StringLike: {"iam:AWSServiceName": ["rds.amazonaws.com", "elasticache.amazonaws.com"]}}},
+        {Sid: "NetworkRead", Effect: "Allow", Action: ["ec2:Describe*"], Resource: "*"},
+        {Sid: "NetworkCreate", Effect: "Allow",
+         Action: ["ec2:CreateSubnet", "ec2:CreateSecurityGroup", "ec2:CreateRouteTable", "ec2:AssociateRouteTable",
+                  "ec2:AuthorizeSecurityGroupIngress"],
+         Resource: "*"},
+        {Sid: "TagWhatIsCreated", Effect: "Allow", Action: ["ec2:CreateTags"], Resource: "*",
+         Condition: {StringEquals: {"ec2:CreateAction": ["CreateSubnet", "CreateSecurityGroup", "CreateRouteTable"]}}},
+        {Sid: "NetworkDeleteOwn", Effect: "Allow",
+         Action: ["ec2:DeleteSubnet", "ec2:DeleteSecurityGroup", "ec2:DeleteRouteTable", "ec2:DisassociateRouteTable",
+                  "ec2:RevokeSecurityGroupIngress"],
+         Resource: "*", Condition: {StringLike: {"ec2:ResourceTag/cipi:server": "i-*"}}}
+      ]}'
+}
+
 # What the instance role needs: SES identities, cipi-* buckets, and the
 # cipi-* IAM users — those only with the boundary, which it can neither
 # remove nor change.
@@ -325,10 +379,11 @@ _aws_policy_server() {   # <account>
       ]}'
 }
 
-# The inline policy of one app's user: its identity, its bucket, nothing else.
-_aws_policy_app() {   # <account> <region> <mail domain or ""> <bucket or "">
-    local acct="$1" region="$2" domain="$3" bucket="$4"
-    jq -n --arg acct "$acct" --arg region "$region" --arg d "$domain" --arg bk "$bucket" '
+# The inline policy of one app's user: its identity, its bucket, its queues
+# (and their dead-letter queues), nothing else.
+_aws_policy_app() {   # <account> <region> <mail domain or ""> <bucket or ""> [<app> <queues, comma separated>]
+    local acct="$1" region="$2" domain="$3" bucket="$4" app="${5:-}" queues="${6:-}"
+    jq -n --arg acct "$acct" --arg region "$region" --arg d "$domain" --arg bk "$bucket" --arg app "$app" --arg q "$queues" '
       {Version: "2012-10-17",
        Statement: (
          (if $d == "" then [] else [
@@ -344,6 +399,13 @@ _aws_policy_app() {   # <account> <region> <mail domain or ""> <bucket or "">
             Resource: ("arn:aws:s3:::" + $bk)},
            {Sid: "Objects", Effect: "Allow", Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
             Resource: ("arn:aws:s3:::" + $bk + "/*")}
+         ] end) +
+         (if $q == "" or $app == "" then [] else [
+           {Sid: "Queues", Effect: "Allow",
+            Action: ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility",
+                     "sqs:GetQueueAttributes", "sqs:GetQueueUrl"],
+            Resource: [$q | split(",")[] | select(. != "") | ("arn:aws:sqs:" + $region + ":" + $acct + ":" + . + "-cipi-" + $app)
+                       | ., (. + "-dlq")]}
          ] end))}'
 }
 
@@ -362,8 +424,10 @@ _aws_policy_cmd() {   # [--json]
               --arg lr "${AWS_ROLE_NAME}-lambda" \
               --argjson bp "$(_aws_policy_boundary)" --argjson sp "$(_aws_policy_server "$acct")" \
               --argjson lp "$(_aws_policy_server_lambda "$acct" "$inst")" \
+              --arg dr "${AWS_ROLE_NAME}-data" --argjson dp "$(_aws_policy_server_data "$acct")" \
             '{account: $acct, region: $region, boundary_name: $b, role_name: $r, boundary_policy: $bp, server_policy: $sp,
-              server_lambda_policy_name: $lr, server_lambda_policy: $lp}'
+              server_lambda_policy_name: $lr, server_lambda_policy: $lp,
+              server_data_policy_name: $dr, server_data_policy: $dp}'
         return 0
     fi
     echo -e "\n${BOLD}AWS for Cipi — the policies and the role${NC}  ${DIM}(account ${acct}, ${region})${NC}\n"
@@ -379,10 +443,14 @@ _aws_policy_cmd() {   # [--json]
     echo -e "   ${DIM}the statements whose Sid starts with Primary are for primary mode only (API Gateway, ACM, CloudFront).${NC}\n"
     _aws_policy_server_lambda "$acct" "$inst"
     echo ""
-    echo -e "${BOLD}4.${NC} IAM → Roles → Create role → AWS service: EC2 → attach ${CYAN}${AWS_ROLE_NAME}${NC} (and ${CYAN}${AWS_ROLE_NAME}-lambda${NC}) → name it ${CYAN}${AWS_ROLE_NAME}${NC}"
-    echo -e "${BOLD}5.${NC} EC2 → this instance → Actions → Security → Modify IAM role → ${CYAN}${AWS_ROLE_NAME}${NC}"
-    echo -e "${BOLD}6.${NC} ${CYAN}sudo cipi aws install${NC}"
-    echo -e "   ${DIM}A role set up before Lambda: update ${AWS_BOUNDARY} (Edit → JSON) and attach ${AWS_ROLE_NAME}-lambda to it.${NC}\n"
+    echo -e "${BOLD}4.${NC} Only for RDS, ElastiCache and SQS (sudo cipi aws database|cache|queues): IAM → Policies → Create policy → JSON → paste → name it ${CYAN}${AWS_ROLE_NAME}-data${NC}"
+    echo -e "   ${DIM}cipi-* instances, users and queues, and the private subnets and security group Cipi creates for them.${NC}\n"
+    _aws_policy_server_data "$acct"
+    echo ""
+    echo -e "${BOLD}5.${NC} IAM → Roles → Create role → AWS service: EC2 → attach ${CYAN}${AWS_ROLE_NAME}${NC} (and ${CYAN}${AWS_ROLE_NAME}-lambda${NC}, ${CYAN}${AWS_ROLE_NAME}-data${NC}) → name it ${CYAN}${AWS_ROLE_NAME}${NC}"
+    echo -e "${BOLD}6.${NC} EC2 → this instance → Actions → Security → Modify IAM role → ${CYAN}${AWS_ROLE_NAME}${NC}"
+    echo -e "${BOLD}7.${NC} ${CYAN}sudo cipi aws install${NC}"
+    echo -e "   ${DIM}A role set up earlier: update ${AWS_BOUNDARY} (Edit → JSON) and attach ${AWS_ROLE_NAME}-lambda or ${AWS_ROLE_NAME}-data to it.${NC}\n"
 }
 
 # ── The metadata guard ───────────────────────────────────────
@@ -513,7 +581,8 @@ _aws_install() {
 }
 
 _aws_apps_with_resources() {
-    vault_read apps.json | jq -r 'to_entries[] | select((.value.aws.mail // null) != null or (.value.aws.storage // null) != null) | .key'
+    vault_read apps.json | jq -r 'to_entries[] | select((.value.aws.mail // null) != null or (.value.aws.storage // null) != null
+        or (.value.aws.database // null) != null or (.value.aws.cache // null) != null or (.value.aws.queues // null) != null) | .key'
 }
 
 _aws_uninstall() {
@@ -525,9 +594,19 @@ _aws_uninstall() {
     fi
     apps=$(_aws_apps_with_resources | paste -sd' ' -)
     if [[ -n "$apps" ]]; then
-        error "These apps still have AWS resources (detached ones count): ${apps} — sudo cipi aws mail|storage <app> destroy --confirm=<app> first"
+        error "These apps still have AWS resources (detached ones count): ${apps} — sudo cipi aws mail|storage|database|cache|queues <app> destroy --confirm=<app> first"
         exit 1
     fi
+    if [[ "$(_awsd_cfg | jq '(.instances // {}) | length')" != 0 ]]; then
+        error "RDS or ElastiCache instances are left: $(_awsd_cfg | jq -r '.instances | keys | join(" ")') — sudo cipi aws instances destroy <id> --confirm=<id> first"
+        exit 1
+    fi
+    if _awsd_net_exists; then
+        _awsd_libs
+        step "Deleting the data subnets and their security group..."
+        _awsd_net_teardown || { error "The data network is not deleted yet (AWS may still hold it a few minutes): run this again"; exit 1; }
+    fi
+    rm -f "${CIPI_CONFIG}/${AWSD_CFG}"
     _aws_guard_off
     rm -f "${CIPI_CONFIG}/${AWS_CFG}"
     log_action "AWS UNINSTALL"
@@ -538,6 +617,9 @@ _aws_uninstall() {
 #   user, key_id, key_secret      the app's IAM user and its access key
 #   mail     {domain, attached, created}
 #   storage  {bucket, public[], attached, created}
+#   database {instance, engine, name, user, password, attached, pending, since}   (lib/aws-data.sh)
+#   cache    {instance, user_id, user, password, prefix, sessions, attached, pending}
+#   queues   {names[], created[], attached, since}
 #   env_keys                      the .env keys Cipi sets now
 #   env_prev {KEY: value|null}    what they were before (null: not there)
 
@@ -619,10 +701,10 @@ _aws_env_universe() {   # <target>
 }
 
 # KEY=value lines: what .env should say for what is attached.
-_aws_env_desired() {   # <target> <key id> <secret> <region> <mail domain> <bucket>
-    local t="$1" kid="$2" sec="$3" reg="$4" md="$5" bk="$6"
+_aws_env_desired() {   # <target> <key id> <secret> <region> <mail domain> <bucket> [queues: true|false]
+    local t="$1" kid="$2" sec="$3" reg="$4" md="$5" bk="$6" q="${7:-false}"
     [[ "$t" == wp-config ]] && return 0
-    [[ -n "$md" || -n "$bk" ]] || return 0
+    [[ -n "$md" || -n "$bk" || "$q" == true ]] || return 0
     printf '%s\n' "AWS_ACCESS_KEY_ID=${kid}" "AWS_SECRET_ACCESS_KEY=${sec}" "AWS_DEFAULT_REGION=${reg}"
     case "$t" in
         laravel)
@@ -646,8 +728,10 @@ _aws_env_reconcile() {   # <app> <target> <force> — desired lines on stdin
     [[ -f "$file" ]] || { error "${file} not found"; return 1; }
     st=$(_aws_state "$app")
     local -A want=()
+    local -a order=()
     while IFS= read -r v; do
         [[ -n "$v" ]] || continue
+        [[ -n "${want["${v%%=*}"]+x}" ]] || order+=("${v%%=*}")
         want["${v%%=*}"]="${v#*=}"
     done
     local -a owned=()
@@ -665,8 +749,15 @@ _aws_env_reconcile() {   # <app> <target> <force> — desired lines on stdin
     done
 
     local prev_json; prev_json=$(jq -c '.env_prev // {}' <<< "$st")
-    local -a now=()
-    for k in $(_aws_env_universe "$t"); do
+    local -a now=() keys=()
+    local seen=" "
+    # What Cipi may set for this kind of app, what it set before (a queue's
+    # DSN, a key of the database) and what it sets now.
+    for k in $(_aws_env_universe "$t") "${owned[@]}" "${order[@]}"; do
+        [[ "$seen" == *" ${k} "* ]] && continue
+        seen+="${k} "; keys+=("$k")
+    done
+    for k in "${keys[@]}"; do
         if [[ -n "${want[$k]+x}" ]]; then
             if ! _owned "$k"; then
                 if cur=$(_env_read_key "$file" "$k" 2>/dev/null); then
@@ -733,7 +824,9 @@ _aws_wp_conflict() {   # <file without Cipi's lines> <mail: true|false> <storage
 # wp-config.php made to carry Cipi's lines for what is attached, or none.
 _aws_wp_reconcile() {   # <app> <key id> <secret> <region> <mail domain> <bucket>
     local app="$1" kid="$2" sec="$3" reg="$4" md="$5" bk="$6" cfg tmp conflict rc=0 block
-    cfg=$(ocache_wp_config "$app") || { error "No wp-config.php found for '${app}'"; return 1; }
+    # No wp-config.php and nothing to write in it: nothing to do (an app that
+    # only moved its database, read from shared/.env).
+    cfg=$(ocache_wp_config "$app") || { [[ -z "$md" && -z "$bk" ]] && return 0; error "No wp-config.php found for '${app}'"; return 1; }
     tmp=$(mktemp -d) || return 1
     if ! app_read "$app" "$cfg" > "${tmp}/cur" 2>/dev/null || [[ ! -s "${tmp}/cur" ]]; then
         rm -rf "$tmp"; error "Could not read ${cfg} as '${app}'"; return 1
@@ -774,11 +867,12 @@ _aws_user_name() { printf 'cipi-%s' "$1"; }
 # The user, its policy and its key match what is attached: created when
 # something is, deleted when nothing is.
 _aws_user_sync() {   # <app>
-    local app="$1" st md bk user acct region kid ks keys out k
+    local app="$1" st md bk qs user acct region kid ks keys out k
     st=$(_aws_state "$app"); md=$(_aws_mail_domain "$st"); bk=$(_aws_bucket "$st")
+    qs=$(jq -r 'if (.queues.attached // false) then (.queues.names // []) | join(",") else "" end' <<< "$st")
     user=$(_aws_user_name "$app"); acct=$(_aws_account); region=$(_aws_region)
 
-    if [[ -z "$md" && -z "$bk" ]]; then
+    if [[ -z "$md" && -z "$bk" && -z "$qs" ]]; then
         [[ -n "$(jq -r '.user // empty' <<< "$st")" ]] || return 0
         step "Deleting the IAM user ${user} (nothing is attached any more)..."
         if _aws iam get-user --user-name "$user" >/dev/null 2>&1; then
@@ -799,7 +893,7 @@ _aws_user_sync() {   # <app>
             --tags "Key=cipi:server,Value=$(hostname)" "Key=cipi:app,Value=${app}" >/dev/null || return 1
     fi
     _aws_run "Set the policy of ${user}" iam put-user-policy --user-name "$user" --policy-name "$AWS_APP_POLICY" \
-        --policy-document "$(_aws_policy_app "$acct" "$region" "$md" "$bk")" >/dev/null || return 1
+        --policy-document "$(_aws_policy_app "$acct" "$region" "$md" "$bk" "$app" "$qs")" >/dev/null || return 1
 
     kid=$(jq -r '.key_id // empty' <<< "$st"); ks=$(jq -r '.key_secret // empty' <<< "$st")
     keys=$(_aws iam list-access-keys --user-name "$user" 2>/dev/null | jq -r '.AccessKeyMetadata[].AccessKeyId' || true)
@@ -818,14 +912,25 @@ _aws_user_sync() {   # <app>
 
 # The app made to use what is attached: .env or wp-config.php.
 _aws_wire() {   # <app> [force]
-    local app="$1" force="${2:-false}" t st md bk kid ks region
+    local app="$1" force="${2:-false}" t st md bk kid ks region q
     t=$(_aws_target "$app") || return 1
     st=$(_aws_state "$app"); md=$(_aws_mail_domain "$st"); bk=$(_aws_bucket "$st")
     kid=$(jq -r '.key_id // empty' <<< "$st"); ks=$(jq -r '.key_secret // empty' <<< "$st"); region=$(_aws_region)
+    q=$([[ "$(jq -r '.queues.attached // false' <<< "$st")" == true ]] && echo true || echo false)
     if [[ "$t" == wp-config ]]; then
         _aws_wp_reconcile "$app" "$kid" "$ks" "$region" "$md" "$bk" || return 1
+        # Cipi's own wp-config.php reads its database from shared/.env: written when
+        # there is something for it (RDS), or kept in step when the file is there.
+        if [[ "$(app_kind "$app")" == wordpress ]]; then
+            local lines
+            lines=$(_awsd_env_lines "$app" "$t" "$kid" "$ks")
+            if [[ -n "$lines" || -f "$(_aws_env_file "$app")" ]]; then
+                _aws_env_reconcile "$app" "$t" "$force" <<< "$lines" || return 1
+            fi
+        fi
     else
-        _aws_env_desired "$t" "$kid" "$ks" "$region" "$md" "$bk" | _aws_env_reconcile "$app" "$t" "$force" || return 1
+        { _aws_env_desired "$t" "$kid" "$ks" "$region" "$md" "$bk" "$q"
+          _awsd_env_lines "$app" "$t" "$kid" "$ks"; } | _aws_env_reconcile "$app" "$t" "$force" || return 1
     fi
     return 0
 }
@@ -1239,10 +1344,13 @@ _aws_mail_json() {   # <app>
 _aws_app_json() {   # <app>
     local app="$1" st
     st=$(_aws_state "$app")
+    _awsd_libs
     jq -n --arg a "$app" --arg t "$(_aws_target "$app" 2>/dev/null || echo unsupported)" --arg r "$(_aws_region)" \
-          --argjson st "$st" --argjson mail "$(_aws_mail_json "$app")" '
+          --argjson st "$st" --argjson mail "$(_aws_mail_json "$app")" \
+          --argjson db "$(_awsd_db_json "$app")" --argjson cache "$(_awsd_cache_json "$app")" \
+          --argjson queues "$(_awsd_queues_json "$app")" '
       {app: $a, target: $t, region: $r, user: ($st.user // null), key_id: ($st.key_id // null),
-       mail: $mail, storage: ($st.storage // null)}'
+       mail: $mail, storage: ($st.storage // null), database: $db, cache: $cache, queues: $queues}'
 }
 
 _aws_server_json() {
@@ -1251,15 +1359,22 @@ _aws_server_json() {
     doc=$(_aws_identity_doc 2>/dev/null || echo '{}')
     [[ "$(jq -r '.accountId // empty' <<< "$doc")" != "" ]] && ec2=true
     if _aws_installed && _aws_guard_effective; then guard=true; fi
-    apps=$(vault_read apps.json | jq -c '[to_entries[] | select((.value.aws.mail // null) != null or (.value.aws.storage // null) != null)
+    apps=$(vault_read apps.json | jq -c '[to_entries[] | select((.value.aws.mail // null) != null or (.value.aws.storage // null) != null
+            or (.value.aws.database // null) != null or (.value.aws.cache // null) != null or (.value.aws.queues // null) != null)
         | {app: .key, mail: (.value.aws.mail.domain // null), mail_attached: (.value.aws.mail.attached // false),
-           bucket: (.value.aws.storage.bucket // null), storage_attached: (.value.aws.storage.attached // false)}]')
+           bucket: (.value.aws.storage.bucket // null), storage_attached: (.value.aws.storage.attached // false),
+           database: (.value.aws.database.instance // null), database_attached: (.value.aws.database.attached // false),
+           cache: (.value.aws.cache.instance // null), cache_attached: (.value.aws.cache.attached // false),
+           queues: (.value.aws.queues.names // null), queues_attached: (.value.aws.queues.attached // false)}]')
+    local data='{"network":null,"instances":[]}'
+    _aws_installed && data=$(_awsd_instances_json 2>/dev/null || echo "$data")
     jq -n --argjson c "$c" --argjson d "$doc" --argjson ec2 "$ec2" --argjson guard "$guard" --argjson apps "$apps" \
-          --arg b "$AWS_BOUNDARY" --arg role "$AWS_ROLE_NAME" '
+          --arg b "$AWS_BOUNDARY" --arg role "$AWS_ROLE_NAME" --argjson data "$data" '
       {installed: (($c.account // "") != ""), ec2: $ec2,
        account: ($c.account // $d.accountId // null), region: ($c.region // $d.region // null),
        role: ($c.role // null), installed_at: ($c.installed_at // null), guard: $guard,
-       boundary_policy: $b, suggested_role: $role, apps: $apps}'
+       boundary_policy: $b, suggested_role: $role, apps: $apps,
+       instances: $data.instances, network: $data.network}'
 }
 
 _aws_status() {   # [<app>] [--json]
@@ -1276,6 +1391,11 @@ _aws_status() {   # [<app>] [--json]
         echo -e "  IAM user: $(jq -r '.user // "none"' <<< "$st")   access key: $(jq -r '.key_id // "none"' <<< "$st")"
         _aws_mail_show "$app"
         _aws_storage_show "$app"
+        _awsd_libs
+        if _awsd_kind "$app" >/dev/null 2>&1; then
+            _awsd_db_show "$app"
+            [[ "$(_awsd_kind "$app")" == wordpress ]] || { _awsd_cache_show "$app"; _awsd_queues_show "$app"; }
+        fi
         echo ""
         return 0
     fi
@@ -1293,9 +1413,14 @@ _aws_status() {   # [<app>] [--json]
     if [[ -z "$apps" ]]; then echo -e "  Apps: ${DIM}none yet${NC}"; else
         while IFS= read -r a; do
             local st; st=$(_aws_state "$a")
-            printf "  %-20s mail: %-28s storage: %s\n" "$a" "$(jq -r '.mail.domain // "-"' <<< "$st")" "$(jq -r '.storage.bucket // "-"' <<< "$st")"
+            printf "  %-20s mail: %-24s storage: %-26s database: %-22s cache: %-22s queues: %s\n" "$a" \
+                "$(jq -r '.mail.domain // "-"' <<< "$st")" "$(jq -r '.storage.bucket // "-"' <<< "$st")" \
+                "$(jq -r '.database.instance // "-"' <<< "$st")" "$(jq -r '.cache.instance // "-"' <<< "$st")" \
+                "$(jq -r '(.queues.names // []) | if length == 0 then "-" else join(",") end' <<< "$st")"
         done <<< "$apps"
     fi
+    local n; n=$(_awsd_cfg | jq '(.instances // {}) | length')
+    [[ "$n" == 0 ]] || echo -e "  Instances: ${n} (RDS, ElastiCache) — sudo cipi aws instances"
     echo ""
 }
 
@@ -1320,7 +1445,8 @@ _aws_doctor() {   # <app> [--json]
         if _has_pkg "$1"; then _chk ok "$1"; else _chk fail "$1" "$2: composer require $1"; fi
     }
     if _aws_guard_effective; then _chk ok "metadata guard on"; else _chk fail "metadata guard not working" "sudo cipi aws install"; fi
-    [[ -n "$md" || -n "$bk" ]] || _chk info "nothing attached" "sudo cipi aws mail ${app} on --domain=…, sudo cipi aws storage ${app} on"
+    [[ -n "$md" || -n "$bk" || "$(jq -r '[.database.attached, .cache.attached, .queues.attached] | any' <<< "$st")" == true ]] \
+        || _chk info "nothing attached" "sudo cipi aws mail ${app} on --domain=…, sudo cipi aws storage ${app} on, sudo cipi aws database|cache|queues ${app} on"
     case "$t" in
         laravel)
             [[ -z "$md" ]] || _need_pkg aws/aws-sdk-php "Laravel's SES mailer"
@@ -1360,6 +1486,47 @@ _aws_doctor() {   # <app> [--json]
     fi
     if [[ "$t" == laravel && -f "${rel}/bootstrap/cache/config.php" ]]; then
         _chk warn "config is cached" "the new .env values apply after the next deploy or php artisan config:clear"
+    fi
+    _awsd_libs
+    local dbi ci qn php
+    dbi=$(jq -r 'if (.database.attached // false) then .database.instance else "" end' <<< "$st")
+    ci=$(jq -r 'if (.cache.attached // false) then .cache.instance else "" end' <<< "$st")
+    qn=$(_awsd_q_names "$st")
+    php=$(app_get "$app" php)
+    if [[ -n "$dbi" ]]; then
+        if _awsd_sql "$dbi" "$(jq -r .database.name <<< "$st")" "SELECT 1" "$(jq -r .database.user <<< "$st")" "$(jq -r .database.password <<< "$st")" >/dev/null 2>&1; then
+            _chk ok "database on RDS answers (${dbi})"
+        else
+            _chk fail "database on RDS does not answer (${dbi})" "sudo cipi aws instances; the security group lets in this server only"
+        fi
+    elif [[ "$(jq -r '.database.pending // false' <<< "$st")" == true ]]; then
+        _chk warn "waiting for the RDS instance $(jq -r .database.instance <<< "$st")" "sudo cipi aws database ${app} on finishes the move"
+    fi
+    if [[ -n "$ci" ]]; then
+        case "$t" in
+            laravel)
+                if [[ -n "$php" ]] && ! "/usr/bin/php${php}" -m 2>/dev/null | grep -qix redis && ! _has_pkg predis/predis; then
+                    _chk fail "PHP ${php} has no redis extension" "sudo cipi php ext ${php} redis, or composer require predis/predis (REDIS_CLIENT=predis)"
+                else
+                    _chk ok "a Redis client for PHP"
+                fi
+                [[ "$(jq -r '.cache.prefix // ""' <<< "$st")" == "" ]] || _chk info "keys under $(jq -r .cache.prefix <<< "$st")" "on a shared cache php artisan cache:clear is refused: it would empty the other apps' keys too" ;;
+        esac
+        if command -v valkey-cli >/dev/null 2>&1 || command -v redis-cli >/dev/null 2>&1; then
+            local cli i; cli=$(command -v valkey-cli || command -v redis-cli); i=$(_awsd_inst "$ci")
+            if REDISCLI_AUTH="$(jq -r .cache.password <<< "$st")" timeout 10 "$cli" --tls -h "$(jq -r .endpoint <<< "$i")" -p "$(jq -r .port <<< "$i")" \
+                   --user "$(jq -r .cache.user <<< "$st")" --no-auth-warning PING 2>/dev/null | grep -q PONG; then
+                _chk ok "cache on ElastiCache answers (${ci})"
+            else
+                _chk fail "cache on ElastiCache does not answer (${ci})" "sudo cipi aws instances"
+            fi
+        fi
+    fi
+    if [[ -n "$qn" ]]; then
+        case "$t" in
+            laravel) _need_pkg aws/aws-sdk-php "Laravel's sqs queue connection" ;;
+            symfony) _need_pkg symfony/amazon-sqs-messenger "Messenger's SQS transport" ;;
+        esac
     fi
 
     if [[ "${ARG_json:-false}" == true ]]; then
@@ -1427,6 +1594,8 @@ _aws_yml_plan() {   # <app> <aws json>
     elif [[ -n "$cur_bk" ]]; then
         _YML_ACTIONS+=("aws-storage|off:|AWS S3: detach (the bucket ${cur_bk} and its files are kept)")
     fi
+    _awsd_libs
+    _awsd_yml_plan "$app" "$want" "${ARG_auto:-false}"
     return 0
 }
 
@@ -1437,6 +1606,7 @@ _aws_yml_apply() {   # <app> <aws-mail|aws-storage> <on:…|off:>
         aws-mail:off)    _aws_mail_off "$app" ;;
         aws-storage:on)  _aws_storage_on "$app" "--public=${arg:-none}" ;;
         aws-storage:off) _aws_storage_off "$app" ;;
+        aws-database:*|aws-cache:*|aws-queues:*) _awsd_libs; _awsd_yml_apply "$app" "$kind" "$3" ;;
         *) error "Unknown aws action ${kind} ${op}"; return 1 ;;
     esac
 }
@@ -1455,6 +1625,14 @@ aws_command() {
         mail)      _aws_mail_cmd "$@" ;;
         storage)   _aws_storage_cmd "$@" ;;
         keys)      _aws_keys_cmd "$@" ;;
+        database|db) _awsd_db_cmd "$@" ;;
+        cache)     _awsd_cache_cmd "$@" ;;
+        queues)    _awsd_queues_cmd "$@" ;;
+        instances) _awsd_instances_cmd "$@" ;;
         *) error "Unknown command: cipi aws ${sub} — sudo cipi aws help"; exit 1 ;;
     esac
 }
+
+# RDS, ElastiCache and SQS.
+# shellcheck source=/dev/null
+[[ -f "${CIPI_LIB}/aws-data.sh" ]] && source "${CIPI_LIB}/aws-data.sh"

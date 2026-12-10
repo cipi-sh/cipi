@@ -239,11 +239,15 @@ _bk_tmp_base() {
 # as /var/tmp and /tmp are. A folder an app user can write in would let them
 # move the staging folder away and put one of their own under its name.
 _bk_dir_root_safe() {
-    local dir="$1" own mode
+    local dir="$1" own grp mode w=0
     own=$(stat -Lc '%u' -- "$dir" 2>/dev/null) || return 1
+    grp=$(stat -Lc '%g' -- "$dir" 2>/dev/null) || return 1
     mode=$(stat -Lc '%a' -- "$dir" 2>/dev/null) || return 1
     [[ "$own" == 0 || "$own" == "$(id -u)" ]] || return 1
-    if (( 8#$mode & 8#022 )); then
+    # Writable by others, or by a group that is not root's.
+    (( 8#$mode & 8#002 )) && w=1
+    (( 8#$mode & 8#020 )) && [[ "$grp" != 0 ]] && w=1
+    if (( w )); then
         (( 8#$mode & 8#1000 )) || return 1
     fi
     return 0
@@ -2444,7 +2448,9 @@ _bk_fetch() {
             [[ -d "$dest" && ! -L "$dest" ]] || { error "--dest: ${dest} is not a folder"; exit 1; }
             # A folder of someone else's, or one others can write in: what is
             # decrypted there would be theirs to read, or to swap.
-            _bk_dir_root_safe "$dest" && (( ! (8#$(stat -c '%a' -- "$dest") & 8#022) )) || {
+            local dmode dgrp
+            dmode=$(stat -c '%a' -- "$dest"); dgrp=$(stat -c '%g' -- "$dest")
+            _bk_dir_root_safe "$dest" && (( ! (8#$dmode & 8#002) )) && { (( ! (8#$dmode & 8#020) )) || [[ "$dgrp" == 0 ]]; } || {
                 error "--dest: ${dest} is not root's, or others can write in it — a new folder, or one of root's that only root can write in"
                 exit 1
             }

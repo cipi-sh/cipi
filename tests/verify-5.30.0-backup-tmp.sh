@@ -166,6 +166,33 @@ if [[ "$AS_ROOT" == true && -n "$OTHER" ]]; then
 fi
 write_cfg
 bk _bk_dir_root_safe "${TMP}/tmp" >/dev/null && pass "a sticky folder anybody writes in (/var/tmp) is accepted" || fail "sticky tmpdir refused"
+if [[ "$AS_ROOT" == true ]]; then
+    mkdir -p "${TMP}/grp-root" && chgrp 0 "${TMP}/grp-root" && chmod 775 "${TMP}/grp-root"
+    bk _bk_dir_root_safe "${TMP}/grp-root" >/dev/null && pass "root's, writable by root's group (775 root:root): accepted" || fail "root:root 775 refused"
+    if getent group nogroup >/dev/null; then
+        mkdir -p "${TMP}/grp-other" && chgrp nogroup "${TMP}/grp-other" && chmod 775 "${TMP}/grp-other"
+        bk _bk_dir_root_safe "${TMP}/grp-other" >/dev/null && fail "root:nogroup 775 accepted" || pass "writable by a group that is not root's, not sticky: refused"
+    fi
+fi
+
+# Migration 5.30.0, section 4: said at the upgrade, not at the next night's run.
+mig4() {   # <tmpdir>
+    local w="${TMP}/m4"; rm -rf "$w"; mkdir -p "$w/cfg" "$w/log"; touch "$w/cfg/backup.json"
+    {
+        echo 'set -euo pipefail'
+        echo "export CIPI_LIB='${LIB}' CIPI_CONFIG='${w}/cfg' CIPI_LOG='${w}/log'"
+        echo 'source "${CIPI_LIB}/common.sh" 2>/dev/null'
+        echo "vault_read(){ echo '{\"tmpdir\":\"$1\",\"local_dir\":\"${w}/local\"}'; }"
+        # The machine's own /var/tmp is not looked at here.
+        sed -n '/^# ── 4 ──/,/^# ── 5 ──/p' "${LIB}/migrations/5.30.0.sh" | sed "s#/var/tmp#${w}/vartmp#g"
+    } > "$w/m.sh"
+    bash "$w/m.sh" 2>&1
+}
+out=$(mig4 "${TMP}/open"); rc=$?
+[[ $rc -eq 0 ]] && grep -q "WARNING: the backup temp folder ${TMP}/open is not root's, or others can write in it" <<< "$out" \
+    && pass "migration: a temp folder backups will refuse is said at the upgrade" || fail "migration tmpdir warning: rc=${rc} ${out}"
+out=$(mig4 "${TMP}/tmp"); rc=$?
+[[ $rc -eq 0 ]] && ! grep -q "WARNING: the backup temp folder" <<< "$out" && pass "…and nothing is said of one like /var/tmp" || fail "migration warned for a sticky tmpdir: ${out}"
 
 # ── what a dead run left ─────────────────────────────────────
 echo "-- what a run that stopped left behind"

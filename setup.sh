@@ -1141,14 +1141,24 @@ DELETE FROM mysql.db WHERE Db='test' OR Db='test\\_%';
 FLUSH PRIVILEGES;
 SQL
 
-    # Tune based on available RAM
+    # Tune based on available RAM: the buffer pool, and connections for the
+    # PHP-FPM pools a larger server may have. The same table as
+    # db_server_sizing in lib/db.sh, which says why the lines from 8G and from
+    # 200 on start an eighth under the round number.
     local RAM_MB
     RAM_MB=$(free -m | awk '/^Mem:/{print $2}')
-    local BUFFER_POOL="256M"
+    local BUFFER_POOL="256M" MAX_CONNECTIONS=100
     [ "$RAM_MB" -ge 2048 ] && BUFFER_POOL="512M"
     [ "$RAM_MB" -ge 4096 ] && BUFFER_POOL="1G"
     [ "$RAM_MB" -ge 8192 ] && BUFFER_POOL="2G"
     [ "$RAM_MB" -ge 16384 ] && BUFFER_POOL="4G"
+    [ "$RAM_MB" -ge 28672 ] && BUFFER_POOL="8G"
+    [ "$RAM_MB" -ge 57344 ] && BUFFER_POOL="16G"
+    [ "$RAM_MB" -ge 114688 ] && BUFFER_POOL="32G"
+    [ "$RAM_MB" -ge 7168 ] && MAX_CONNECTIONS=200
+    [ "$RAM_MB" -ge 14336 ] && MAX_CONNECTIONS=300
+    [ "$RAM_MB" -ge 28672 ] && MAX_CONNECTIONS=500
+    [ "$RAM_MB" -ge 57344 ] && MAX_CONNECTIONS=1000
 
     cat > /etc/mysql/mariadb.conf.d/99-cipi.cnf <<CNFEOF
 [mysqld]
@@ -1157,7 +1167,7 @@ innodb_buffer_pool_size = ${BUFFER_POOL}
 innodb_log_file_size = 256M
 innodb_flush_log_at_trx_commit = 2
 innodb_flush_method = O_DIRECT
-max_connections = 100
+max_connections = ${MAX_CONNECTIONS}
 character-set-server = utf8mb4
 collation-server = utf8mb4_unicode_ci
 skip-name-resolve

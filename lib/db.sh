@@ -908,15 +908,41 @@ _db_server_pkgs() {   # <flavor>
         | awk -v p="$pat" '$1 == "installed" && $2 ~ p { print $2 }'
 }
 
+# "<innodb_buffer_pool_size> <max_connections>" for a server with that many
+# MB of RAM. The same table is in setup.sh, which runs before lib/.
+#
+# The buffer pool: what it was up to 4G (512M from 2048, 1G from 4096, 2G from
+# 8192, 4G from 16384), and it no longer stops there: 8G, 16G and 32G, a
+# quarter of a server sold with 32, 64 and 128 GB. max_connections: 100 on
+# every server gave a busy one "Too many connections" — it follows the PHP-FPM
+# pools a larger server may have (fpm_children_cap, common.sh).
+#
+# A server sold with 32 GB reports a little less to free (about 32100 MB of
+# 32768): the lines that are new start an eighth under the round number, so
+# that it is the server they are for that gets them.
+db_server_sizing() {   # [<ram mb>]
+    local ram="${1:-}" bp="256M" mc=100
+    [[ "$ram" =~ ^[0-9]+$ ]] || ram=$(free -m 2>/dev/null | awk '/^Mem:/{print $2}')
+    [[ "$ram" =~ ^[0-9]+$ ]] || ram=1024
+    (( ram < 2048 ))   || bp="512M"
+    (( ram < 4096 ))   || bp="1G"
+    (( ram < 8192 ))   || bp="2G"
+    (( ram < 16384 ))  || bp="4G"
+    (( ram < 28672 ))  || bp="8G"
+    (( ram < 57344 ))  || bp="16G"
+    (( ram < 114688 )) || bp="32G"
+    (( ram < 7168 ))   || mc=200
+    (( ram < 14336 ))  || mc=300
+    (( ram < 28672 ))  || mc=500
+    (( ram < 57344 ))  || mc=1000
+    echo "${bp} ${mc}"
+}
+
 # The tuning setup.sh gives MariaDB, for either server.
 _db_server_write_cnf() {   # <flavor>
-    local f bp="256M" ram
+    local f bp mc
     f=$(_db_server_cnf "$1")
-    ram=$(free -m 2>/dev/null | awk '/^Mem:/{print $2}'); [[ "$ram" =~ ^[0-9]+$ ]] || ram=1024
-    (( ram >= 2048 ))  && bp="512M"
-    (( ram >= 4096 ))  && bp="1G"
-    (( ram >= 8192 ))  && bp="2G"
-    (( ram >= 16384 )) && bp="4G"
+    read -r bp mc <<< "$(db_server_sizing)"
     mkdir -p "$(dirname "$f")"
     if [[ "$1" == "mysql" ]]; then
         # innodb_redo_log_capacity: what innodb_log_file_size became (8.0.30).
@@ -928,7 +954,7 @@ innodb_buffer_pool_size = ${bp}
 innodb_redo_log_capacity = 256M
 innodb_flush_log_at_trx_commit = 2
 innodb_flush_method = O_DIRECT
-max_connections = 100
+max_connections = ${mc}
 character-set-server = utf8mb4
 collation-server = utf8mb4_unicode_ci
 skip-name-resolve
@@ -941,7 +967,7 @@ innodb_buffer_pool_size = ${bp}
 innodb_log_file_size = 256M
 innodb_flush_log_at_trx_commit = 2
 innodb_flush_method = O_DIRECT
-max_connections = 100
+max_connections = ${mc}
 character-set-server = utf8mb4
 collation-server = utf8mb4_unicode_ci
 skip-name-resolve

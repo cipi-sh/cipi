@@ -139,7 +139,12 @@ _yml_parse() {
             fi
         fi
     fi
-    python3 - "${_yp_copy:-$file}" "$app" <<'CIPIYAMLPY'
+    # What a pool may have on this server (fpm_children_cap, common.sh): the
+    # validator's bound for app.limits.fpm_max_children. 50 where that is not
+    # loaded — the bound it had everywhere.
+    local _yp_cap=50
+    if declare -f fpm_children_cap >/dev/null 2>&1; then _yp_cap=$(fpm_children_cap 2>/dev/null || echo 50); fi
+    CIPI_FPM_CHILDREN_CAP="$_yp_cap" python3 - "${_yp_copy:-$file}" "$app" <<'CIPIYAMLPY'
 #!/usr/bin/env python3
 """Cipi — cipi.yml parser and validator.
 
@@ -159,6 +164,7 @@ Usage: yamlval.py <file> <app-name>
 """
 
 import json
+import os
 import re
 import sys
 
@@ -260,7 +266,14 @@ KEEP_RELEASES_MIN, KEEP_RELEASES_MAX = 1, 20
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,190}$")
 MAX_EXTRA_ARTISAN = 20
 MEMORY_LIMIT_RE = re.compile(r"^[0-9]{1,5}[MmGg]?$")
-LIMIT_BOUNDS = {"fpm_max_children": (1, 50), "octane_workers": (1, 16), "worker_procs": (1, 20)}
+# fpm_max_children: up to what this server's RAM gives a pool (the CLI's cap,
+# passed in the environment; 50 without it). request_timeout: seconds.
+try:
+    FPM_CHILDREN_CAP = max(50, int(os.environ.get("CIPI_FPM_CHILDREN_CAP", "50")))
+except ValueError:
+    FPM_CHILDREN_CAP = 50
+LIMIT_BOUNDS = {"fpm_max_children": (1, FPM_CHILDREN_CAP), "octane_workers": (1, 16), "worker_procs": (1, 20),
+                "request_timeout": (10, 86400)}
 # Names only, never values: a required .env key is a check, not a secret.
 ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 MAX_ENV_REQUIRED = 100
@@ -2274,6 +2287,7 @@ _yml_build_plan() {
             case "$lk" in
                 memory_limit)     ldef="256M" ;;
                 fpm_max_children) ldef="5" ;;
+                request_timeout)  ldef="${APP_REQUEST_TIMEOUT:-300}" ;;
                 octane_workers)   ldef="2" ;;
                 worker_procs)     ldef="1" ;;
                 *) continue ;;
@@ -3546,7 +3560,7 @@ _yml_apply_action() {
         limits)
             local pairs="${rest%%|*}" pair lk lv
             step "app limits ${pairs//;/ }"
-            unset ARG_fpm_max_children ARG_memory_limit ARG_octane_workers ARG_worker_procs 2>/dev/null || true
+            unset ARG_fpm_max_children ARG_memory_limit ARG_octane_workers ARG_worker_procs ARG_request_timeout ARG_fpm_timeout ARG_force 2>/dev/null || true
             local -a lim_args=() lim_list=()
             IFS=';' read -ra lim_list <<< "$pairs"
             for pair in "${lim_list[@]}"; do
@@ -4167,10 +4181,11 @@ _yml_generate() {
             jq -r 'to_entries[] | "    \(.key): \(.value)"' <<< "$limits_json"
         else
             echo "  # No limits set (defaults: memory_limit 256M, fpm_max_children 5,"
-            echo "  # octane_workers 2, worker_procs 1). Uncomment to pin some:"
+            echo "  # request_timeout 300, octane_workers 2, worker_procs 1). Uncomment to pin some:"
             echo "  # limits:"
             echo "  #   memory_limit: 512M"
             echo "  #   fpm_max_children: 10"
+            echo "  #   request_timeout: 900"
         fi
 
         # ── www ↔ apex canonical redirect
@@ -4741,11 +4756,14 @@ app:
     memory_limit: 512M
 
   # Per-app limits (cipi app limits). Only the declared keys are reconciled;
-  # the bounds are the CLI's (fpm_max_children 1-50, octane_workers 1-16,
-  # worker_procs 1-20) and a value outside them blocks the plan.
+  # the bounds are the CLI's (fpm_max_children from 1 to what the server's RAM
+  # gives a pool — 50 at least; request_timeout 10-86400 seconds;
+  # octane_workers 1-16, worker_procs 1-20) and a value outside them blocks
+  # the plan.
   # limits:
   #   memory_limit: 512M
   #   fpm_max_children: 10
+  #   request_timeout: 900
 
   # Canonical www redirect: to-root (www → apex), from-root (apex → www) or none.
   # The other name of the pair must be in the aliases above.

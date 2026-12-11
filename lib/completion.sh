@@ -198,7 +198,7 @@ _cipi_complete() {
                        reverb|webhook)  sub="$(_cipi_apps)" ;;
                        logs)    sub="--type=all --type=app --type=nginx --type=php --type=worker --type=deploy --types" ;;
                        feature-branch) sub="--db=empty --db=copy --db=none --no-deploy --no-ssl --keep --delete" ;;
-                       limits)  sub="--fpm-max-children= --memory-limit= --octane-workers= --worker-procs= --disk=" ;;
+                       limits)  sub="--fpm-max-children= --force --request-timeout= --memory-limit= --octane-workers= --worker-procs= --disk=" ;;
                        jit)     sub="status on off --json" ;;
                        sbom)    sub="--format=table --format=cyclonedx --format=spdx --json --dev --release= --output=" ;;
                    esac ;;

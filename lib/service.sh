@@ -54,8 +54,10 @@ _resolve_services() {
             echo "${list[@]}"
             ;;
         php)
+            # Status 0 whichever versions are installed: the callers read a
+            # failure here as an unknown service (`|| return 1`).
             for v in 7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6; do
-                systemd_unit_exists "php${v}-fpm" && echo -n "php${v}-fpm "
+                if systemd_unit_exists "php${v}-fpm"; then echo -n "php${v}-fpm "; fi
             done
             ;;
         nginx|valkey-server|supervisor|fail2ban|postgresql|meilisearch|crowdsec|crowdsec-firewall-bouncer|cloudflared)

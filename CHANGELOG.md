@@ -4,6 +4,52 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.32.1] — 2026-12-11
+
+**A command that had done its work, or had not started it, said "Stopped unexpectedly"** ([#630](https://github.com/cipi-sh/cipi/issues/630), [#631](https://github.com/cipi-sh/cipi/issues/631)): `cipi monitor set disk` with thresholds in the right order, and `cipi php entry <app> <file>` on a custom app served from `htdocs` itself. Both reported by [donniewr](https://github.com/donniewr), each with its cause and its fix, and with the remark that they are one fault. They are, and it was in more places: **the server-wide `cipi ini list`, `get`, `set`, `unset` and `reset` stopped on every server without PHP 8.6**, and so did `cipi service status php` and `restart php`, `cipi node upgrade` without `--restart`, and `cipi app edit <app> --branch=…` for a Laravel app whose webhook is cipi/agent's. Nothing to migrate, nothing to change on a server.
+
+### Fixed
+
+`[[ test ]] && command` is false when the test is, and that is the status of whatever it is the last command of. In three places that ends cipi, which runs under `set -e`: a function that was only called, a `$(…)` assigned on a line of its own (an assignment takes the status of its last command substitution), and a sourced file. Each of these was one of the three, and is now an `if` or a `[[ not ]] || command`.
+
+- **`cipi monitor set disk --warn=85 --crit=95`** ([#630](https://github.com/cipi-sh/cipi/issues/630)) saved both values and then stopped:
+
+  ```
+  ✓ disk: warn = 85
+  ✓ disk: crit = 95
+  [ERROR] Stopped unexpectedly at monitor.sh:875 in monitor_command() (exit 1): (( w >= c ))
+  ```
+
+  `(( w >= c )) && warn "warn (…) is not below crit (…)"` was the last command of the function: with valid values the test is false. Only the wrong order — warn at or above crit — ended with exit 0. The values were saved either way; a script, or the panel, saw a failure. One value alone (`--warn=70`) stopped the same way.
+- **`cipi php entry <app> <file>`** ([#631](https://github.com/cipi-sh/cipi/issues/631)) stopped before it changed anything on a custom app with no docroot — the one `cipi app create --custom` proposes, `htdocs` itself:
+
+  ```
+  [ERROR] Stopped unexpectedly at php.sh:153 in _php_entry() (exit 1): root="/home/${app}/htdocs$(d=$(app_get "$app" docroot); [[ -n "$d" && "$d" != "/" ]] && echo "/${d#/}")"
+  ```
+
+  The folder to look for the named files in was put together by a `$(…)` that ended in that test. The entry list was not saved and the vhost not written; a custom app with `--docroot=public`, and every Laravel app, were not affected. The list is set, and the warning about a file that is not there names `htdocs`.
+- **The server-wide `cipi ini list`, `get`, `set`, `unset` and `reset`** (no `--app`) stopped on a server without PHP 8.6 — every server installed before 5.9.1 that did not add it:
+
+  ```
+  [ERROR] Stopped unexpectedly at ini.sh:278 in _ini_list() (exit 1): ver=$(_ini_installed_versions | tail -1)
+  ```
+
+  The list of installed versions is a loop of `[[ -d /etc/php/<version> ]] && echo`, and returned what its last test said: 8.6 since 5.9.1. `list`, `get` and `set` stopped before doing anything; `unset`, `reset` and `set --php=<version>` wrote the files and stopped before PHP-FPM was reloaded, so the values took effect at its next restart. With `--app` they all worked.
+- **`cipi service status php` and `cipi service restart php`** stopped on the same servers, for the same loop over the PHP-FPM units; nothing was restarted. `cipi service status` and `restart` without a name were not affected.
+- **`cipi node upgrade` without `--restart`** upgraded Node and then stopped: its last command was `[[ --restart ]] && prune the old patch releases`.
+- **`cipi app edit <app> --branch=<name>`** changed the branch of a Laravel app — `apps.json`, `deploy.php`, `.env` — and stopped before "Branch → …" and before what comes after it on the same command (`--env`, `--repository`). It ended in `[[ -f ~/.cipi/webhook.json ]] && write it again`, a file only the apps whose webhook is Cipi's own receiver have. A deploy that takes the repository's default branch, for an app created without `--branch` on a repository with no `main`, stopped at the same point.
+- **`cipi app create --custom` with a repository** stopped half-way when the Git host refused the deploy key (a token saved with `cipi git github-token` and the like, and a key the host does not take): after the warning that says so, `git_setup_repo` returned the status of `[[ a key was added ]] && success …`. The app's user, home and key were made; its PHP-FPM pool, its vhost and its entry in `apps.json` were not.
+- **`cipi yml plan` and `cipi yml apply`** stopped on `aws: storage:` with no public folder, and on `aws: cache:` without sessions or with sessions already there: the line of the plan ended in a `$(…)` that adds a note in the other case.
+- **`cipi zt tcp add <name>`** with a name that is neither a service nor a port stopped before its own answer, `Unknown service '<name>': mysql, mariadb, pgsql, redis, valkey or a port number`.
+- Smaller ones, with no report behind them: `cipi ssh list` and `remove` with a session key `ssh-keygen` cannot read; `_crowdsec_nginx_files`, read in a pipeline, could make "does nginx set the real IP" answer no under `pipefail` when the last path it lists is not a file; the plan of `node:` in cipi.yml; and the last line of `common.sh` and `aws.sh`, `[[ -f <optional file> ]] && source it`, which made the whole file fail to load without that file.
+
+### Notes
+
+- **`tests/verify-false-test-last-command.sh`** (58 checks; 29 fail on 5.32.0). The commands of the two reports run for real — `cipi monitor set disk`, `cipi php entry`, and with them `cipi ini list|get`, `cipi service status php` and `cipi zt tcp add` — on a copy of `cipi` and `lib/` whose `/etc`, `/home`, `/opt` and `/var/log` are a folder; the other functions are called the way cipi calls them, under `set -euo pipefail`. Then every script of `lib/`, `scripts/`, `cipi` and `setup.sh` is read, as `bash --pretty-print` prints it (nothing is run), and the test fails if a function that is called on a line of its own, a `$(…)` assigned on one, or a file ends in `[[ … ]] && command` or `(( … )) && command`. It does not see a command that is not a test before the `&&` (`systemd_unit_exists … && echo`, the one of `cipi service`), and it leaves alone the functions that are only ever asked — `if valkey_has_instance`, `x=$(_pkg_up_current) || x=""` — where the status is the answer.
+- **Not run on a real server.**
+
+---
+
 ## [5.32.0] — 2026-12-10
 
 **The database, the cache and the queues of an app can move to AWS: RDS, ElastiCache (Valkey) and SQS, from its Cipi server.** One RDS instance and one ElastiCache instance per server are shared by the apps, as MariaDB and Valkey are on the server: each app gets a database, a user and a password of its own, or `--dedicated` an instance of its own. The engine is the server's — MariaDB, MySQL or PostgreSQL, the same version — so the move is a dump and a restore, in maintenance mode. With Lambda (5.31.0) the functions reach them too. Third part of RFC 0001 (`rfcs/0001-aws-resources-and-lambda.md`, §18). Panel and API: cipi/api 1.60.0, cipi/gui 4.25.0. Also: **CrowdSec, cloudflared, Tailscale and NetBird are patched every night** (#628), and **CrowdSec can run without its rescue listener** (#627).

@@ -36,7 +36,7 @@ _get_session_fingerprint() {
     key_data=$(awk '/^publickey / {print $3; exit}' "$auth_file" 2>/dev/null)
     if [[ -n "$key_type" && -n "$key_data" ]]; then
         fp=$(echo "$key_type $key_data" | ssh-keygen -lf - 2>/dev/null | awk '{print $2}')
-        [[ -n "$fp" ]] && echo "$fp"
+        [[ -z "$fp" ]] || echo "$fp"
     fi
 }
 

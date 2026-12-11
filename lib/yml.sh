@@ -2800,7 +2800,7 @@ _yml_plan_node() {
     fi
     _YML_NOTES+=("node settings change on the next deploy, before the build:")
     while IFS= read -r line; do
-        [[ -n "$line" ]] && _YML_NOTES+=("  → ${line}")
+        [[ -z "$line" ]] || _YML_NOTES+=("  → ${line}")
     done <<< "$changes"
 }
 

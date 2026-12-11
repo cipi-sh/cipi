@@ -134,7 +134,7 @@ _crowdsec_nginx_files() {
              /etc/nginx/snippets/* \
              /etc/nginx/sites-enabled/* \
              /etc/nginx/sites-available/*; do
-        [[ -f "$f" ]] && printf '%s\n' "$f"
+        [[ ! -f "$f" ]] || printf '%s\n' "$f"
     done
 }
 

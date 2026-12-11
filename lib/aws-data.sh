@@ -1394,7 +1394,13 @@ _awsd_yml_plan() {   # <app> <aws json> <auto: true|false>
                 if [[ "$auto" == true && ( -z "$target" || "$(_awsd_inst "$target" | jq -r '.status // ""')" != available ) ]]; then
                     _YML_BLOCKERS+=("aws.cache: creating an ElastiCache instance takes about ten minutes — run it yourself: sudo cipi yml apply ${app}")
                 else
-                    _YML_ACTIONS+=("aws-cache|on:${ded},${class},${sess}|AWS ElastiCache: cache$([[ "$sess" == true ]] && echo " and sessions") of '${app}' on $([[ "$ded" == true ]] && echo "an instance of its own" || echo "the server's shared instance")$([[ "$sess" == true && "$(jq -r '.cache.sessions // false' <<< "$st")" != true ]] && echo " — everyone signs in again once")")
+                    # An assignment takes the status of its last $(…): the
+                    # note is worked out first, not in a $(…) of its own.
+                    local relogin=""
+                    if [[ "$sess" == true && "$(jq -r '.cache.sessions // false' <<< "$st")" != true ]]; then
+                        relogin=" — everyone signs in again once"
+                    fi
+                    _YML_ACTIONS+=("aws-cache|on:${ded},${class},${sess}|AWS ElastiCache: cache$([[ "$sess" == true ]] && echo " and sessions") of '${app}' on $([[ "$ded" == true ]] && echo "an instance of its own" || echo "the server's shared instance")${relogin}")
                 fi
             fi
         fi

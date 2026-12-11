@@ -2019,8 +2019,9 @@ app_branch_set() {
         # The webhook of cipi/agent reads the branch from .env.
         app_env_set_deploy_branch "$app" "$branch"
         # Cipi's own receiver — a Laravel app on the server's domain — reads
-        # it from ~/.cipi/webhook.json.
-        [[ -f "/home/${app}/.cipi/webhook.json" ]] && { app_webhook_config_write "$app" || true; }
+        # it from ~/.cipi/webhook.json. An app whose webhook is cipi/agent's
+        # has no such file.
+        if [[ -f "/home/${app}/.cipi/webhook.json" ]]; then app_webhook_config_write "$app" || true; fi
     fi
 }
 

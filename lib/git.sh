@@ -1168,7 +1168,8 @@ git_setup_repo() {
     fi
 
     if [[ "$skip_webhook" == "skip_webhook" ]]; then
-        [[ -n "$GIT_DEPLOY_KEY_ID" ]] && success "${label} deploy key configured (webhook skipped)"
+        # Nothing to add when the key was refused: the warning above said it.
+        [[ -z "$GIT_DEPLOY_KEY_ID" ]] || success "${label} deploy key configured (webhook skipped)"
     elif [[ -n "$GIT_DEPLOY_KEY_ID" && -n "$GIT_WEBHOOK_ID" ]]; then
         success "${label} deploy key + webhook configured automatically"
     elif [[ -n "$GIT_DEPLOY_KEY_ID" ]]; then

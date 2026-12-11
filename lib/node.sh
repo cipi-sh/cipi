@@ -287,7 +287,7 @@ _node_upgrade_cmd() {
                 info "${app} picks up $(node_full_version "$m") on its next deploy or: cipi node restart ${app}"
             fi
         done
-        [[ "${ARG_restart:-}" == "true" ]] && _node_prune_major "$m"
+        if [[ "${ARG_restart:-}" == "true" ]]; then _node_prune_major "$m"; fi
     done
 }
 

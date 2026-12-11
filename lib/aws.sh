@@ -1589,7 +1589,7 @@ _aws_yml_plan() {   # <app> <aws json>
         want_pub=$(jq -r '(.storage.public // []) | join(",")' <<< "$want")
         cur_pub=$(jq -r '(.storage.public // []) | join(",")' <<< "$st")
         if [[ -z "$cur_bk" || "$want_pub" != "$cur_pub" ]]; then
-            _YML_ACTIONS+=("aws-storage|on:${want_pub}|AWS S3: $([[ -z "$cur_bk" ]] && echo "attach a bucket" || echo "update ${cur_bk}")$([[ -n "$want_pub" ]] && echo ", public: ${want_pub}")")
+            _YML_ACTIONS+=("aws-storage|on:${want_pub}|AWS S3: $([[ -z "$cur_bk" ]] && echo "attach a bucket" || echo "update ${cur_bk}")${want_pub:+, public: ${want_pub}}")
         fi
     elif [[ -n "$cur_bk" ]]; then
         _YML_ACTIONS+=("aws-storage|off:|AWS S3: detach (the bucket ${cur_bk} and its files are kept)")
@@ -1633,6 +1633,7 @@ aws_command() {
     esac
 }
 
-# RDS, ElastiCache and SQS.
+# RDS, ElastiCache and SQS. An `if`: the last command of a sourced file is
+# what `source` returns.
 # shellcheck source=/dev/null
-[[ -f "${CIPI_LIB}/aws-data.sh" ]] && source "${CIPI_LIB}/aws-data.sh"
+if [[ -f "${CIPI_LIB}/aws-data.sh" ]]; then source "${CIPI_LIB}/aws-data.sh"; fi

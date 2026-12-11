@@ -292,7 +292,8 @@ SUD=$(TMPDIR="$TMP" bash -c 'source "$1/cipi-api-sudoers.sh"; cipi_sudoers_check
 for c in 'firewall status --json' 'firewall allow \*' 'firewall remove \*' 'firewall block \*' 'firewall unblock \*' 'firewall attempts \*' 'ban unban \*' 'crowdsec enable \*' 'crowdsec disable --force' 'crowdsec allow \*' 'crowdsec unallow \*'; do
     grep -qE "/usr/local/bin/cipi ${c}(,|$)" <<< "$SUD" || { fail "sudoers: ${c} missing"; continue; }
 done && pass "sudoers: firewall status/allow/remove/block/unblock/attempts, ban unban, crowdsec enable/disable --force/allow/unallow"
-! grep -qE 'cipi firewall deny|cipi crowdsec rescue|cipi crowdsec disable \*|cipi crowdsec refresh' <<< "$SUD" && pass "…not deny, rescue, refresh, or disable with anything but --force" || fail "sudoers too wide"
+# 5.32.0 lets the panel turn the rescue listener on and off (#627); its token stays on the box.
+! grep -qE 'cipi firewall deny|cipi crowdsec rescue (token|rotate|\*|status)|cipi crowdsec disable \*|cipi crowdsec refresh' <<< "$SUD" && pass "…not deny, the rescue token, refresh, or disable with anything but --force" || fail "sudoers too wide"
 if command -v visudo >/dev/null 2>&1; then
     printf '%s\n' "$SUD" > "${TMP}/sudoers.check"; chmod 440 "${TMP}/sudoers.check"
     visudo -c -f "${TMP}/sudoers.check" >/dev/null 2>&1 && pass "…visudo accepts it" || fail "visudo: $(visudo -c -f "${TMP}/sudoers.check" 2>&1 | head -3)"

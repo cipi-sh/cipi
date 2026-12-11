@@ -79,6 +79,8 @@ pgsql_upgrade|Database|PostgreSQL packages upgraded
 valkey_upgrade|Services|Valkey packages upgraded
 node_upgrade|Node|Node.js runtimes upgraded (automatic update)
 composer_upgrade|Updates|Composer upgraded (automatic update)
+security_upgrade|Security|CrowdSec, cloudflared, Tailscale or NetBird upgraded (automatic update)
+security_upgrade_fail|Security|CrowdSec, cloudflared, Tailscale or NetBird did not work after its upgrade and was put back
 pending_report|Updates|A reboot, a patch or a warning is waiting (daily check)
 reboot|Updates|Server reboot requested or automatic
 valkey_isolate|Services|App moved to its own Valkey instance, or back
@@ -171,7 +173,7 @@ _notify_trigger_urgent() {
     local urgent=" ssh_login sudo su scan_hit scan_integrity scan_incomplete crowdsec_rescue"
     urgent+=" backup_fail backup_stale deploy_fail deploy_health_fail deploy_snapshot_fail health_fail serverless_deploy_fail"
     urgent+=" monitor_services monitor_workers monitor_fs monitor_disk monitor_app_disk monitor_http_5xx monitor_tunnel monitor_mesh"
-    urgent+=" cron_fail yml_fail yml_post_fail "
+    urgent+=" cron_fail yml_fail yml_post_fail security_upgrade_fail "
     [[ -n "${1:-}" && "$urgent" == *" ${1} "* ]]
 }
 

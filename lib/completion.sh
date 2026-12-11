@@ -108,7 +108,7 @@ _cipi_complete() {
         autoupdate|autoupdates)
             case $pos in
                 1) sub="status on off run" ;;
-                2) case "$w1" in on|off|run) sub="nginx mariadb pgsql valkey node composer frankenphp" ;; esac ;;
+                2) case "$w1" in on|off|run) sub="nginx mariadb pgsql valkey node composer frankenphp crowdsec cloudflared tailscale netbird" ;; esac ;;
             esac ;;
         reboot)
             case $pos in
@@ -427,7 +427,8 @@ _cipi_complete() {
         crowdsec)
             case $pos in
                 1) sub="enable disable status allow unallow rescue" ;;
-                2) case "$w1" in rescue) sub="token rotate" ;; esac ;;
+                2) case "$w1" in rescue) sub="token rotate on off" ;; enable) sub="--allow= --no-rescue --rescue --console-access --force" ;; esac ;;
+                3) case "$w1 $w2" in "rescue off") sub="--console-access" ;; esac ;;
             esac ;;
 
         zt|zerotrust)

@@ -7,6 +7,14 @@
 # ban nothing. disable flushes CrowdSec chains/tables, then purges.
 # Never a WAF / AppSec / nginx module.
 # Rescue: TLS listener, one-shot token, allowlists the TCP peer. Not a login.
+#
+# The rescue can be left off (5.32.0, issue #627): `enable --no-rescue` or
+# `rescue off`. No listener, no port in UFW, no hole in the bouncer's DROP
+# chain, no token in the mailbox. It is refused unless there is another way
+# back after a ban — a mesh network, SSH through the Cloudflare Tunnel, an
+# address the operator allowlisted — or the operator says the provider's
+# console is one (--console-access). The choice is kept: a later enable and
+# self-update leave the rescue off until `enable --rescue` or `rescue on`.
 #############################################
 
 # The time of a notification is common.sh's (and follows `cipi notification
@@ -25,6 +33,11 @@ declare -f notify_now >/dev/null 2>&1 || notify_now() { date "$@" '+%Y-%m-%d %H:
 [[ -z "${CROWDSEC_RESCUE_KEY:-}" ]] && readonly CROWDSEC_RESCUE_KEY="${CIPI_CONFIG}/crowdsec-rescue.key"
 [[ -z "${CROWDSEC_RESCUE_BIN:-}" ]] && readonly CROWDSEC_RESCUE_BIN="/usr/local/bin/cipi-crowdsec-rescue"
 [[ -z "${CROWDSEC_RESCUE_HOLE:-}" ]] && readonly CROWDSEC_RESCUE_HOLE="/usr/local/bin/cipi-crowdsec-rescue-hole"
+# Present while the operator keeps the rescue off: when, and the way back they had.
+[[ -z "${CROWDSEC_RESCUE_OFF:-}" ]] && readonly CROWDSEC_RESCUE_OFF="${CIPI_CONFIG}/crowdsec-rescue.off"
+# The addresses enable allowlisted on its own (the SSH session it ran from):
+# where someone happened to be, not a way back they chose.
+[[ -z "${CROWDSEC_ALLOW_AUTO:-}" ]] && readonly CROWDSEC_ALLOW_AUTO="${CIPI_CONFIG}/crowdsec-allow.auto"
 
 crowdsec_command() {
     local sub="${1:-}"; shift || true
@@ -661,7 +674,12 @@ _crowdsec_allow_this_ssh() {
         echo "  The rescue URL below is the fallback if that happens anyway."
         return 0
     fi
-    _crowdsec_allow_silent "$ip"
+    if ! grep -qxF -- "$ip" "$CROWDSEC_ALLOW_FILE" 2>/dev/null; then
+        _crowdsec_allow_silent "$ip"
+        mkdir -p "$(dirname "$CROWDSEC_ALLOW_AUTO")"
+        grep -qxF -- "$ip" "$CROWDSEC_ALLOW_AUTO" 2>/dev/null || echo "$ip" >> "$CROWDSEC_ALLOW_AUTO"
+        chmod 600 "$CROWDSEC_ALLOW_AUTO" 2>/dev/null || true
+    fi
     info "Allowed this SSH session: ${ip}"
 }
 
@@ -915,8 +933,35 @@ _crowdsec_rescue_cli() {
         status|"")
             _crowdsec_status
             ;;
+        off|disable)
+            parse_args "$@"
+            _crowdsec_installed || { error "CrowdSec is not installed — cipi crowdsec enable --no-rescue"; exit 1; }
+            if _crowdsec_rescue_is_off && ! systemctl is-active --quiet cipi-crowdsec-rescue 2>/dev/null; then
+                info "The rescue is already off"
+                return 0
+            fi
+            _crowdsec_rescue_off_check "${ARG_console_access:-false}" || exit 1
+            _crowdsec_rescue_turn_off "${ARG_console_access:-false}"
+            success "Rescue off: no listener, no port, no token — the rescue URL in earlier mails no longer works"
+            ;;
+        on|enable)
+            _crowdsec_installed || { error "CrowdSec is not installed — cipi crowdsec enable"; exit 1; }
+            if ! _crowdsec_rescue_is_off && systemctl is-active --quiet cipi-crowdsec-rescue 2>/dev/null; then
+                info "The rescue is already on"
+                _crowdsec_rescue_print
+                return 0
+            fi
+            step "Starting rescue TLS listener (allowlist only, not a login)..."
+            _crowdsec_rescue_turn_on || exit 1
+            success "Rescue on"
+            _crowdsec_rescue_print
+            ;;
         token|url|curl)
             _crowdsec_installed || { error "CrowdSec is not installed"; exit 1; }
+            if _crowdsec_rescue_is_off; then
+                error "The rescue is off on this server — cipi crowdsec rescue on"
+                exit 1
+            fi
             local curl unit
             curl=$(_crowdsec_rescue_curl) || {
                 error "Rescue is not configured"
@@ -938,6 +983,7 @@ _crowdsec_rescue_cli() {
             ;;
         rotate)
             _crowdsec_installed || { error "CrowdSec is not installed"; exit 1; }
+            _crowdsec_rescue_is_off && { error "The rescue is off on this server — cipi crowdsec rescue on"; exit 1; }
             [[ -s "$CROWDSEC_RESCUE_PORT" ]] || { error "Rescue is not configured — cipi crowdsec enable"; exit 1; }
             _crowdsec_rescue_write_token
             _crowdsec_rescue_mail "The rescue token was rotated on $(hostname)."
@@ -945,7 +991,7 @@ _crowdsec_rescue_cli() {
             _crowdsec_rescue_print
             ;;
         *)
-            error "Usage: cipi crowdsec rescue status|token|rotate"
+            error "Usage: cipi crowdsec rescue status|token|rotate|on|off [--console-access]"
             exit 1
             ;;
     esac
@@ -989,6 +1035,128 @@ _crowdsec_rescue_redeem() {
     return 0
 }
 
+# ── The rescue left off (issue #627) ──────────────────────────
+
+# An address allowlisted by someone, from now on: no longer only where an
+# SSH session happened to be. The file exists from then on, so what it does
+# not list was put there by someone too.
+_crowdsec_allow_mark() {   # <ip|cidr>
+    mkdir -p "$(dirname "$CROWDSEC_ALLOW_AUTO")"
+    if [[ -f "$CROWDSEC_ALLOW_AUTO" ]]; then
+        grep -vxF -- "$1" "$CROWDSEC_ALLOW_AUTO" > "${CROWDSEC_ALLOW_AUTO}.tmp" || true
+        mv "${CROWDSEC_ALLOW_AUTO}.tmp" "$CROWDSEC_ALLOW_AUTO"
+    else
+        : > "$CROWDSEC_ALLOW_AUTO"
+    fi
+    chmod 600 "$CROWDSEC_ALLOW_AUTO" 2>/dev/null || true
+}
+
+_crowdsec_rescue_is_off() { [[ -f "$CROWDSEC_RESCUE_OFF" ]]; }
+
+# The ways back in after a CrowdSec ban, other than the rescue: one per line,
+# "<kind><TAB><what>". A ban drops every packet from an address, so a way back
+# is one that does not come from it: another network, a tunnel, an address
+# CrowdSec never bans.
+_crowdsec_recovery_paths() {
+    local mesh p unit zt host net session="" known=0
+    mesh=$(vault_read zt-mesh.json 2>/dev/null || echo '{}')
+    p=$(jq -r 'if .enabled == true then (.provider // "") else "" end' <<< "$mesh" 2>/dev/null) || p=""
+    case "$p" in
+        tailscale|netbird)
+            unit=$([[ "$p" == tailscale ]] && echo tailscaled || echo netbird)
+            if systemctl is-active --quiet "$unit" 2>/dev/null; then
+                printf 'mesh\t%s: SSH from any device of the network, which a ban on a public address does not reach\n' \
+                    "$([[ "$p" == tailscale ]] && echo Tailscale || echo NetBird)"
+            fi ;;
+    esac
+    zt=$(vault_read zt.json 2>/dev/null || echo '{}')
+    host=$(jq -r 'if .enabled == true then (.ssh.hostname // "") else "" end' <<< "$zt" 2>/dev/null) || host=""
+    if [[ -n "$host" ]] && systemctl is-active --quiet "${ZT_UNIT:-cloudflared}" 2>/dev/null; then
+        printf 'cloudflare-ssh\tSSH through the Cloudflare Tunnel (%s): it reaches sshd from the server itself\n' "$host"
+    fi
+    if [[ -s "$CROWDSEC_ALLOW_FILE" ]]; then
+        # Installs from before the record of what enable added on its own:
+        # the address of this session cannot count, it is where you are now.
+        [[ -f "$CROWDSEC_ALLOW_AUTO" ]] && known=1
+        [[ "$known" -eq 1 ]] || session=$(_crowdsec_session_ip 2>/dev/null || true)
+        while IFS= read -r net; do
+            [[ -n "$net" && "$net" != \#* ]] || continue
+            # The server itself (a panel on the same box reaches its API on
+            # localhost) is no way back for anyone outside.
+            case "$net" in 127.*|::1|::1/*) continue ;; esac
+            if [[ "$known" -eq 1 ]]; then
+                grep -qxF -- "$net" "$CROWDSEC_ALLOW_AUTO" 2>/dev/null && continue
+            elif [[ -n "$session" && "$net" == "$session" ]]; then
+                continue
+            fi
+            printf 'allowlist\t%s: an address CrowdSec never bans (cipi crowdsec allow)\n' "$net"
+        done < "$CROWDSEC_ALLOW_FILE"
+    fi
+    return 0
+}
+
+# Refuse to leave the rescue off with no way back, unless the operator says
+# the provider's console is one. Prints what was found either way.
+_crowdsec_rescue_off_check() {   # <console-access: true|false>
+    local paths
+    paths=$(_crowdsec_recovery_paths)
+    if [[ -n "$paths" ]]; then
+        info "Without the rescue, the way back after a ban:"
+        cut -f2 <<< "$paths" | sed 's/^/    /'
+        return 0
+    fi
+    if [[ "${1:-false}" == "true" ]]; then
+        warn "No other way back found: after a ban, the provider's console is the way in (--console-access)"
+        return 0
+    fi
+    error "No way back after a ban without the rescue: CrowdSec drops every packet from a banned address, the panel's too."
+    echo "  Any of these is one:" >&2
+    echo "    cipi zt tailscale enable --auth-key=…   (or netbird): SSH from the devices of your network" >&2
+    echo "    cipi zt ssh enable --hostname=ssh.example.com: SSH through the Cloudflare Tunnel" >&2
+    echo "    cipi crowdsec allow <your fixed address or range>   (the panel's server, an office, a VPN)" >&2
+    echo "  Or, when the provider's web console reaches the server: --console-access" >&2
+    return 1
+}
+
+# Off: no listener, no UFW rule, no hole in the bouncer's chain, no token,
+# no certificate. The bouncer is restarted to rebuild its table without the
+# hole (its drop-in is gone).
+_crowdsec_rescue_turn_off() {   # <console-access: true|false> <who/why>
+    local was_on=0 unit
+    systemctl is-active --quiet cipi-crowdsec-rescue 2>/dev/null && was_on=1
+    [[ -s "$CROWDSEC_RESCUE_PORT" || -s "$CROWDSEC_RESCUE_TOKEN" ]] && was_on=1
+    _crowdsec_rescue_stop
+    unit=$(_crowdsec_bouncer_unit)
+    if [[ "$was_on" -eq 1 && -n "$unit" ]] && systemctl is-active --quiet "$unit" 2>/dev/null; then
+        systemctl restart "$unit" 2>/dev/null || warn "Could not restart ${unit}: its table keeps the rescue port open until it restarts"
+    fi
+    # Kept as it was when the rescue was already off (a later enable): its
+    # time, and the console the operator named then.
+    if [[ ! -f "$CROWDSEC_RESCUE_OFF" || "${1:-false}" == "true" ]]; then
+        local console=false prev
+        [[ "${1:-false}" == "true" ]] && console=true
+        prev=$(jq -r '.off_since // empty' "$CROWDSEC_RESCUE_OFF" 2>/dev/null || true)
+        mkdir -p "$(dirname "$CROWDSEC_RESCUE_OFF")"
+        jq -n --arg t "${prev:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" --argjson c "$console" \
+            --arg by "$(_get_session_key_name 2>/dev/null || echo n/a)" '{off_since: $t, console_access: $c, by: $by}' > "$CROWDSEC_RESCUE_OFF"
+        chmod 600 "$CROWDSEC_RESCUE_OFF"
+    fi
+    if [[ "$was_on" -eq 1 ]]; then
+        log_action "crowdsec rescue off"
+        cipi_notify \
+            "Cipi CrowdSec rescue turned off on $(hostname)" \
+            "The CrowdSec rescue listener is off: no port, no token. The rescue URL in earlier mails no longer works.\n\nAfter a ban, the way back is $(_crowdsec_recovery_paths | cut -f2 | paste -sd ';' - | sed 's/;/; /g; s/^$/the provider'"'"'s console/').\nTurn it on again: cipi crowdsec rescue on\nTime: $(notify_now)" \
+            crowdsec_rescue
+    fi
+}
+
+_crowdsec_rescue_turn_on() {
+    rm -f "$CROWDSEC_RESCUE_OFF"
+    _crowdsec_rescue_start || return 1
+    log_action "crowdsec rescue on"
+    _crowdsec_rescue_mail "CrowdSec rescue listener is on $(hostname). Save this curl; one use, then the token dies."
+}
+
 _crowdsec_enable() {
     parse_args "$@"
     # From the panel (sudo as www-data, 5.14.0): the RAM and real_ip checks
@@ -1004,6 +1172,16 @@ _crowdsec_enable() {
         error "Not an IP or CIDR: ${ARG_allow}"
         exit 1
     fi
+    if [[ "${ARG_rescue:-}" == "true" && "${ARG_no_rescue:-}" == "true" ]]; then
+        error "--rescue or --no-rescue, not both"
+        exit 1
+    fi
+    # The rescue: as asked, else as the operator left it (on unless turned off).
+    local rescue=on
+    if [[ "${ARG_no_rescue:-}" == "true" ]]; then rescue=off
+    elif [[ "${ARG_rescue:-}" == "true" ]]; then rescue=on
+    elif _crowdsec_rescue_is_off; then rescue=off
+    fi
     _crowdsec_check_ram || exit 1
     _crowdsec_check_real_ip || exit 1
     if [[ "$from_panel" -eq 0 ]]; then
@@ -1011,7 +1189,12 @@ _crowdsec_enable() {
     fi
     if [[ -n "${ARG_allow:-}" ]]; then
         _crowdsec_allow_silent "${ARG_allow}"
+        _crowdsec_allow_mark "${ARG_allow}"
         info "Allowed ${ARG_allow} (never banned by CrowdSec)"
+    fi
+    # Before anything is installed: without the rescue, there must be a way back.
+    if [[ "$rescue" == "off" && "${ARG_no_rescue:-}" == "true" ]]; then
+        _crowdsec_rescue_off_check "${ARG_console_access:-false}" || exit 1
     fi
 
     local fresh=0 rescue_was=0 fwmode
@@ -1035,8 +1218,15 @@ _crowdsec_enable() {
     _crowdsec_register_bouncer || exit 1
 
     systemctl is-active --quiet cipi-crowdsec-rescue 2>/dev/null && rescue_was=1
-    step "Starting rescue TLS listener (allowlist only, not a login)..."
-    _crowdsec_rescue_start || exit 1
+    if [[ "$rescue" == "on" ]]; then
+        rm -f "$CROWDSEC_RESCUE_OFF"
+        step "Starting rescue TLS listener (allowlist only, not a login)..."
+        _crowdsec_rescue_start || exit 1
+    else
+        step "Rescue listener: off (no port, no token)..."
+        _crowdsec_rescue_turn_off "${ARG_console_access:-false}"
+        rescue_was=1
+    fi
 
     step "Allowlists (localhost, private nets, Let's Encrypt, GitHub/GitLab/Bitbucket webhooks, this SSH)..."
     if ! _crowdsec_apply_allowlists; then
@@ -1051,14 +1241,23 @@ _crowdsec_enable() {
     fwmode=$(_crowdsec_fw_mode)
     log_action "crowdsec enable"
     log_event "CrowdSec enabled on $(hostname)"
-    local rescue_curl
-    rescue_curl=$(_crowdsec_rescue_curl 2>/dev/null || echo "")
+    local rescue_curl rescue_text
+    if [[ "$rescue" == "on" ]]; then
+        rescue_curl=$(_crowdsec_rescue_curl 2>/dev/null || echo "")
+        rescue_text="Rescue (not a login — one GET allowlists the calling IP, then the token dies):\n${rescue_curl}"
+    else
+        rescue_text="Rescue: off, as asked — no port, no token. After a ban, the way back is $(_crowdsec_recovery_paths | cut -f2 | paste -sd ';' - | sed 's/;/; /g; s/^$/the provider'"'"'s console/').\nTurn it on: cipi crowdsec rescue on"
+    fi
     cipi_notify \
         "Cipi CrowdSec enabled on $(hostname)" \
-        "CrowdSec is reading sshd and nginx logs. Bans are enforced by the ${fwmode} firewall bouncer (registered via cscli bouncers add).\n\nFail2ban is unchanged. This is not a WAF.\n\nAllowlists: localhost, RFC1918, Let's Encrypt HTTP-01, GitHub/GitLab/Bitbucket webhook ranges, this SSH session.\nAdd more with: cipi crowdsec allow <ip|cidr>\n\nRescue (not a login — one GET allowlists the calling IP, then the token dies):\n${rescue_curl}\nTime: $(notify_now)" \
+        "CrowdSec is reading sshd and nginx logs. Bans are enforced by the ${fwmode} firewall bouncer (registered via cscli bouncers add).\n\nFail2ban is unchanged. This is not a WAF.\n\nAllowlists: localhost, RFC1918, Let's Encrypt HTTP-01, GitHub/GitLab/Bitbucket webhook ranges, this SSH session.\nAdd more with: cipi crowdsec allow <ip|cidr>\n\n${rescue_text}\nTime: $(notify_now)" \
         crowdsec_enable
     success "CrowdSec enabled (engine + ${fwmode} bouncer)"
     info "cipi ban list|unban now includes CrowdSec decisions"
+    if [[ "$rescue" == "off" ]]; then
+        info "Rescue: off — no port, no token (cipi crowdsec rescue on turns it on)"
+        return 0
+    fi
     _crowdsec_rescue_print
     if [[ "$rescue_was" -eq 0 ]]; then
         _crowdsec_rescue_mail "CrowdSec rescue listener is on $(hostname). Save this curl; one use, then the token dies."
@@ -1124,15 +1323,31 @@ _crowdsec_status() {
     printf "  %-16s ${CYAN}%s${NC}\n" "Engine" "$st"
     printf "  %-16s ${CYAN}%s${NC}\n" "Bouncer" "${bouncer} (${mode})"
     printf "  %-16s ${CYAN}%s${NC}\n" "WAF / AppSec" "off (never installed)"
-    local rst="stopped" rport rfp
-    systemctl is-active --quiet cipi-crowdsec-rescue 2>/dev/null && rst="listening"
-    rport=$(_crowdsec_rescue_read_port 2>/dev/null || echo "n/a")
-    rfp=$(_crowdsec_rescue_fingerprint 2>/dev/null || echo "")
-    printf "  %-16s ${CYAN}%s${NC}\n" "Rescue" "${rst} :${rport}"
-    if [[ -n "$rfp" ]]; then
-        printf "  %-16s ${DIM}%s${NC}\n" "TLS SHA256" "$rfp"
+    local rst="stopped" rport rfp paths since
+    if _crowdsec_rescue_is_off; then
+        since=$(jq -r '.off_since // empty' "$CROWDSEC_RESCUE_OFF" 2>/dev/null | cut -c1-10)
+        printf "  %-16s ${CYAN}%s${NC}\n" "Rescue" "off (by the operator${since:+, since ${since}}) — no port, no token"
+        paths=$(_crowdsec_recovery_paths)
+        if [[ -n "$paths" ]]; then
+            echo -e "  ${BOLD}Way back after a ban${NC}"
+            cut -f2 <<< "$paths" | sed 's/^/    /'
+        elif [[ "$(jq -r '.console_access // false' "$CROWDSEC_RESCUE_OFF" 2>/dev/null)" == "true" ]]; then
+            echo -e "  ${BOLD}Way back after a ban${NC}"
+            echo "    the provider's console (said with --console-access)"
+        else
+            warn "No way back after a ban was found: a mesh network, SSH through the tunnel, or cipi crowdsec allow <address> — or cipi crowdsec rescue on"
+        fi
+        echo -e "  ${DIM}cipi crowdsec rescue on turns it on again${NC}"
+    else
+        systemctl is-active --quiet cipi-crowdsec-rescue 2>/dev/null && rst="listening"
+        rport=$(_crowdsec_rescue_read_port 2>/dev/null || echo "n/a")
+        rfp=$(_crowdsec_rescue_fingerprint 2>/dev/null || echo "")
+        printf "  %-16s ${CYAN}%s${NC}\n" "Rescue" "${rst} :${rport}"
+        if [[ -n "$rfp" ]]; then
+            printf "  %-16s ${DIM}%s${NC}\n" "TLS SHA256" "$rfp"
+        fi
+        echo -e "  ${DIM}not a login — cipi crowdsec rescue token|rotate|off${NC}"
     fi
-    echo -e "  ${DIM}not a login — cipi crowdsec rescue token|rotate${NC}"
     if command -v cscli >/dev/null 2>&1; then
         local bn
         bn=$(_crowdsec_bouncer_registered)
@@ -1161,6 +1376,7 @@ _crowdsec_allow() {
     _crowdsec_valid_net "$net" || { error "Not an IP or CIDR: ${net}"; exit 1; }
     _crowdsec_installed || { error "CrowdSec is not installed — cipi crowdsec enable"; exit 1; }
     _crowdsec_allow_silent "$net"
+    _crowdsec_allow_mark "$net"
     _crowdsec_write_extra_whitelist
     _crowdsec_reload
     log_action "crowdsec allow ${net}"
@@ -1177,6 +1393,10 @@ _crowdsec_unallow() {
     fi
     grep -vxF -- "$net" "$CROWDSEC_ALLOW_FILE" > "${CROWDSEC_ALLOW_FILE}.tmp" || true
     mv "${CROWDSEC_ALLOW_FILE}.tmp" "$CROWDSEC_ALLOW_FILE"
+    if [[ -f "$CROWDSEC_ALLOW_AUTO" ]]; then
+        grep -vxF -- "$net" "$CROWDSEC_ALLOW_AUTO" > "${CROWDSEC_ALLOW_AUTO}.tmp" || true
+        mv "${CROWDSEC_ALLOW_AUTO}.tmp" "$CROWDSEC_ALLOW_AUTO"
+    fi
     _crowdsec_write_extra_whitelist
     _crowdsec_reload
     log_action "crowdsec unallow ${net}"

@@ -6,7 +6,7 @@ All notable changes to Cipi are documented in this file.
 
 ## [5.32.0] — 2026-12-10
 
-**The database, the cache and the queues of an app can move to AWS: RDS, ElastiCache (Valkey) and SQS, from its Cipi server.** One RDS instance and one ElastiCache instance per server are shared by the apps, as MariaDB and Valkey are on the server: each app gets a database, a user and a password of its own, or `--dedicated` an instance of its own. The engine is the server's — MariaDB, MySQL or PostgreSQL, the same version — so the move is a dump and a restore, in maintenance mode. With Lambda (5.31.0) the functions reach them too. Third part of RFC 0001 (`rfcs/0001-aws-resources-and-lambda.md`, §18). Panel and API: cipi/api 1.60.0, cipi/gui 4.25.0.
+**The database, the cache and the queues of an app can move to AWS: RDS, ElastiCache (Valkey) and SQS, from its Cipi server.** One RDS instance and one ElastiCache instance per server are shared by the apps, as MariaDB and Valkey are on the server: each app gets a database, a user and a password of its own, or `--dedicated` an instance of its own. The engine is the server's — MariaDB, MySQL or PostgreSQL, the same version — so the move is a dump and a restore, in maintenance mode. With Lambda (5.31.0) the functions reach them too. Third part of RFC 0001 (`rfcs/0001-aws-resources-and-lambda.md`, §18). Panel and API: cipi/api 1.60.0, cipi/gui 4.25.0. Also: **CrowdSec, cloudflared, Tailscale and NetBird are patched every night** (#628), and **CrowdSec can run without its rescue listener** (#627).
 
 ### Added — `cipi aws database|cache|queues`
 
@@ -47,6 +47,43 @@ All notable changes to Cipi are documented in this file.
   - The deploy-time apply (`--auto`) never moves a database and never creates an instance: it says to run it yourself.
 - The panel may run `aws database|cache|queues *` and `aws instances [--json]` (sudoers); `destroy` and `instances destroy` stay the server's shell. `cipi help aws`, completion.
 
+### Fixed — CrowdSec, cloudflared, Tailscale and NetBird never got security updates (#628)
+
+They come from their vendors' apt repositories (packagecloud.io/crowdsec, pkg.cloudflare.com, pkgs.tailscale.com, pkgs.netbird.io). unattended-upgrades only takes Ubuntu's security origins, `cipi autoupdate` did not know them, Cipi starts cloudflared with `--no-autoupdate`, and `cipi pending` did not name them. So they stayed on the version installed when the feature was turned on, and these are the tools that guard the server and give access to it.
+
+- **`cipi autoupdate`** has four more components: `crowdsec`, `cloudflared`, `tailscale` and `netbird`.
+  - Each is patched every night only while its feature is on: CrowdSec installed, Cloudflare Zero Trust enabled, or the server's mesh network. A cloudflared or a Tailscale installed for something else is left alone.
+  - Only the tool's own packages are upgraded, with `--only-upgrade`, from its own repository (only that index is read). Cipi's configuration files are kept.
+  - Cipi restarts what the package left on the old binary, such as its own cloudflared unit, and only that: a unit the package restarted is not restarted twice.
+- **The way in is checked, not only the service.**
+  - cloudflared must register its connections to Cloudflare again.
+  - Tailscale or NetBird must be back on its network.
+  - CrowdSec's engine must answer, and its bouncer must run (it punches the rescue port through again).
+- **A tool that does not come back within a minute is put back on the version it had**, from the same repository. With port 22 closed behind a tunnel or a mesh, an update that broke it would lock everybody out.
+  - The failure is notified as urgent (`security_upgrade_fail`), and the nightly run tries again the next night.
+  - An upgrade that works is notified as `security_upgrade`.
+- **`cipi pending`** names an update waiting where the automatic update of one of the four is off, and one whose last automatic update failed (the tool then still runs the version it had).
+- **Upgraded servers.** The migration keeps the four off on a server where automatic updates were switched off for every component, since that server is patched by hand. Elsewhere they are on, like any component nobody decided about.
+- `cipi autoupdate` lists them (`not in use` while their feature is off). `cipi help updates` and completion name them.
+- unattended-upgrades still does not touch them: a tunnel or a mesh client is restarted only together with its check.
+
+### Added — CrowdSec without the rescue listener (#627)
+
+`crowdsec enable` always started the rescue listener: a root HTTPS service on a port in 47000–47999, open in UFW and exempted from the bouncer's DROP chain, with a working token in the notification mailbox. An operator who has another way back in after a ban does not need it.
+
+- **`cipi crowdsec enable --no-rescue`**, and **`cipi crowdsec rescue off`** for a server where CrowdSec already runs. Either one leaves no listener, no UFW rule, no hole in the bouncer's chain, no token, no certificate, and no mail carrying a token. The bouncer is restarted so that its table is rebuilt without the hole. `cipi crowdsec rescue on` (or `enable --rescue`) brings the listener back with a new token, mailed.
+- **The default is unchanged**: `enable` with no flag starts the listener, as before.
+- **Turning it off is refused unless there is another way back after a ban.** CrowdSec drops every packet from a banned address, the panel's included. Any of these counts:
+  - Tailscale or NetBird running (`cipi zt tailscale|netbird`);
+  - SSH through the Cloudflare Tunnel (`cipi zt ssh`);
+  - an address someone allowlisted with `cipi crowdsec allow` or `--allow` (the panel's own address when the panel turns it off, an office, a VPN). Localhost does not count: a panel on the same server is no way back.
+
+  The SSH session that `enable` allowlists on its own is recorded and does not count, because it is where you happen to be. Without any of these, **`--console-access`** states that the provider's console is the way back.
+- **The choice is kept.** A later `enable` without a flag, and `self-update`, leave the rescue off. `rescue token` and `rescue rotate` refuse while it is off.
+- **`cipi crowdsec status`** shows `off (by the operator, since …)` and the ways back, and warns when there is none.
+- **`cipi firewall status --json`** gives `rescue: "off"`, `rescue_off`, `rescue_console_access` and `recovery` (the ways back, each with `kind` and `detail`), even before CrowdSec is installed, so the panel can offer the choice.
+- **The panel may run `crowdsec rescue on`, `rescue off` and `rescue off --console-access`** (sudoers). `rescue token` and `rescue rotate` stay on the box.
+
 ### Changed
 
 - `cipi aws status [<app>] [--json]` and `cipi aws doctor <app>`:
@@ -66,6 +103,11 @@ All notable changes to Cipi are documented in this file.
   - the `cipi.yml` plan, destroy, `instances destroy`, uninstall.
 - `tests/verify-aws.sh`: the boundary's `AppQueues` and the new `cipi.yml` keys.
 - `tests/verify-aws-flow.sh`: `policy --json` gives the fourth policy and the boundary's `AppQueues`; a classic WordPress still gets no `.env` from `cipi aws mail|storage`.
+- `tests/verify-5.32.0-issues.sh` (79 checks), for #628 and #627:
+  - which tools are in use, upgrades with their checks, a unit not restarted twice, the rollback and its notification, apt refusing;
+  - `cipi pending`, `cipi autoupdate`, the migration against the real vault;
+  - the ways back after a ban, `rescue off` and `on`, `enable --no-rescue`, the kept choice, status, `firewall status --json`, sudoers (`visudo`).
+- `tests/verify-5.10.0.sh` and `tests/verify-5.14.0.sh` follow the two changes: the longer list of components, and the panel's `crowdsec rescue on|off` (never the token).
 
 ---
 

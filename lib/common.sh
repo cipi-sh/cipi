@@ -2029,6 +2029,77 @@ _app_limit() {
     echo "$val"
 }
 
+# ── A PHP-FPM pool sized to the server (#634) ────────────────
+#
+# pm.max_children could not go over 50 on any server — about 3 GB of a
+# dedicated one with 64 — and a pool of any size kept 3 idle children at
+# most, so a busy one spawned them again at every burst. Both now follow the
+# machine. Nothing changes for a pool of 31 children or fewer, nor for the
+# cap of a server with about 4 GB or less, which is still 50.
+[[ -z "${FPM_CHILD_MB:-}" ]] && readonly FPM_CHILD_MB=64
+[[ -z "${APP_REQUEST_TIMEOUT:-}" ]] && readonly APP_REQUEST_TIMEOUT=300
+
+server_ram_mb() {
+    local r
+    r=$(free -m 2>/dev/null | awk '/^Mem:/ { print $2 }' | head -n 1 || true)
+    if [[ "$r" =~ ^[0-9]+$ ]] && (( r > 0 )); then echo "$r"; else echo 1024; fi
+}
+
+# The most pm.max_children an app may be given here without --force: the RAM
+# left by a reserve for the system, the database and Valkey (a quarter of it,
+# 1 GB at least), at FPM_CHILD_MB a child — and never under 50, what it was.
+#   4 GB → 50    8 GB → 96    16 GB → 192    32 GB → 384    64 GB → 768
+fpm_children_cap() {   # [<ram mb>]
+    local ram="${1:-}" reserve cap
+    [[ "$ram" =~ ^[0-9]+$ ]] || ram=$(server_ram_mb)
+    reserve=$(( ram / 4 ))
+    (( reserve >= 1024 )) || reserve=1024
+    cap=$(( (ram - reserve) / FPM_CHILD_MB ))
+    (( cap >= 50 )) || cap=50
+    echo "$cap"
+}
+
+# pm.max_children of an app's pool: what it was given (5 by default), within
+# the cap unless it was given with --force (apps.json .fpm_children_forced).
+app_fpm_max_children() {   # <app>
+    local app="$1" v cap
+    v=$(_app_limit "$app" fpm_max_children 5)
+    [[ "$v" =~ ^[0-9]{1,6}$ ]] || v=5
+    v=$((10#$v))
+    (( v >= 1 )) || v=1
+    if [[ "$(app_get "$app" fpm_children_forced 2>/dev/null || true)" != "true" ]]; then
+        cap=$(fpm_children_cap)
+        (( v <= cap )) || v=$cap
+    fi
+    echo "$v"
+}
+
+# "start min max": pm.start_servers, pm.min_spare_servers and
+# pm.max_spare_servers of a pool of <max_children>. Up to 31 children they are
+# what they have always been (1 1 1, then 2 1 2, then 3 1 3); from 32 an eighth
+# of the pool may stay idle, a third of that is kept ready, and the pool starts
+# half-way between the two: 50 → 4 2 6, 100 → 8 4 12, 400 → 33 16 50.
+fpm_pool_spares() {   # <max_children>
+    local mc="${1:-5}" start min max
+    [[ "$mc" =~ ^[0-9]+$ ]] || mc=5
+    if (( mc < 3 )); then echo "1 1 1"; return 0; fi
+    if (( mc < 10 )); then echo "2 1 2"; return 0; fi
+    max=$(( mc / 8 )); (( max >= 3 )) || max=3
+    min=$(( max / 3 )); (( min >= 1 )) || min=1
+    start=$(( (min + max) / 2 )); (( start >= 3 )) || start=3
+    echo "${start} ${min} ${max}"
+}
+
+# How long a request of an app may take, in seconds: what PHP-FPM gives it
+# before it stops it (request_terminate_timeout) and what nginx waits for its
+# answer (fastcgi_read_timeout; proxy_read_timeout for an Octane app). 300
+# unless the app has its own: cipi app limits <app> --request-timeout=<seconds>.
+app_request_timeout() {   # <app>
+    local v
+    v=$(vault_read apps.json 2>/dev/null | jq -r --arg a "${1:-}" '.[$a].limits.request_timeout // empty' 2>/dev/null || true)
+    if [[ "$v" =~ ^[0-9]{1,5}$ ]] && (( 10#$v >= 10 && 10#$v <= 86400 )); then echo "$((10#$v))"; else echo "$APP_REQUEST_TIMEOUT"; fi
+}
+
 # Remove a [program:…] block from an app's supervisor conf.
 _supervisor_remove_program() {
     local app="$1" prog="$2"
@@ -3881,6 +3952,12 @@ nginx_octane_upstream_write() {   # <app> <octane port>
     [[ "$app" =~ ^[a-z][a-z0-9]{2,31}$ && "$port" =~ ^[0-9]{2,5}$ ]] || return 1
     file=$(nginx_octane_upstream_file "$app")
     mkdir -p /etc/nginx/conf.d 2>/dev/null || return 1
+    # What the vhost of the app takes and waits for (#634): a request it let
+    # through is not refused or cut short here for being answered by PHP-FPM.
+    local body="256M" rt v=""
+    rt=$(app_request_timeout "$app")
+    if declare -f nginx_custom_value >/dev/null 2>&1; then v=$(nginx_custom_value "$app" client_max_body_size 2>/dev/null || true); fi
+    if [[ "$v" =~ ^[0-9]+[KkMmGg]?$ ]]; then body="$v"; fi
     tmp=$(mktemp) || return 1
     cat > "$tmp" <<EOF
 # Cipi — Octane of ${app}: the FrankenPHP server, and while it restarts the
@@ -3896,7 +3973,7 @@ server {
     index index.php;
     access_log off;
     error_log /var/log/cipi-apps/${app}/nginx-error.log;
-    client_max_body_size 256M;
+    client_max_body_size ${body};
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
     }
@@ -3907,7 +3984,7 @@ server {
         fastcgi_param DOCUMENT_ROOT \$realpath_root;
         fastcgi_param REMOTE_ADDR 127.0.0.1;
         fastcgi_hide_header X-Powered-By;
-        fastcgi_read_timeout 300;
+        fastcgi_read_timeout ${rt};
     }
     location ~ \.php\$ { return 404; }
     location ~ /\.(?!well-known) { deny all; }

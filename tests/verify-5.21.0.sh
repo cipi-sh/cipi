@@ -394,10 +394,12 @@ awk '/^export LC_ALL=C$/ { l = NR } /^APP=/ { a = NR } END { exit !(l && a && l 
 L=$(sed -n '/^app_limits()/,/^}/p' "${LIB}/app.sh")
 LIM() { bash -c "RED=; GREEN=; YELLOW=; CYAN=; DIM=; NC=; BOLD=; warn() { echo \"[WARN] \$*\"; }; error() { echo \"[ERROR] \$*\" >&2; }; parse_args() { local a; for a in \"\$@\"; do a=\"\${a#--}\"; printf -v \"ARG_\${a%%=*}\" '%s' \"\${a#*=}\"; done; }; ARG_fpm_max_children=; ARG_octane_workers=; ARG_worker_procs=
     app_exists() { :; }; vault_read() { echo '{\"shop\":{\"php\":\"8.4\"}}'; }; app_get() { [[ \"\$2\" == php ]] && echo 8.4; }; app_set_json() { echo \"SET \$2 \$3\"; }; _create_fpm_pool() { :; }; reload_php_fpm() { :; }
+    fpm_children_cap() { echo 50; }; server_ram_mb() { echo 2048; }; FPM_CHILD_MB=64; APP_REQUEST_TIMEOUT=300; app_set() { :; }; app_unset() { :; }; _app_fpm_total_note() { :; }; _app_request_timeout_note() { :; }
     _create_supervisor_worker() { :; }; _supervisor_remove_program() { :; }; reload_supervisor() { :; }; supervisorctl() { :; }; log_action() { :; }; success() { :; }; info() { :; }; cipi_notify() { :; }; _app_disk_limit_set() { :; }
     $L
     app_limits shop $1" 2>&1; }
-out=$(LIM '--fpm_max_children=80'); grep -q -- '--fpm-max-children=80 is over what a pool may have: 50 is set' <<< "$out" && grep -q 'SET limits {"fpm_max_children":50}' <<< "$out" && pass "--fpm-max-children over the limit: 50 is set, and said" || fail "clamp: ${out}"
+# 5.32.1 (#634): what a pool may have follows the server's RAM — 50 on a server with 2 GB, which this one says it is.
+out=$(LIM '--fpm_max_children=80'); grep -q -- '--fpm-max-children=80 is over what a pool may have on this server: 50 is set' <<< "$out" && grep -q 'SET limits {"fpm_max_children":50}' <<< "$out" && pass "--fpm-max-children over the limit: 50 is set, and said" || fail "clamp: ${out}"
 out=$(LIM '--fpm_max_children=20'); ! grep -q 'WARN' <<< "$out" && grep -q 'SET limits {"fpm_max_children":20}' <<< "$out" && pass "…within it: set, nothing to say" || fail "no clamp: ${out}"
 out=$(LIM '--octane_workers=64'); grep -q 'is over what an app may have: 16 is set' <<< "$out" && out=$(LIM '--worker_procs=99') && grep -q 'is over what an app may have: 20 is set' <<< "$out" && pass "the same for --octane-workers and --worker-procs" || fail "other clamps: ${out}"
 

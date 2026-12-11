@@ -4041,7 +4041,7 @@ EOF
 
 _create_fpm_pool() {
     local app="$1" v="$2" fw="${3-}"
-    local max_children memory_limit start_servers basedir
+    local max_children memory_limit start_servers min_spare max_spare request_timeout basedir
     # A WordPress or Symfony app takes its Git webhook in its own pool: the
     # receiver (lib/cipi-webhook.php, root's) is read from outside its home.
     # So does a Laravel app, on the server's domain (cipi server domain),
@@ -4053,15 +4053,16 @@ _create_fpm_pool() {
     fi
     basedir="/home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/"
     [[ -n "$fw" ]] && basedir+=":/usr/local/share/cipi/"
-    max_children=$(_app_limit "$app" fpm_max_children 5 50)
+    # Within what this server may give a pool (fpm_children_cap, common.sh).
+    max_children=$(app_fpm_max_children "$app")
+    request_timeout=$(app_request_timeout "$app")
     # Only an *explicit* per-app limit is written into the pool. A pool-level
     # php_admin_value outranks conf.d/99-cipi.ini, so hardcoding the defaults
     # here made `cipi ini set` server-wide look like it did nothing for apps.
     memory_limit=$(vault_read apps.json | jq -r --arg a "$app" '.[$a].limits.memory_limit // empty' 2>/dev/null || true)
-    # Derive start_servers from max_children (keep pool small when capped low)
-    start_servers=2
-    (( max_children < 3 )) && start_servers=1
-    (( max_children >= 10 )) && start_servers=3
+    # start, min spare and max spare follow max_children (fpm_pool_spares):
+    # small when the pool is, an eighth of it idle at most when it is large.
+    read -r start_servers min_spare max_spare <<< "$(fpm_pool_spares "$max_children")"
 
     # Per-app php.ini overrides (cipi ini set <key>=<value> --app=<app>).
     local overrides="" k val flags
@@ -4097,10 +4098,10 @@ listen.mode = 0660
 pm = dynamic
 pm.max_children = ${max_children}
 pm.start_servers = ${start_servers}
-pm.min_spare_servers = 1
-pm.max_spare_servers = ${start_servers}
+pm.min_spare_servers = ${min_spare}
+pm.max_spare_servers = ${max_spare}
 pm.max_requests = 500
-request_terminate_timeout = 300
+request_terminate_timeout = ${request_timeout}
 php_admin_value[open_basedir] = ${basedir}
 php_admin_value[error_log] = /home/${app}/logs/php-fpm-error.log
 php_admin_flag[log_errors] = on
@@ -4415,6 +4416,46 @@ nginx_custom_get() {
     printf '%s' "$b" | base64 -d 2>/dev/null || true
 }
 
+# What the app's directives give <directive> in the server block itself — not
+# inside a block of their own (a location, an if). Read as nginx reads them:
+# a statement ends at ; { or }, a # starts a comment where a word would start,
+# and none of those counts inside quotes. Prints the arguments of the first
+# one; false when there is none.
+nginx_custom_value() {   # <app> <directive>
+    nginx_custom_get "$1" 2>/dev/null | awk -v d="$2" '
+        BEGIN { depth = 0; q = ""; stmt = ""; esc = 0; found = 0 }
+        {
+            n = length($0)
+            for (i = 1; i <= n; i++) {
+                c = substr($0, i, 1)
+                if (q != "") {
+                    if (esc) esc = 0
+                    else if (c == "\\") esc = 1
+                    else if (c == q) q = ""
+                    stmt = stmt c
+                    continue
+                }
+                if (c == "#" && (stmt == "" || stmt ~ /[[:space:]]$/)) break
+                if (c == "\"" || c == "\047") { q = c; stmt = stmt c; continue }
+                if (c == ";" || c == "{" || c == "}") {
+                    if (c == ";" && depth == 0 && !found && stmt ~ ("^[[:space:]]*" d "[[:space:]]")) {
+                        v = stmt
+                        sub("^[[:space:]]*" d "[[:space:]]+", "", v); sub(/[[:space:]]+$/, "", v)
+                        print v; found = 1
+                    }
+                    if (c == "{") depth++
+                    else if (c == "}" && depth > 0) depth--
+                    stmt = ""
+                    continue
+                }
+                stmt = stmt c
+            }
+            stmt = stmt " "
+        }
+        END { exit !found }'
+}
+nginx_custom_sets() { nginx_custom_value "$1" "$2" >/dev/null; }   # <app> <directive>
+
 # Write the app's file and print the `include` line for its vhost. Without
 # directives: remove the file, print nothing.
 nginx_custom_render() {
@@ -4571,6 +4612,17 @@ EOF
     local custom_include=""
     declare -f nginx_custom_render >/dev/null 2>&1 && custom_include=$(nginx_custom_render "$app" || true)
     [[ -n "$custom_include" ]] && route_blocks+="${custom_include}"$'\n'
+
+    # client_max_body_size: the 256M of every vhost, unless the app's own
+    # directives set it for the server block — the directive twice there is
+    # "directive is duplicate" to nginx, and `cipi nginx edit` refused the
+    # very line its template proposes (#634). One inside a location of the
+    # app's own is no duplicate, and leaves this line where it is.
+    local body_line="    client_max_body_size 256M;"$'\n'
+    if nginx_custom_sets "$app" client_max_body_size; then body_line=""; fi
+    # What nginx waits for the app's answer: as long as its PHP-FPM pool lets
+    # a request run (cipi app limits <app> --request-timeout=, 300 by default).
+    local req_timeout; req_timeout=$(app_request_timeout "$app")
 
     # App-wide redirect (cipi redirect set <app> --to=URL). Every name of the
     # app answers with a redirect, www host included, so there is one hop only.
@@ -4766,8 +4818,7 @@ ${www_redirect_block}server {
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-${cache_header}    client_max_body_size 256M;
-${fw_webhook}${route_blocks}    location / {
+${cache_header}${body_line}${fw_webhook}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
 ${sensitive_deny}    location ~* ^/(?:${wp_uploads})/uploads/.*\.(?:php[0-9]?|phtml|phar)$ { deny all; }
@@ -4777,7 +4828,7 @@ ${auth_block}        try_files \$uri =404;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
-        fastcgi_read_timeout 300;
+        fastcgi_read_timeout ${req_timeout};
 ${cache_fpm}    }
 ${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
     location = /favicon.ico { access_log off; log_not_found off; }
@@ -4799,8 +4850,7 @@ ${www_redirect_block}server {
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-${cache_header}    client_max_body_size 256M;
-${fw_webhook}${route_blocks}    location / {
+${cache_header}${body_line}${fw_webhook}${route_blocks}    location / {
 ${auth_block}        try_files \$uri /index.php\$is_args\$args;
     }
     location ~ ^/index\.php(/|$) {
@@ -4810,7 +4860,7 @@ ${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         fastcgi_param DOCUMENT_ROOT \$realpath_root;
         fastcgi_hide_header X-Powered-By;
-        fastcgi_read_timeout 300;
+        fastcgi_read_timeout ${req_timeout};
         internal;
 ${cache_fpm}    }
     location ~ \.php$ { return 404; }
@@ -4832,8 +4882,7 @@ ${www_redirect_block}server {
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-${cache_header}    client_max_body_size 256M;
-${reverb_block}${route_blocks}    location / {
+${cache_header}${body_line}${reverb_block}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
 ${sens_before}    ${php_location}
@@ -4841,7 +4890,7 @@ ${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
-        fastcgi_read_timeout 300;
+        fastcgi_read_timeout ${req_timeout};
 ${cache_fpm}    }
 ${sens_after}${php_others}${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
     location = /favicon.ico { access_log off; log_not_found off; }
@@ -4863,8 +4912,7 @@ ${www_redirect_block}server {
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-${cache_header}    client_max_body_size 256M;
-${agent_block}${reverb_block}${route_blocks}${build_assets}    location /index.php {
+${cache_header}${body_line}${agent_block}${reverb_block}${route_blocks}${build_assets}    location /index.php {
 ${auth_block}        try_files /not_exists @octane;
     }
     location / {
@@ -4888,7 +4936,7 @@ ${auth_block}        set \$suffix "";
         # A request that never reached Octane (restarting) goes to PHP-FPM;
         # one that did is never sent twice, nor one Octane is slow to answer.
         proxy_next_upstream error;
-        proxy_read_timeout 300;
+        proxy_read_timeout ${req_timeout};
 ${cache_proxy}    }
 ${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
     location = /favicon.ico { access_log off; log_not_found off; }
@@ -4909,8 +4957,7 @@ ${www_redirect_block}server {
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-${cache_header}    client_max_body_size 256M;
-${agent_block}${reverb_block}${route_blocks}${build_assets}    location / {
+${cache_header}${body_line}${agent_block}${reverb_block}${route_blocks}${build_assets}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$query_string;
     }
     ${php_location}
@@ -4918,7 +4965,7 @@ ${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
-        fastcgi_read_timeout 300;
+        fastcgi_read_timeout ${req_timeout};
 ${cache_fpm}    }
 ${php_others}${cipi_yml_deny}    location ~ /\.(?!well-known) { deny all; }
     location = /favicon.ico { access_log off; log_not_found off; }
@@ -6704,9 +6751,11 @@ _app_disk_limit_set() {
 
 app_limits() {
     local app="${1:-}"; shift || true
-    [[ -z "$app" ]] && { error "Usage: cipi app limits <app> [--fpm-max-children=N] [--memory-limit=256M] [--octane-workers=N] [--worker-procs=N] [--disk=<GB>|none]"; exit 1; }
+    [[ -z "$app" ]] && { error "Usage: cipi app limits <app> [--fpm-max-children=N [--force]] [--request-timeout=<seconds>] [--memory-limit=256M] [--octane-workers=N] [--worker-procs=N] [--disk=<GB>|none]"; exit 1; }
     app_exists "$app" || { error "App '$app' not found"; exit 1; }
     parse_args "$@"
+    # --fpm-timeout: the name the request for it used (#634).
+    [[ -z "${ARG_request_timeout:-}" && -n "${ARG_fpm_timeout:-}" ]] && ARG_request_timeout="${ARG_fpm_timeout}"
 
     # Soft disk limit in GB (files + database). Kept apart from .limits: that
     # object is what cipi.yml reconciles, and the app's own repository must not
@@ -6717,16 +6766,29 @@ app_limits() {
         disk_changed=true
     fi
 
-    local changed=false
-    local limits
+    local changed=false timeout_changed=false fpm_forced=""
+    local limits limits_before
     limits=$(vault_read apps.json | jq -c --arg a "$app" '.[$a].limits // {}')
+    limits_before="$limits"
 
     if [[ -n "${ARG_fpm_max_children:-}" ]]; then
-        [[ "${ARG_fpm_max_children}" =~ ^[0-9]+$ ]] || { error "--fpm-max-children must be a number"; exit 1; }
-        # Not in silence: what is written is not what was asked.
-        if (( ARG_fpm_max_children > 50 )); then
-            warn "--fpm-max-children=${ARG_fpm_max_children} is over what a pool may have: 50 is set" >&2
-            ARG_fpm_max_children=50
+        [[ "${ARG_fpm_max_children}" =~ ^[0-9]{1,6}$ ]] || { error "--fpm-max-children must be a number"; exit 1; }
+        ARG_fpm_max_children=$((10#${ARG_fpm_max_children}))
+        # What a pool may have follows the server's RAM (fpm_children_cap,
+        # common.sh). Over it: the cap, said — or the number asked for with
+        # --force, which is for the server's shell and not for the panel.
+        local fpm_cap; fpm_cap=$(fpm_children_cap)
+        fpm_forced=false
+        if (( ARG_fpm_max_children > fpm_cap )); then
+            if [[ "${ARG_force:-}" == "true" && "${SUDO_USER:-}" != "www-data" ]]; then
+                fpm_forced=true
+                warn "--fpm-max-children=${ARG_fpm_max_children} is over what this server's RAM gives a pool (${fpm_cap}): set, with --force" >&2
+            else
+                [[ "${ARG_force:-}" == "true" ]] && warn "--force is for the server's shell: the panel stays within the cap" >&2
+                # Not in silence: what is written is not what was asked.
+                warn "--fpm-max-children=${ARG_fpm_max_children} is over what a pool may have on this server: ${fpm_cap} is set ($(( ($(server_ram_mb) + 512) / 1024 )) GB of RAM, ${FPM_CHILD_MB} MB a child; more with --force)" >&2
+                ARG_fpm_max_children=$fpm_cap
+            fi
         fi
         if (( ARG_fpm_max_children < 1 )); then
             warn "--fpm-max-children=${ARG_fpm_max_children}: a pool has one process at least — 1 is set" >&2
@@ -6734,6 +6796,23 @@ app_limits() {
         fi
         limits=$(echo "$limits" | jq -c --argjson n "${ARG_fpm_max_children}" '.fpm_max_children = $n')
         changed=true
+    fi
+    if [[ -n "${ARG_request_timeout:-}" ]]; then
+        # One number for the two things that stop a long request: PHP-FPM's
+        # request_terminate_timeout and what nginx waits for the answer.
+        local rt_before rt_after
+        rt_before=$(jq -r '.request_timeout // empty' <<< "$limits_before")
+        if [[ "${ARG_request_timeout}" == "default" || "${ARG_request_timeout}" == "none" ]]; then
+            limits=$(echo "$limits" | jq -c 'del(.request_timeout)')
+        else
+            [[ "${ARG_request_timeout}" =~ ^[0-9]{1,5}$ ]] && (( 10#${ARG_request_timeout} >= 10 && 10#${ARG_request_timeout} <= 86400 )) \
+                || { error "--request-timeout is a number of seconds, 10 to 86400 (a day) — or 'default' for ${APP_REQUEST_TIMEOUT}"; exit 1; }
+            [[ "$(app_get "$app" runtime)" != "node" ]] \
+                || { error "'${app}' is a Node app: there is no PHP-FPM pool behind its site to give a time limit to"; exit 1; }
+            limits=$(echo "$limits" | jq -c --argjson n "$((10#${ARG_request_timeout}))" '.request_timeout = $n')
+        fi
+        rt_after=$(jq -r '.request_timeout // empty' <<< "$limits")
+        if [[ "$rt_after" != "$rt_before" ]]; then changed=true; timeout_changed=true; fi
     fi
     if [[ -n "${ARG_memory_limit:-}" ]]; then
         [[ "${ARG_memory_limit}" =~ ^[0-9]+[MmGg]?$ ]] || { error "Invalid --memory-limit"; exit 1; }
@@ -6773,7 +6852,9 @@ app_limits() {
         echo -e "\n${BOLD}Limits — ${app}${NC}"
         echo "$limits" | jq -r 'to_entries[] | "  \(.key): \(.value)"' 2>/dev/null || echo "  (defaults)"
         [[ -n "$disk_limit" ]] && echo "  disk: ${disk_limit} GB"
-        echo -e "  ${DIM}fpm_max_children default 5 (max 50)${NC}"
+        echo -e "  ${DIM}fpm_max_children default 5 (max $(fpm_children_cap) on this server: $(( ($(server_ram_mb) + 512) / 1024 )) GB of RAM at ${FPM_CHILD_MB} MB a child — more with --force)${NC}"
+        [[ "$(app_get "$app" fpm_children_forced)" == "true" ]] && echo -e "  ${DIM}  set over that with --force: kept as it is${NC}"
+        echo -e "  ${DIM}request_timeout default ${APP_REQUEST_TIMEOUT} seconds — PHP-FPM stops a request there, nginx waits as long (--request-timeout=<seconds>|default)${NC}"
         echo -e "  ${DIM}memory_limit default 256M${NC}"
         echo -e "  ${DIM}octane_workers default 2 (max 16)${NC}"
         echo -e "  ${DIM}worker_procs default 1 (max 20)${NC}"
@@ -6787,7 +6868,26 @@ app_limits() {
     php_ver=$(app_get "$app" php)
     domain=$(app_get "$app" domain)
 
-    if [[ -z "$(app_get "$app" octane)" ]]; then
+    # nginx waits for the app as long as the app may take: the vhost first,
+    # and everything back as it was if nginx will not have it.
+    if [[ "$timeout_changed" == true ]]; then
+        _create_nginx_vhost "$app" "$domain" "$php_ver"
+        if ! reload_nginx; then
+            app_set_json "$app" limits "$limits_before"
+            _create_nginx_vhost "$app" "$domain" "$php_ver" || true
+            error "nginx refused the vhost — the limits are as they were"
+            exit 1
+        fi
+    fi
+    # Over the cap on purpose, or back within it: remembered with the app, so
+    # that the pool is written the same way every time it is written again.
+    if [[ "$fpm_forced" == "true" ]]; then app_set "$app" fpm_children_forced true
+    elif [[ "$fpm_forced" == "false" ]]; then app_unset "$app" fpm_children_forced
+    fi
+
+    # An Octane app has a pool too — it answers while Octane restarts — and
+    # its requests stop there at the same time.
+    if [[ -z "$(app_get "$app" octane)" || "$timeout_changed" == true ]]; then
         _create_fpm_pool "$app" "$php_ver"
         reload_php_fpm "$php_ver" || true
     fi
@@ -6807,6 +6907,41 @@ app_limits() {
     reload_supervisor
     log_action "APP LIMITS: $app $limits"
     success "Limits updated for '${app}'"
+    if [[ "$timeout_changed" == true ]]; then _app_request_timeout_note "$app"; fi
+    if [[ -n "${ARG_fpm_max_children:-}" ]]; then _app_fpm_total_note; fi
+    return 0
+}
+
+# PHP has a clock of its own, max_execution_time (300 in Cipi's php.ini): a
+# script that computes for longer than that is stopped by PHP whatever the
+# pool and nginx allow. Said when the app was given more than it.
+_app_request_timeout_note() {   # <app>
+    local app="$1" t met
+    t=$(app_request_timeout "$app")
+    if [[ -n "$(app_get "$app" octane)" ]]; then
+        info "nginx waits ${t}s for '${app}'. Octane has its own limit for a request: max_execution_time in config/octane.php"
+        return 0
+    fi
+    info "A request of '${app}' may take ${t}s: PHP-FPM stops it there, and nginx waits as long"
+    met=$(vault_read apps.json | jq -r --arg a "$app" '.[$a].ini.max_execution_time // empty' 2>/dev/null || true)
+    [[ "$met" =~ ^[0-9]+$ ]] || met=300
+    if (( met != 0 && met < t )); then
+        echo -e "  PHP's own max_execution_time is ${met}s for it: a script that computes for longer is stopped by PHP first. With it: ${CYAN}cipi ini set max_execution_time=${t} --app=${app}${NC}"
+    fi
+    return 0
+}
+
+# Every pool at its max_children at once: more than the server has? Said, and
+# nothing is refused — a pool only grows under load, and that is the admin's call.
+_app_fpm_total_note() {
+    local total ram need
+    total=$(vault_read apps.json | jq -r '[to_entries[] | select((.value.octane // "") == "" and (.value.runtime // "") != "node") | (.value.limits.fpm_max_children // 5) | tonumber? // 5] | add // 0' 2>/dev/null || echo 0)
+    [[ "$total" =~ ^[0-9]+$ ]] || return 0
+    ram=$(server_ram_mb); need=$(( total * FPM_CHILD_MB ))
+    if (( need > ram )); then
+        warn "The PHP-FPM pools of this server may now have ${total} children in all: about $(( (need + 512) / 1024 )) GB at ${FPM_CHILD_MB} MB a child, and it has $(( (ram + 512) / 1024 )) GB of RAM. Nothing is blocked: a pool grows only under load."
+    fi
+    return 0
 }
 
 # ── JIT (cipi app jit) ────────────────────────────────────────

@@ -366,21 +366,47 @@ _ini_remove_from_file() {
 # Warn when a change cannot take effect because a wider limit caps it.
 _ini_related_warnings() {
     local key="$1" val="$2" app="${3:-}" ver="$4"
+
+    # A script may run for longer than its request: PHP-FPM stops a request
+    # at the pool's request_terminate_timeout, and nginx stops waiting for it
+    # (cipi app limits <app> --request-timeout=, 300 seconds by default).
+    if [[ "$key" == "max_execution_time" && "$val" =~ ^[0-9]+$ ]]; then
+        local rt="${APP_REQUEST_TIMEOUT:-300}"
+        if [[ -n "$app" ]] && declare -f app_request_timeout >/dev/null 2>&1; then rt=$(app_request_timeout "$app"); fi
+        if (( 10#$val > rt )); then
+            warn "A request is stopped after ${rt}s whatever PHP allows: by its PHP-FPM pool, and by nginx, which waits as long."
+            warn "To give ${app:+'${app}' }as much: cipi app limits ${app:-<app>} --request-timeout=${val}"
+        fi
+        return 0
+    fi
+
     local bytes; bytes=$(_ini_to_bytes "$val" 2>/dev/null || echo "")
     [[ -z "$bytes" || "$bytes" == "-1" ]] && return 0
 
     if [[ "$key" == "upload_max_filesize" ]]; then
-        local nginx_max nginx_bytes
-        nginx_max=$(grep -Eo 'client_max_body_size[[:space:]]+[0-9]+[KkMmGg]?' /etc/nginx/nginx.conf 2>/dev/null \
-            | head -1 | awk '{print $2}')
+        # What nginx takes for this app: its own directive when it has one
+        # (cipi nginx edit <app>), or the 256M of every vhost.
+        local nginx_max="" nginx_bytes where="client_max_body_size in /etc/nginx/nginx.conf"
+        if [[ -n "$app" ]] && declare -f nginx_custom_value >/dev/null 2>&1; then
+            nginx_max=$(nginx_custom_value "$app" client_max_body_size 2>/dev/null || true)
+            if [[ "$nginx_max" =~ ^[0-9]+[KkMmGg]?$ ]]; then where="client_max_body_size in the app's nginx directives"; else nginx_max=""; fi
+        fi
+        if [[ -z "$nginx_max" ]]; then
+            nginx_max=$(grep -Eo 'client_max_body_size[[:space:]]+[0-9]+[KkMmGg]?' /etc/nginx/nginx.conf 2>/dev/null \
+                | head -1 | awk '{print $2}' || true)
+        fi
         if [[ -n "$nginx_max" ]]; then
             nginx_bytes=$(_ini_to_bytes "$nginx_max" 2>/dev/null || echo 0)
             if [[ "$nginx_bytes" -gt 0 && "$bytes" -gt "$nginx_bytes" ]]; then
-                warn "nginx caps request bodies at ${nginx_max} (client_max_body_size in /etc/nginx/nginx.conf)."
+                warn "nginx caps request bodies at ${nginx_max} (${where})."
                 warn "Uploads larger than that are rejected by nginx before PHP sees them."
+                if [[ -n "$app" ]]; then
+                    warn "To raise it for '${app}': cipi nginx edit ${app} — a line such as: client_max_body_size ${val};"
+                fi
             fi
         fi
     fi
+    return 0
 }
 
 # upload_max_filesize <= post_max_size <= memory_limit, or the setting the user

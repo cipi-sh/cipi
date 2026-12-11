@@ -213,6 +213,29 @@ cd "$HOME_DIR" || exit 2
       done >> "$LOG"
 RC=${PIPESTATUS[0]}
 
+# Published, and then Deployer could not remove an old release: deploy:cleanup
+# is the step after the switch, and a file in that release is not this user's
+# (root's: something that does not run as the app writes there). The release
+# is live, so this is a deploy that went through, and what follows one — the
+# cipi.yml, the post-deploy steps, the healthcheck — follows this one too.
+# Reported as failed, it also paused the automatic deploys of its commit.
+# `cipi deploy` and `cipi pending`, which run as root, say who writes them.
+CLEANUP_LEFT=""
+if [[ $RC -ne 0 ]]; then
+    REL_NOW=$(_release)
+    RUN_OUT=$(tail -n +"$((DEP_MARK + 1))" "$LOG" 2>/dev/null || true)
+    if [[ -n "$REL_NOW" && "$REL_NOW" != "$REL_BEFORE" ]] && grep -qE '\] task deploy:symlink$' <<< "$RUN_OUT" \
+       && [[ "$(awk '/\] task [A-Za-z0-9:_-]+$/ { if ($NF == "deploy:failed") { print t; exit } t = $NF }' <<< "$RUN_OUT")" == "deploy:cleanup" ]]; then
+        CLEANUP_LEFT=$(printf '%s\n' "$RUN_OUT" | sed -n "s|.*rm: cannot remove '${HOME_DIR}/releases/\\([^/']*\\).*|\\1|p" \
+            | sort -u | paste -sd, - | sed 's/,/, /g')
+        [[ -n "$CLEANUP_LEFT" ]] || CLEANUP_LEFT="see the log"
+        printf '[%(%Y-%m-%d %H:%M:%S)T] old releases not removed (%s): files in them are not %s'"'"'s — the release is live and the deploy goes on (Deployer exit %s). Who writes them: sudo cipi pending\n' \
+            -1 "$CLEANUP_LEFT" "$APP" "$RC" >> "$LOG" 2>/dev/null || true
+        RC=0
+    fi
+    unset RUN_OUT REL_NOW
+fi
+
 # Refused because another deploy took the lock between the check above and
 # Deployer's own (`cipi deploy` or the panel, that very second): not a failure
 # of this push, which goes back in the queue.
@@ -386,6 +409,7 @@ sudo /usr/local/bin/cipi-app-notify "$APP" deploy-ok 0 "$LOG" \
     "${DETAIL}
 Post-deploy: ${POST_LINE}
 ${YML_LINE:+cipi.yml: ${YML_LINE}
+}${CLEANUP_LEFT:+Old releases: NOT removed (${CLEANUP_LEFT}) — files in them belong to another user. Who writes them: sudo cipi pending
 }Healthcheck: ${HEALTH_LINE}${LAMBDA_LINE:+
 Lambda: ${LAMBDA_LINE}}" 2>/dev/null || true
 

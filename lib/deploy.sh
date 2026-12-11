@@ -99,6 +99,67 @@ deploy_log_close() {
     chmod 664 "$lf" 2>/dev/null || true
 }
 
+# A deploy that ends in failure after its release went live.
+#
+# Deployer removes the old releases (deploy:cleanup) once it has switched
+# `current`, as the app's user. When a file in one of them is not the app's —
+# root's, written by something that does not run as the app — `rm` is refused
+# and Deployer exits 1:
+#
+#   task deploy:cleanup
+#   [localhost] run  rm -rf /home/shop/releases/74
+#   [localhost] err rm: cannot remove '/home/shop/releases/74/storage/logs/laravel-2026-12-11.log': Permission denied
+#   task deploy:failed
+#
+# The release is live all the same: the workers run it and the lock is
+# released. Reported as a failed deploy it had "Nothing was published — the
+# previous release is still serving" said of it, the steps that follow a
+# deploy were skipped (cipi.yml, the post-deploy steps, the healthcheck), and
+# a push stopped deploying that commit.
+#
+# Returns 0 when that, and nothing else, is what failed in this run, and
+# prints the releases that could not be removed ("65 74").
+_deploy_cleanup_only() {   # <app> <deploy log> <release before> <release after>
+    local app="${1:-}" lf="${2:-}" before="${3:-}" after="${4:-}" run step
+    [[ -n "$app" && -f "$lf" && -n "$after" && "$after" != "$before" ]] || return 1
+    # This run: from its start banner to the end of the log.
+    run=$(tail -n 600 -- "$lf" 2>/dev/null | awk '/===== deploy start /{ buf = "" } { buf = buf $0 "\n" } END { printf "%s", buf }')
+    grep -qE '\] task deploy:symlink$' <<< "$run" || return 1
+    step=$(awk '/\] task [A-Za-z0-9:_-]+$/ { if ($NF == "deploy:failed") { print t; exit } t = $NF }' <<< "$run")
+    [[ "$step" == "deploy:cleanup" ]] || return 1
+    { grep -oE "rm: cannot remove '/home/${app}/releases/[^/']+" <<< "$run" || true; } \
+        | sed 's|.*/releases/||' | sort -u | paste -sd' ' -
+    return 0
+}
+
+# What to say of it, and who to look for: whose the files are, and the
+# Supervisor program that is not Cipi's, when there is one (common.sh).
+_deploy_cleanup_note() {   # <app> <releases left behind>
+    local app="${1:-}" left="${2:-}" home="/home/${1:-}" r owners="" prog file user cmd named=false
+    for r in $left; do
+        [[ -d "${home}/releases/${r}" && ! -L "${home}/releases/${r}" ]] || continue
+        owners+=$(find "${home}/releases/${r}" ! -user "$app" -printf '%u\n' 2>/dev/null | sort -u || true)$'\n'
+    done
+    owners=$(sed '/^$/d' <<< "$owners" | sort -u | paste -sd, - | sed 's/,/, /g')
+    warn "The release is live, but Deployer could not remove the old release${left:+ ${left// /, }}: files in it are ${owners:-somebody else}'s, not ${app}'s."
+    echo "  Something that does not run as '${app}' writes in the app. Until it stops they come back, and every deploy ends this way."
+    while IFS=$'\t' read -r prog file user cmd; do
+        [[ -n "$prog" && "$user" != "$app" ]] || continue
+        named=true
+        echo "  Supervisor runs '${prog}' as ${user} from ${file}, which is not one of Cipi's:"
+        echo "      ${cmd}"
+        echo "  No deploy restarts it: it still runs the release it was started on. To be rid of it:"
+        echo -e "      ${CYAN}$(supervisor_stray_remove_cmd "$prog" "$file")${NC}"
+    done < <(supervisor_stray_programs "$app")
+    if [[ "$named" != true ]]; then
+        echo "  No Supervisor program outside Cipi's names this app. What runs in it and is not its user's:"
+        echo -e "      ${CYAN}ps -eo user:20,pid,lstart,args | grep '[/]home/${app}/' | grep -v '^${app} '${NC}"
+    fi
+    echo "  Then, to remove what was left and give the app its files back:"
+    echo -e "      ${CYAN}rm -rf$(for r in $left; do printf ' %s' "${home}/releases/${r}"; done) && cipi app fix-permissions ${app}${NC}"
+    return 0
+}
+
 # A deploy that Deployer stopped on its clock says so inside a PHP exception:
 # "The command "…" exceeded the timeout of 300 seconds". In plain words, under
 # "Deploy failed": which step it was — and, when it is the build of a recipe
@@ -507,9 +568,21 @@ _deploy_run() {
     local secs=$(( SECONDS - t0 ))
     echo ""
 
+    # Published, and then an old release could not be removed: a deploy that
+    # went through, with something to say about it (_deploy_cleanup_only).
+    local left="" cleanup_failed=false cleanup_mail=""
+    if [[ $rc -ne 0 ]] && left=$(_deploy_cleanup_only "$app" "$lf" "$rel_before" "$rel_after"); then
+        cleanup_failed=true
+        cleanup_mail="Old releases: NOT removed${left:+ (${left// /, })} — files in them are not the app's. What writes them: cipi pending\n"
+        printf '[%(%Y-%m-%d %H:%M:%S)T] old releases not removed%s: the release is live and the deploy goes on (Deployer exit %s)\n' \
+            -1 "${left:+ (${left// /, })}" "$rc" >> "$lf" 2>/dev/null || true
+        rc=0
+    fi
+
     if [[ $rc -eq 0 ]]; then
         deploy_log_close "$app" "OK" "$rel_after" "$secs" "$rc"
         success "Deploy completed${rel_after:+  (release ${rel_after}, ${secs}s)}"
+        if [[ "$cleanup_failed" == true ]]; then _deploy_cleanup_note "$app" "$left"; fi
         # A commit whose automatic deploy failed is paused (cipi-app-deploy);
         # a deploy by hand that goes through resumes them.
         [[ -f "${home}/.dep/cipi-paused-commit" ]] && app_rm "$app" "${home}/.dep/cipi-paused-commit"
@@ -575,7 +648,7 @@ _deploy_run() {
         [[ -n "${_DEPLOY_YML_LINE:-}" ]] && yml_mail="cipi.yml: ${_DEPLOY_YML_LINE}\n"
         cipi_notify \
             "Cipi deploy succeeded: ${app} release ${rel_after:-?} on $(hostname)" \
-            "Deploy completed successfully.\n\n$(_deploy_release_details "$app" "$rel_after" "$branch_disp" "$secs")Previous release: ${rel_before:-none}\nPost-deploy: ${post_line}\n${yml_mail}Healthcheck: ${health_line}\n${sls_line:+Lambda: ${sls_line}\n}${cache_line:+${cache_line}\n}${purge_line:+${purge_line}\n}" \
+            "Deploy completed successfully.\n\n$(_deploy_release_details "$app" "$rel_after" "$branch_disp" "$secs")\nPrevious release: ${rel_before:-none}\nPost-deploy: ${post_line}\n${yml_mail}${cleanup_mail}Healthcheck: ${health_line}\n${sls_line:+Lambda: ${sls_line}\n}${cache_line:+${cache_line}\n}${purge_line:+${purge_line}\n}" \
             deploy_success
         # A plain return: `[[ … ]] && return` on this line was false (status 1)
         # whenever the steps passed, and under `set -e` that 1 became the exit
@@ -589,6 +662,14 @@ _deploy_run() {
     else
         deploy_log_close "$app" "FAILED" "$rel_after" "$secs" "$rc"
         error "Deploy failed (exit $rc)"
+        # Which release serves now is said as it is: a step after the switch
+        # (the workers' restart) can fail too, and then the new one does.
+        local live_said="Nothing was published — the previous release is still serving." live_label="Release still live"
+        if [[ -n "$rel_after" && "$rel_after" != "$rel_before" ]]; then
+            live_said="Deployer stopped after it had switched to release ${rel_after}: that release is live. What follows a deploy did not run (cipi.yml, the post-deploy steps, the healthcheck)."
+            live_label="Release live"
+            warn "Release ${rel_after} is live all the same: Deployer stopped after the switch. What follows a deploy did not run (cipi.yml, the post-deploy steps, the healthcheck)."
+        fi
         _deploy_timeout_note "$app" "$lf"
         _deploy_access_note "$app" "$lf"
         _deploy_branch_note "$app" "$lf"
@@ -601,7 +682,7 @@ _deploy_run() {
         log_action "DEPLOY FAIL: $app exit=$rc release=${rel_after:-?}"
         cipi_notify \
             "Cipi deploy FAILED: ${app} on $(hostname)" \
-            "Deploy exited with code ${rc}. Nothing was published — the previous release is still serving.\n\n$(_deploy_release_details "$app" "$rel_after" "$branch_disp" "$secs")Release still live: ${rel_after:-?}\n\nLast lines of the deploy log:\n$(tail -n 30 "$lf" 2>/dev/null || echo '<log unreadable>')\n\nRoll back further: cipi deploy ${app} --rollback" \
+            "Deploy exited with code ${rc}. ${live_said}\n\n$(_deploy_release_details "$app" "$rel_after" "$branch_disp" "$secs")\n${live_label}: ${rel_after:-?}\n\nLast lines of the deploy log:\n$(tail -n 30 "$lf" 2>/dev/null || echo '<log unreadable>')\n\nRoll back further: cipi deploy ${app} --rollback" \
             deploy_fail
         return "$rc"
     fi
@@ -623,9 +704,16 @@ _deploy_run() {
 #     .env is the app's — QUEUE_CONNECTION is suggested, never written.
 # Never for an app where `cipi worker horizon disable` was run (horizon_auto),
 # nor where cipi.yml or `cipi worker horizon enable` already decided.
-# Prints "enable", "workers", "env:<value>" or nothing: what there is to do.
+#
+# "No worker is configured" is read in Cipi's file of the app. Horizon run by
+# a Supervisor program written by hand in another file was not seen, and
+# Cipi's was started next to it: two Horizon on the same queues, one of them
+# on whatever release it was started on. With one of those the state is
+# "stray:<program>", nothing is switched on, and the deploy says what to do.
+# Prints "enable", "workers", "stray:<program>", "env:<value>" or nothing:
+# what there is to do.
 deploy_horizon_state() {
-    local app="$1" home="/home/$1" conf="/etc/supervisor/conf.d/$1.conf" envtext qc
+    local app="$1" home="/home/$1" conf="/etc/supervisor/conf.d/$1.conf" envtext qc sp sf su sc
     [[ "$(app_get "$app" custom)" == "true" ]] && return 0
     [[ "$(app_get "$app" horizon)" == "true" ]] && return 0
     [[ "$(app_get "$app" horizon_auto)" == "off" ]] && return 0
@@ -634,6 +722,9 @@ deploy_horizon_state() {
     if grep -qsE '^\[program:.*-worker-' "$conf" 2>/dev/null; then
         echo "workers"; return 0
     fi
+    while IFS=$'\t' read -r sp sf su sc; do
+        if [[ "$sc" == *"artisan horizon"* ]]; then echo "stray:${sp}"; return 0; fi
+    done < <(supervisor_stray_programs "$app")
     envtext=$(app_read "$app" "${home}/shared/.env") || envtext=""
     qc=$(grep -m1 '^QUEUE_CONNECTION=' <<< "$envtext" | cut -d= -f2- | tr -d "\"' \r" || true)
     if [[ "$qc" == "redis" ]]; then echo "enable"; else echo "env:${qc:-unset}"; fi
@@ -657,6 +748,15 @@ _deploy_horizon_detect() {
     app_set "$app" horizon_hint "$state"
     if [[ "$state" == "workers" ]]; then
         info "laravel/horizon is installed and '${app}' runs queue:work workers. To hand its queues to Horizon instead: cipi worker horizon enable ${app}"
+    elif [[ "$state" == stray:* ]]; then
+        local sp sf su sc
+        while IFS=$'\t' read -r sp sf su sc; do
+            [[ "$sp" == "${state#stray:}" ]] || continue
+            warn "Horizon of '${app}' is run by '${sp}', a Supervisor program that is not Cipi's (${sf}, as ${su}): no deploy restarts it, so it keeps the release it was started on."
+            echo -e "  Cipi's own is not started next to it. To hand Horizon to Cipi — restarted at every deploy, as '${app}':"
+            echo -e "    ${CYAN}$(supervisor_stray_remove_cmd "$sp" "$sf")${NC}"
+            echo -e "    ${CYAN}cipi worker horizon enable ${app}${NC}"
+        done < <(supervisor_stray_programs "$app")
     else
         info "laravel/horizon is installed, but QUEUE_CONNECTION is '${state#env:}': Horizon works on Redis queues."
         echo -e "  Set it in the app's .env, then enable Horizon:"

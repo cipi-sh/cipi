@@ -10,6 +10,15 @@
 set -euo pipefail
 {
 
+# Started from a folder that is no longer there — a release a deploy cleaned
+# up, or one removed by hand, under the shell that typed the command. Through
+# sudo there is no $PWD to fall back on, and bash then says "job-working-
+# directory: error retrieving current directory: getcwd: cannot access parent
+# directories" before every pipeline it runs: hundreds of lines over a
+# deploy, and nothing to do with what the command was doing. A path given
+# relative to a folder that is gone could not have been found anyway.
+pwd -P >/dev/null 2>&1 || cd / 2>/dev/null || true
+
 readonly CIPI_LIB="/opt/cipi/lib"
 readonly CIPI_CONFIG="/etc/cipi"
 readonly CIPI_VERSION="$(tr -d '[:space:]' < "${CIPI_CONFIG}/version" 2>/dev/null || echo "unknown")"

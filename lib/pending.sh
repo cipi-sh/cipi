@@ -21,6 +21,7 @@
 #   - PHP extensions that were installed with PECL (deprecated by the PHP
 #     project in favour of PIE; nothing updates them)
 #   - apps that still share one Valkey instance and one password
+#   - an app run by a Supervisor program that is not Cipi's, as root
 #   - Ubuntu's security updates not automatic; logrotate refusing a Cipi rule
 #
 #   cipi pending [--json]     the list
@@ -370,6 +371,29 @@ _pending_horizon() {
         "cipi worker horizon enable <app>   (the next cipi deploy <app> does it by itself)"
 }
 
+# ── an app run by something that is not Cipi's, and not as itself ──
+# A Supervisor program written by hand outside Cipi's file of the app, run as
+# root or as another user (supervisor_stray_programs, common.sh): no deploy
+# restarts it, and what it writes in the app its user cannot delete — the
+# cleanup of old releases then fails at every deploy. One run as the app's
+# own user breaks nothing and is the app's business: `cipi worker list`
+# shows it, this list does not.
+_pending_stray_programs() {
+    [[ -f "${CIPI_CONFIG}/apps.json" ]] || return 0
+    declare -f supervisor_stray_programs >/dev/null || return 0
+    local app prog file user cmd
+    while IFS= read -r app; do
+        [[ -n "$app" ]] || continue
+        while IFS=$'\t' read -r prog file user cmd; do
+            [[ -n "$prog" && "$user" != "$app" ]] || continue
+            _pending_add warning "stray-program-${app}-${prog}" \
+                "Supervisor runs '${prog}' for the app '${app}' as ${user}, from ${file}, which is not one of Cipi's (${cmd:0:120}): no deploy restarts it, and what it writes in the app is ${user}'s — old releases cannot be removed, and deploys fail on their cleanup" \
+                "$(supervisor_stray_remove_cmd "$prog" "$file")   (then: cipi app fix-permissions ${app})"
+        done < <(supervisor_stray_programs "$app")
+    done < <(vault_read apps.json 2>/dev/null | jq -r 'keys[]' 2>/dev/null || true)
+    return 0
+}
+
 # ── the rest ─────────────────────────────────────────────────
 _pending_unattended() {
     command -v apt-config >/dev/null 2>&1 || return 0
@@ -403,6 +427,7 @@ pending_collect() {
     _pending_pecl
     _pending_valkey
     _pending_horizon
+    _pending_stray_programs
     _pending_unattended
     _pending_logrotate
     _pending_cache_write

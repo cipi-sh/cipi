@@ -2045,6 +2045,59 @@ _supervisor_remove_program() {
     return 0
 }
 
+# Supervisor programs that run something of an app and are not Cipi's.
+#
+# Cipi keeps an app's programs in /etc/supervisor/conf.d/<app>.conf (and
+# <app>-node.conf), each one run as the app's user. A program written by hand
+# in another file — Horizon's documentation has one to copy — is known to no
+# command of Cipi:
+#   - no deploy restarts it, so it goes on running the release it was started
+#     on, whatever `current` says since;
+#   - without a `user=` line Supervisor runs it as root, and what it writes in
+#     the app is root's: logs, compiled views, and the folder of a release
+#     that was removed, which comes back with its next log line. The app's
+#     user cannot delete any of it, and Deployer's cleanup of old releases
+#     fails at every deploy.
+# One line per program: <program> TAB <file> TAB <user> TAB <command>.
+supervisor_stray_programs() {   # <app>
+    local app="${1:-}" dir="${CIPI_SUPERVISOR_CONF_DIR:-/etc/supervisor/conf.d}" f
+    [[ "$app" =~ ^[a-z][a-z0-9]{2,31}$ ]] || return 0
+    # Only the files that name the app's home are read: one grep for an app,
+    # whatever the number of files (`cipi pending` asks for every app).
+    while IFS= read -r f; do
+        [[ -f "$f" ]] || continue
+        case "${f##*/}" in "${app}.conf"|"${app}-node.conf") continue ;; esac
+        awk -v home="/home/${app}/" -v file="$f" '
+            function value(line) { sub(/^[^=]*=[[:space:]]*/, "", line); sub(/[[:space:]]+$/, "", line); return line }
+            function flush() {
+                if (prog != "" && (index(cmd, home) || index(dir, home)))
+                    printf "%s\t%s\t%s\t%s\n", prog, file, (user == "" ? "root" : user), cmd
+                prog = ""; cmd = ""; user = ""; dir = ""
+            }
+            /^[[:space:]]*\[/ { flush() }
+            /^[[:space:]]*\[program:[^]]+\]/ { prog = $0; sub(/^[[:space:]]*\[program:/, "", prog); sub(/\].*$/, "", prog); next }
+            prog == "" { next }
+            /^[[:space:]]*command[[:space:]]*=/   { cmd = value($0) }
+            /^[[:space:]]*user[[:space:]]*=/      { user = value($0) }
+            /^[[:space:]]*directory[[:space:]]*=/ { dir = value($0) }
+            END { flush() }' "$f" 2>/dev/null || true
+    done < <(grep -lsF -- "/home/${app}/" "$dir"/*.conf 2>/dev/null || true)
+    return 0
+}
+
+# What to run to be rid of one of them, for the messages that name it.
+# `supervisorctl update` stops the programs whose file is gone: Horizon and a
+# queue worker finish the job in hand first.
+supervisor_stray_remove_cmd() {   # <program> <file>
+    local n
+    n=$(grep -cE '^[[:space:]]*\[(program|group|eventlistener|fcgi-program):' "$2" 2>/dev/null || true)
+    if [[ "${n:-0}" -le 1 ]]; then
+        echo "rm ${2} && supervisorctl reread && supervisorctl update"
+    else
+        echo "take the [program:${1}] block out of ${2}, then: supervisorctl reread && supervisorctl update"
+    fi
+}
+
 # Validate node build command (fail-closed). Allows npm/npx/yarn/pnpm/bun/node only.
 _validate_node_build_cmd() {
     local cmd="$1"

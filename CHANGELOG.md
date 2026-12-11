@@ -8,6 +8,8 @@ All notable changes to Cipi are documented in this file.
 
 **A command that had done its work, or had not started it, said "Stopped unexpectedly"** ([#630](https://github.com/cipi-sh/cipi/issues/630), [#631](https://github.com/cipi-sh/cipi/issues/631)): `cipi monitor set disk` with thresholds in the right order, and `cipi php entry <app> <file>` on a custom app served from `htdocs` itself. Both reported by [donniewr](https://github.com/donniewr), each with its cause and its fix, and with the remark that they are one fault. They are, and it was in more places: **the server-wide `cipi ini list`, `get`, `set`, `unset` and `reset` stopped on every server without PHP 8.6**, and so did `cipi service status php` and `restart php`, `cipi node upgrade` without `--restart`, and `cipi app edit <app> --branch=…` for a Laravel app whose webhook is cipi/agent's. Nothing to migrate, nothing to change on a server.
 
+**A deploy whose release is live is no longer reported as failed because an old release could not be removed**, and Cipi names what keeps it from being removed: a Supervisor program that is not its own, running the app as root. From the report of a server where every deploy ended in `rm: cannot remove '/home/<app>/releases/74/storage/logs/laravel-….log': Permission denied`.
+
 ### Fixed
 
 `[[ test ]] && command` is false when the test is, and that is the status of whatever it is the last command of. In three places that ends cipi, which runs under `set -e`: a function that was only called, a `$(…)` assigned on a line of its own (an assignment takes the status of its last command substitution), and a sourced file. Each of these was one of the three, and is now an `if` or a `[[ not ]] || command`.
@@ -43,8 +45,39 @@ All notable changes to Cipi are documented in this file.
 - **`cipi zt tcp add <name>`** with a name that is neither a service nor a port stopped before its own answer, `Unknown service '<name>': mysql, mariadb, pgsql, redis, valkey or a port number`.
 - Smaller ones, with no report behind them: `cipi ssh list` and `remove` with a session key `ssh-keygen` cannot read; `_crowdsec_nginx_files`, read in a pipeline, could make "does nginx set the real IP" answer no under `pipefail` when the last path it lists is not a file; the plan of `node:` in cipi.yml; and the last line of `common.sh` and `aws.sh`, `[[ -f <optional file> ]] && source it`, which made the whole file fail to load without that file.
 
+### Fixed — a release live, a cleanup refused
+
+What was on that server: Horizon set up by hand before Cipi ran it — the example of Horizon's documentation in `/etc/supervisor/conf.d/horizon.conf`, without its `user=` line, so as root. No version of Cipi wrote that file: an app's programs are in `/etc/supervisor/conf.d/<app>.conf`, each named `<app>-…` and run as the app's user. No deploy restarted it, so it kept running the release it had been started on, and wrote there as root: compiled views in `shared/storage`, and — once that release was removed — its folder again, with the next line of its log. The app's user cannot delete root's files, so Deployer's cleanup of old releases, the step after the switch, failed at every deploy; `rm -rf` by hand, and the folder was back before the next one.
+
+- **Such a deploy was reported as failed.** "Deploy failed (exit 1)", and by mail "Nothing was published — the previous release is still serving", of a release that was serving, with the workers restarted on it. What follows a deploy did not run — `cipi.yml`, the post-deploy steps, the healthcheck and its automatic rollback, Lambda — and a push stopped deploying that commit ("automatic deploys paused"). A run whose release is live and whose one failure is `deploy:cleanup` is now a deploy that went through, with a warning: `cipi deploy` exits 0, a push is not paused, the log says `old releases not removed (74)` and `deploy OK`, and the notification is the one of a deploy that succeeded, with a line `Old releases: NOT removed (74)`. From a shell, the panel, the API or a push.
+- **Nothing said why.** `cipi deploy` now does, under "Deploy completed":
+
+  ```
+  [WARN] The release is live, but Deployer could not remove the old release 74: files in it are root's, not shop's.
+    Something that does not run as 'shop' writes in the app. Until it stops they come back, and every deploy ends this way.
+    Supervisor runs 'horizon' as root from /etc/supervisor/conf.d/horizon.conf, which is not one of Cipi's:
+        php /home/shop/current/artisan horizon
+    No deploy restarts it: it still runs the release it was started on. To be rid of it:
+        rm /etc/supervisor/conf.d/horizon.conf && supervisorctl reread && supervisorctl update
+    Then, to remove what was left and give the app its files back:
+        rm -rf /home/shop/releases/74 && cipi app fix-permissions shop
+  ```
+
+  With no such program, it says so and gives the `ps` line that shows what runs in the app and is not its user's.
+- **Cipi had started a second Horizon next to that one.** Since 5.9.0 `cipi deploy` switches Horizon on when `laravel/horizon` is installed, the queues are on Redis and "no worker is configured" — read in Cipi's own file of the app, where a program written by hand elsewhere does not show. Two Horizon on the same queues, one of them root's and on an old release. With such a program the deploy now starts nothing and says which it is, once, with the two commands that hand Horizon to Cipi (`rm … && supervisorctl reread && supervisorctl update`, then `cipi worker horizon enable <app>`). An app where both already run is in `cipi pending`, below.
+- **A failure after the switch that is not the cleanup** (the workers' restart) is still a failed deploy, and no longer says "Nothing was published": "Release 86 is live all the same: Deployer stopped after the switch", and the mail says "Release live: 86".
+- **`job-working-directory: error retrieving current directory: getcwd: cannot access parent directories: No such file or directory`**, once before every pipeline — hundreds of lines over a deploy — when `cipi` was started from a folder that is no longer there: a release a deploy cleaned up, or one removed by hand, under the shell that typed the command. Through `sudo` bash has no `$PWD` to fall back on. `cipi` moves to `/` when its folder is gone; the one `shell-init:` line bash prints as it starts is bash's.
+- **In the mails of a deploy**, "Previous release:" and "Release still live:" were glued to the end of the line before them (`…/deploy.logPrevious release: 83`).
+
+### Added
+
+- **`cipi pending`** lists a Supervisor program that runs something of an app from a file that is not Cipi's, as root or as another user: which, from which file, its command, and what to run. So does its daily mail, and the panel where it shows what is pending. One run as the app's own user breaks nothing and is not listed.
+- **`cipi worker list <app>`** shows them all under its table, as "Not Cipi's", each with the user it runs as.
+
 ### Notes
 
+- **On a server in that state**: remove the program first (`cipi pending` gives the command; `supervisorctl update` stops it, after the job in hand), then what it left — `rm -rf` of the releases the deploy names, `cipi app fix-permissions <app>` — and deploy. In the other order the folder is back before the deploy.
+- **`tests/verify-deploy-cleanup-refused.sh`** (55 checks; 37 fail on the commit before). `cipi deploy`, `cipi pending`, `cipi worker list` and `cipi-app-deploy` (the deploy of a push) run for real on a copy of `cipi` and `lib/` whose system paths are a folder, with a stand-in for `sudo` and one for Deployer that prints the tasks of a deploy, makes a release current and ends as each case asks: through, refused on its cleanup (one release, two, with and without the program), failed after the switch, failed before it. As root the app is the user `nobody`, so that "whose the files are" is asked of files that really are root's.
 - **`tests/verify-false-test-last-command.sh`** (58 checks; 29 fail on 5.32.0). The commands of the two reports run for real — `cipi monitor set disk`, `cipi php entry`, and with them `cipi ini list|get`, `cipi service status php` and `cipi zt tcp add` — on a copy of `cipi` and `lib/` whose `/etc`, `/home`, `/opt` and `/var/log` are a folder; the other functions are called the way cipi calls them, under `set -euo pipefail`. Then every script of `lib/`, `scripts/`, `cipi` and `setup.sh` is read, as `bash --pretty-print` prints it (nothing is run), and the test fails if a function that is called on a line of its own, a `$(…)` assigned on one, or a file ends in `[[ … ]] && command` or `(( … )) && command`. It does not see a command that is not a test before the `&&` (`systemd_unit_exists … && echo`, the one of `cipi service`), and it leaves alone the functions that are only ever asked — `if valkey_has_instance`, `x=$(_pkg_up_current) || x=""` — where the status is the answer.
 - **Not run on a real server.**
 

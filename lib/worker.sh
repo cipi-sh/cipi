@@ -242,7 +242,7 @@ _worker_list() {
     local app="${1:-}"; [[ -z "$app" ]] && { error "Usage: cipi worker list <app>"; exit 1; }
     app_exists "$app" || { error "Not found"; exit 1; }
     local conf="/etc/supervisor/conf.d/${app}.conf"
-    [[ ! -f "$conf" ]] && { info "No workers"; return; }
+    [[ ! -f "$conf" ]] && { info "No workers"; _worker_stray_note "$app"; return 0; }
     echo -e "\n${BOLD}Workers for '${app}'${NC}"
     if [[ "$(app_get "$app" horizon)" == "true" ]]; then
         echo -e "  ${CYAN}Mode: Horizon${NC}"
@@ -269,6 +269,25 @@ _worker_list() {
     done < <(grep "^\[program:" "$conf" | sed 's/\[program://;s/\]//')
     tbl_print
     echo ""
+    _worker_stray_note "$app"
+}
+
+# What Supervisor runs for the app from a file that is not Cipi's
+# (supervisor_stray_programs, common.sh): not in the table above, because no
+# command here starts, stops or restarts it — and no deploy does.
+_worker_stray_note() {   # <app>
+    local app="$1" prog file user cmd
+    while IFS=$'\t' read -r prog file user cmd; do
+        [[ -n "$prog" ]] || continue
+        warn "Not Cipi's: Supervisor also runs '${prog}' for this app, as ${user}, from ${file}"
+        echo -e "    ${DIM}${cmd}${NC}"
+        if [[ "$user" != "$app" ]]; then
+            echo -e "    No deploy restarts it, and what it writes in the app is ${user}'s. To be rid of it: ${CYAN}$(supervisor_stray_remove_cmd "$prog" "$file")${NC}"
+        else
+            echo -e "    No deploy restarts it: it keeps running the release it was started on."
+        fi
+    done < <(supervisor_stray_programs "$app")
+    return 0
 }
 
 _worker_remove() {

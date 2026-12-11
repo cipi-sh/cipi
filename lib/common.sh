@@ -1733,7 +1733,10 @@ _update_apps_public() {
             runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports, node_shared_dirs, shared_dirs, node_switch,
             framework,
             preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on"),
-            aws: ((.aws // null) | if . == null then null else {user, key_id, mail, storage} end),
+            aws: ((.aws // null) | if . == null then null else {user, key_id, mail, storage,
+                    database: ((.database // null) | if . == null then null else del(.password) end),
+                    cache: ((.cache // null) | if . == null then null else del(.password) end),
+                    queues} end),
             serverless: ((.serverless // null) | if . == null then null else
                 {mode, memory, timeout, concurrency, routes, version, release, deployed_at,
                  primary: ((.primary // null) | if . == null then null else
@@ -3407,14 +3410,23 @@ _supervisor_log_ready() {   # <app> <log file name>
     app_log_links "$1" "$2"
 }
 
+# The connection a Laravel worker reads its queue from: sqs when the queue is
+# on SQS (cipi aws queues), database otherwise.
+_worker_queue_connection() {   # <app> <queue>
+    vault_read apps.json 2>/dev/null | jq -r --arg a "$1" --arg q "$2" '
+        if ((.[$a].aws.queues.attached // false) and ((.[$a].aws.queues.names // []) | index($q)) != null)
+        then "sqs" else "database" end' 2>/dev/null || echo database
+}
+
 _create_supervisor_worker() {
-    local app="$1" v="$2" queue="${3:-default}" procs="${4:-}" tries="${5:-3}" timeout="${6:-3600}"
+    local app="$1" v="$2" queue="${3:-default}" procs="${4:-}" tries="${5:-3}" timeout="${6:-3600}" conn
     [[ -z "$procs" ]] && procs=$(_app_limit "$app" worker_procs 1 20)
+    conn=$(_worker_queue_connection "$app" "$queue"); [[ "$conn" == sqs ]] || conn=database
     _supervisor_log_ready "$app" "worker-${queue}.log"
     cat >> "/etc/supervisor/conf.d/${app}.conf" <<EOF
 [program:${app}-worker-${queue}]
 process_name=%(program_name)s_%(process_num)02d
-command=/usr/bin/php${v} /home/${app}/current/artisan queue:work database --sleep=3 --tries=${tries} --max-time=${timeout} --queue=${queue}
+command=/usr/bin/php${v} /home/${app}/current/artisan queue:work ${conn} --sleep=3 --tries=${tries} --max-time=${timeout} --queue=${queue}
 autostart=true
 autorestart=true
 startretries=5

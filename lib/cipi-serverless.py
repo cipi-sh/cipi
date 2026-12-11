@@ -195,9 +195,17 @@ SKIP_DIRS = {".git", "node_modules", "tests", ".github", ".idea", ".vscode", ".c
 
 def cmd_package(argv):
     src, out = argv[0], argv[1]
-    exts = []
-    if len(argv) > 3 and argv[2] == "--ext":
-        exts = [e for e in argv[3].split(",") if e]
+    exts, ca = [], None
+    rest = argv[2:]
+    while rest:
+        if rest[0] == "--ext" and len(rest) > 1:
+            exts = [e for e in rest[1].split(",") if e]
+            rest = rest[2:]
+        elif rest[0] == "--ca" and len(rest) > 2:
+            ca = (rest[1], rest[2])     # a file of the server, the name it takes in the package
+            rest = rest[3:]
+        else:
+            raise SystemExit("package: unknown option %s" % rest[0])
     src = os.path.realpath(src)
     files = total = 0
     links = []
@@ -251,6 +259,14 @@ def cmd_package(argv):
             z.writestr(zi, ini)
             files += 1
             total += len(ini)
+        if ca:
+            with open(ca[0], "rb") as f:
+                pem = f.read()
+            zi = zipfile.ZipInfo(ca[1], date_time=(1980, 1, 1, 0, 0, 0))
+            zi.external_attr = (stat.S_IFREG | 0o644) << 16
+            z.writestr(zi, pem)
+            files += 1
+            total += len(pem)
     os.replace(tmp, out)
     json.dump({"files": files, "bytes": total, "zip_bytes": os.path.getsize(out),
                "symlinks_skipped": links[:20], "symlinks_count": len(links)}, sys.stdout)

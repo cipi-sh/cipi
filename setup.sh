@@ -1785,7 +1785,8 @@ CRONEOF
     # and lib/pending.sh write (autoupdate_cron_write, pending_cron_write).
     cat > /etc/cron.d/cipi-autoupdate <<'EOF'
 # Cipi — nightly patch updates of nginx, MariaDB, PostgreSQL, Valkey, Node.js,
-# Composer and FrankenPHP (cipi autoupdate). Per component: cipi autoupdate off <name>.
+# Composer, FrankenPHP, CrowdSec, cloudflared, Tailscale and NetBird
+# (cipi autoupdate). Per component: cipi autoupdate off <name>.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 20 4 * * * root /usr/local/bin/cipi-cron-notify autoupdate /usr/local/bin/cipi autoupdate run >> /var/log/cipi/autoupdate.log 2>&1
 EOF

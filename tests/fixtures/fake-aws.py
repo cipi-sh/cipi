@@ -3,12 +3,15 @@
 tests/verify-serverless-flow.sh.
 
 Answers the IAM, SES (sesv2), S3 (s3api, s3) and STS calls lib/aws.sh makes,
-and the EC2, Lambda, SSM, CloudWatch Logs, API Gateway, ACM and CloudFront
-calls lib/serverless.sh makes, keeping its state in $FAKE_AWS_STATE/state.json
+the EC2, Lambda, SSM, CloudWatch Logs, API Gateway, ACM and CloudFront calls
+lib/serverless.sh makes, and the RDS, ElastiCache and SQS calls of
+lib/aws-data.sh (tests/verify-aws-data-flow.sh), keeping its state in $FAKE_AWS_STATE/state.json
 and every call, one JSON line each, in $FAKE_AWS_STATE/calls.log. Errors go to
 stderr with exit 254, as the real CLI does.
 
 $FAKE_AWS_STATE/lambda-mode: ok (default) | 500 | error — how the functions answer.
+$FAKE_AWS_STATE/ready-after: how many describes a new RDS or ElastiCache
+instance answers "creating" before "available" (default 1).
 """
 import json
 import os
@@ -30,7 +33,8 @@ def load():
 
 def ensure(s):
     for k in ("roles", "functions", "params", "groups", "sgs", "subnets", "rtbs", "ngws", "eips",
-              "apis", "certs", "cf_functions", "oacs", "dists", "policies_read"):
+              "apis", "certs", "cf_functions", "oacs", "dists", "policies_read",
+              "dbs", "db_subnet_groups", "snapshots", "caches", "cache_subnet_groups", "ec_users", "ec_groups", "queues"):
         s.setdefault(k, {})
     s.setdefault("instance", {"id": "i-0abc", "sgs": ["sg-base"], "srcdst": True})
     s.setdefault("seq", 0)
@@ -224,6 +228,22 @@ if svc == "ec2":
         out({"Vpcs": [{"VpcId": "vpc-1", "CidrBlockAssociationSet": [{"CidrBlock": "172.31.0.0/16", "CidrBlockState": {"State": "associated"}}]}]})
     if op == "describe-subnets":
         out({"Subnets": [{"CidrBlock": "172.31.0.0/20"}, {"CidrBlock": "172.31.16.0/20"}] + [{"CidrBlock": v["cidr"]} for v in s["subnets"].values()]})
+    if op == "describe-availability-zones":
+        out({"AvailabilityZones": [{"ZoneName": z, "ZoneType": "availability-zone", "State": "available"}
+                                   for z in ("eu-south-1a", "eu-south-1b", "eu-south-1c")]})
+    if op == "describe-security-groups" and "--group-ids" in opts:
+        g = s["sgs"].get(opt("--group-ids"))
+        if g is None:
+            fail("InvalidGroup.NotFound", opt("--group-ids"))
+        out({"SecurityGroups": [{"GroupId": opt("--group-ids"), "IpPermissions": [p for perm in g["ingress"] for p in perm]}]})
+    if op == "revoke-security-group-ingress":
+        g = s["sgs"][opt("--group-id")]
+        perm = jopt("--ip-permissions")
+        key = [(p["FromPort"], r["CidrIp"]) for p in perm for r in p.get("IpRanges", [])]
+        g["ingress"] = [x for x in g["ingress"]
+                        if not any((p.get("FromPort"), r.get("CidrIp")) in key for p in x for r in p.get("IpRanges", []))]
+        save(s)
+        out({"Return": True})
     if op == "describe-security-groups":
         name = [f.split("Values=")[1] for f in opts_after("--filters") if f.startswith("Name=group-name")]
         hit = [k for k, v in s["sgs"].items() if name and v["name"] == name[0]]
@@ -236,7 +256,10 @@ if svc == "ec2":
     if op == "authorize-security-group-ingress":
         g = s["sgs"][opt("--group-id")]
         perm = jopt("--ip-permissions")
-        if perm in g["ingress"]:
+        if perm in g["ingress"] or any(
+                (p.get("FromPort"), r.get("CidrIp")) == (q.get("FromPort"), t.get("CidrIp"))
+                for x in g["ingress"] for q in x for t in q.get("IpRanges", [])
+                for p in perm for r in p.get("IpRanges", []) if r.get("CidrIp")):
             fail("InvalidPermission.Duplicate", "the specified rule already exists")
         g["ingress"].append(perm)
         save(s)
@@ -645,5 +668,210 @@ if svc == "cloudfront":
         d.setdefault("invalidations", []).append(opts_after("--paths"))
         save(s)
         out({"Invalidation": {"Id": "I1"}})
+
+
+def tags_kv(vals):
+    return {d["Key"]: d["Value"] for d in (dict(x.split("=", 1) for x in t.split(",")) for t in vals)}
+
+
+def ready(obj):
+    """creating for the first describes, then available."""
+    if obj.get("status") != "available":
+        obj["polls"] = obj.get("polls", 0) + 1
+        try:
+            n = int(open(os.path.join(STATE_DIR, "ready-after")).read().strip())
+        except (OSError, ValueError):
+            n = 1
+        if obj["polls"] > n:
+            obj["status"] = "available"
+        save(s)
+    return obj["status"]
+
+
+if svc == "rds":
+    if op == "describe-db-engine-versions":
+        vers = {"mariadb": ["10.11.10", "11.4.4", "11.4.5", "11.8.1"], "mysql": ["8.0.40", "8.0.41", "8.4.4"],
+                "postgres": ["15.10", "16.6", "16.8", "17.4"]}[opt("--engine")]
+        out({"DBEngineVersions": [{"Engine": opt("--engine"), "EngineVersion": v} for v in vers]})
+    if op == "describe-db-subnet-groups":
+        n = opt("--db-subnet-group-name")
+        if n not in s["db_subnet_groups"]:
+            fail("DBSubnetGroupNotFoundFault", n)
+        out({"DBSubnetGroups": [dict(name=n, **s["db_subnet_groups"][n])]})
+    if op == "create-db-subnet-group":
+        s["db_subnet_groups"][opt("--db-subnet-group-name")] = {"subnets": opts_after("--subnet-ids"), "tags": tags_kv(opts_after("--tags"))}
+        save(s)
+        out({"DBSubnetGroup": {"DBSubnetGroupName": opt("--db-subnet-group-name")}})
+    if op == "delete-db-subnet-group":
+        if any(d["subnet_group"] == opt("--db-subnet-group-name") for d in s["dbs"].values()):
+            fail("InvalidDBSubnetGroupStateFault", "in use")
+        s["db_subnet_groups"].pop(opt("--db-subnet-group-name"), None)
+        save(s)
+        sys.exit(0)
+    i = opt("--db-instance-identifier")
+    if op == "create-db-instance":
+        if i in s["dbs"]:
+            fail("DBInstanceAlreadyExists", i)
+        s["dbs"][i] = {"engine": opt("--engine"), "version": opt("--engine-version"), "class": opt("--db-instance-class"),
+                       "storage": int(opt("--allocated-storage")), "max_storage": int(opt("--max-allocated-storage")),
+                       "master": opt("--master-username"), "password": opt("--master-user-password"),
+                       "subnet_group": opt("--db-subnet-group-name"), "sgs": opts_after("--vpc-security-group-ids"),
+                       "public": "--publicly-accessible" in opts, "encrypted": "--storage-encrypted" in opts,
+                       "protected": "--deletion-protection" in opts, "backups": int(opt("--backup-retention-period", "0")),
+                       "tags": tags_kv(opts_after("--tags")), "status": "creating"}
+        save(s)
+        out({"DBInstance": {"DBInstanceIdentifier": i, "DBInstanceStatus": "creating"}})
+    if op == "describe-db-instances":
+        if i not in s["dbs"]:
+            fail("DBInstanceNotFound", "DBInstance %s not found." % i)
+        d = s["dbs"][i]
+        st = ready(d)
+        port = 5432 if d["engine"] == "postgres" else 3306
+        out({"DBInstances": [{"DBInstanceIdentifier": i, "DBInstanceStatus": st,
+                              "Endpoint": {"Address": i + ".abc123.eu-south-1.rds.amazonaws.com", "Port": port} if st == "available" else None}]})
+    if op == "modify-db-instance":
+        if "--no-deletion-protection" in opts:
+            s["dbs"][i]["protected"] = False
+        save(s)
+        out({"DBInstance": {"DBInstanceIdentifier": i}})
+    if op == "delete-db-instance":
+        d = s["dbs"].get(i)
+        if d is None:
+            fail("DBInstanceNotFound", i)
+        if d["protected"]:
+            fail("InvalidParameterCombination", "Cannot delete protected DB Instance, please disable deletion protection and try again.")
+        snap = opt("--final-db-snapshot-identifier")
+        if not snap and "--skip-final-snapshot" not in opts:
+            fail("InvalidParameterCombination", "FinalDBSnapshotIdentifier is required")
+        if snap:
+            s["snapshots"][snap] = {"of": i}
+        del s["dbs"][i]
+        save(s)
+        out({"DBInstance": {"DBInstanceIdentifier": i, "DBInstanceStatus": "deleting"}})
+
+if svc == "elasticache":
+    if op == "describe-cache-subnet-groups":
+        n = opt("--cache-subnet-group-name")
+        if n not in s["cache_subnet_groups"]:
+            fail("CacheSubnetGroupNotFoundFault", n)
+        out({"CacheSubnetGroups": [{"CacheSubnetGroupName": n}]})
+    if op == "create-cache-subnet-group":
+        s["cache_subnet_groups"][opt("--cache-subnet-group-name")] = {"subnets": opts_after("--subnet-ids")}
+        save(s)
+        out({"CacheSubnetGroup": {"CacheSubnetGroupName": opt("--cache-subnet-group-name")}})
+    if op == "delete-cache-subnet-group":
+        s["cache_subnet_groups"].pop(opt("--cache-subnet-group-name"), None)
+        save(s)
+        sys.exit(0)
+    if op == "describe-users":
+        u = opt("--user-id")
+        if u not in s["ec_users"]:
+            fail("UserNotFound", u)
+        out({"Users": [dict(UserId=u, **s["ec_users"][u])]})
+    if op == "create-user":
+        u = opt("--user-id")
+        if u in s["ec_users"]:
+            fail("UserAlreadyExists", u)
+        if len(u) > 40:
+            fail("InvalidParameterValue", "UserId is longer than 40")
+        s["ec_users"][u] = {"UserName": opt("--user-name"), "AccessString": opt("--access-string"),
+                            "Passwords": opts_after("--passwords"), "NoPassword": "--no-password-required" in opts}
+        save(s)
+        out({"UserId": u})
+    if op == "modify-user":
+        u = s["ec_users"][opt("--user-id")]
+        if opt("--access-string"):
+            u["AccessString"] = opt("--access-string")
+        if "--passwords" in opts:
+            u["Passwords"] = opts_after("--passwords")
+        save(s)
+        out({"UserId": opt("--user-id")})
+    if op == "delete-user":
+        u = opt("--user-id")
+        if any(u in g["UserIds"] for g in s["ec_groups"].values()):
+            fail("InvalidUserState", "the user is in a user group")
+        s["ec_users"].pop(u, None)
+        save(s)
+        sys.exit(0)
+    g = opt("--user-group-id")
+    if op == "describe-user-groups":
+        if g not in s["ec_groups"]:
+            fail("UserGroupNotFound", g)
+        out({"UserGroups": [{"UserGroupId": g, "Status": "active", "UserIds": s["ec_groups"][g]["UserIds"]}]})
+    if op == "create-user-group":
+        if g in s["ec_groups"]:
+            fail("UserGroupAlreadyExists", g)
+        users = opts_after("--user-ids")
+        if not any(s["ec_users"].get(u, {}).get("UserName") == "default" for u in users):
+            fail("DefaultUserRequired", "A user group must contain a user named default")
+        s["ec_groups"][g] = {"UserIds": users}
+        save(s)
+        out({"UserGroupId": g})
+    if op == "modify-user-group":
+        grp = s["ec_groups"][g]
+        for u in opts_after("--user-ids-to-add"):
+            if u not in s["ec_users"]:
+                fail("UserNotFound", u)
+            grp["UserIds"].append(u)
+        for u in opts_after("--user-ids-to-remove"):
+            grp["UserIds"] = [x for x in grp["UserIds"] if x != u]
+        save(s)
+        out({"UserGroupId": g})
+    if op == "delete-user-group":
+        if any(g in c["user_groups"] for c in s["caches"].values()):
+            fail("InvalidUserGroupState", "in use")
+        s["ec_groups"].pop(g, None)
+        save(s)
+        sys.exit(0)
+    r = opt("--replication-group-id")
+    if op == "create-replication-group":
+        if r in s["caches"]:
+            fail("ReplicationGroupAlreadyExists", r)
+        if len(r) > 40:
+            fail("InvalidParameterValue", "ReplicationGroupId is longer than 40")
+        s["caches"][r] = {"engine": opt("--engine"), "type": opt("--cache-node-type"), "nodes": int(opt("--num-cache-clusters")),
+                          "subnet_group": opt("--cache-subnet-group-name"), "sgs": opts_after("--security-group-ids"),
+                          "tls": "--transit-encryption-enabled" in opts, "at_rest": "--at-rest-encryption-enabled" in opts,
+                          "user_groups": opts_after("--user-group-ids"), "tags": tags_kv(opts_after("--tags")), "status": "creating"}
+        save(s)
+        out({"ReplicationGroup": {"ReplicationGroupId": r, "Status": "creating"}})
+    if op == "describe-replication-groups":
+        if r not in s["caches"]:
+            fail("ReplicationGroupNotFoundFault", r)
+        c = s["caches"][r]
+        st = ready(c)
+        out({"ReplicationGroups": [{"ReplicationGroupId": r, "Status": st, "EngineVersion": "8.0.1",
+                                    "NodeGroups": [{"PrimaryEndpoint": {"Address": "master." + r + ".abc123.euw1.cache.amazonaws.com", "Port": 6379}}]}]})
+    if op == "delete-replication-group":
+        s["caches"].pop(r, None)
+        save(s)
+        out({"ReplicationGroup": {"ReplicationGroupId": r, "Status": "deleting"}})
+
+if svc == "sqs":
+    def qname(url):
+        return url.rsplit("/", 1)[-1]
+    if op == "create-queue":
+        n = opt("--queue-name")
+        q = s["queues"].setdefault(n, {"attributes": {}, "tags": {}, "messages": 0})
+        q["attributes"].update(jopt("--attributes", {}) if (opt("--attributes") or "").startswith("{") else
+                               dict(a.split("=", 1) for a in opts_after("--attributes")))
+        q["tags"].update(jopt("--tags", {}))
+        save(s)
+        out({"QueueUrl": "https://sqs.eu-south-1.amazonaws.com/123456789012/" + n})
+    n = qname(opt("--queue-url", ""))
+    if n not in s["queues"]:
+        fail("AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.")
+    if op == "set-queue-attributes":
+        s["queues"][n]["attributes"].update(jopt("--attributes"))
+        save(s)
+        sys.exit(0)
+    if op == "get-queue-attributes":
+        out({"Attributes": {"ApproximateNumberOfMessages": str(s["queues"][n]["messages"]),
+                            "ApproximateNumberOfMessagesNotVisible": "0",
+                            "QueueArn": "arn:aws:sqs:eu-south-1:123456789012:" + n}})
+    if op == "delete-queue":
+        del s["queues"][n]
+        save(s)
+        sys.exit(0)
 
 fail("FakeUnsupported", " ".join(rest))

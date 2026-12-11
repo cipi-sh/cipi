@@ -701,7 +701,7 @@ EOF
 # what would stop `cipi crowdsec enable` (its RAM and real_ip checks).
 _firewall_cs_json() {
     local installed=false running=false bouncer="not installed" unit mode="" rescue="stopped" port=""
-    local allow='[]' decisions='[]' raw avail="0" blockers='[]'
+    local allow='[]' decisions='[]' raw avail="0" blockers='[]' recovery='[]' rescue_off=false console=false
     # shellcheck source=/dev/null
     source "${CIPI_LIB}/crowdsec.sh"
     _crowdsec_installed && installed=true
@@ -716,6 +716,16 @@ _firewall_cs_json() {
         systemctl is-active --quiet cipi-crowdsec-rescue 2>/dev/null && rescue="listening"
         port=$(_crowdsec_rescue_read_port 2>/dev/null) || port=""
     fi
+    # Left off by the operator (issue #627): said even before CrowdSec is
+    # installed, so a panel can show what enable will do; and the ways back
+    # after a ban other than the rescue.
+    if _crowdsec_rescue_is_off; then
+        rescue_off=true
+        [[ "$installed" == "true" ]] && { rescue="off"; port=""; }
+        [[ "$(jq -r '.console_access // false' "$CROWDSEC_RESCUE_OFF" 2>/dev/null)" == "true" ]] && console=true
+    fi
+    recovery=$(_crowdsec_recovery_paths 2>/dev/null | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {kind: .[0], detail: (.[1] // "")})' 2>/dev/null) || recovery='[]'
+    [[ -n "$recovery" ]] || recovery='[]'
     if [[ -s "$CROWDSEC_ALLOW_FILE" ]]; then
         allow=$(sed -e '/^[[:space:]]*$/d' -e '/^#/d' "$CROWDSEC_ALLOW_FILE" | jq -R -s -c 'split("\n") | map(select(length > 0))') || allow='[]'
     fi
@@ -739,9 +749,10 @@ _firewall_cs_json() {
     jq -n -c --argjson installed "$installed" --argjson running "$running" --arg bouncer "$bouncer" \
         --arg mode "$mode" --arg rescue "$rescue" --arg port "$port" --argjson allow "$allow" \
         --argjson decisions "$decisions" --arg avail "${avail:-0}" --arg need "$CROWDSEC_MIN_RAM_KB" \
-        --argjson blockers "$blockers" '
+        --argjson blockers "$blockers" --argjson recovery "$recovery" --argjson roff "$rescue_off" --argjson console "$console" '
         { installed: $installed, running: $running, bouncer: $bouncer, mode: $mode,
           rescue: $rescue, rescue_port: (if $port == "" then null else ($port | tonumber? // null) end),
+          rescue_off: $roff, rescue_console_access: $console, recovery: $recovery,
           allowlist: $allow, decisions: $decisions,
           ram_available_mb: (($avail | tonumber) / 1024 | floor), ram_required_mb: (($need | tonumber) / 1024 | floor),
           enable_blockers: $blockers }'

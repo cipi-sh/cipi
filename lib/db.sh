@@ -465,8 +465,29 @@ SQL
     esac
 }
 
+# The app whose database this is, when that app uses it on RDS (cipi aws
+# database): its dumps — backups among them — come from there, where its
+# data is. Nothing otherwise.
+_db_on_rds() {   # <engine> <name>
+    [[ -f "${CIPI_CONFIG}/apps.json" ]] || return 1
+    local a
+    a=$(vault_read apps.json 2>/dev/null | jq -r --arg n "$2" --arg e "$1" '
+        to_entries[] | select((.value.aws.database.attached // false) and (.value.aws.database.name // "") == $n
+            and (if $e == "pgsql" then (.value.aws.database.engine // "") == "postgres" else (.value.aws.database.engine // "") != "postgres" end))
+        | .key' 2>/dev/null | head -n1)
+    [[ -n "$a" ]] || return 1
+    printf '%s' "$a"
+}
+
+_db_dump_rds() {   # <app> <out> [excludes]
+    # shellcheck source=/dev/null
+    declare -f _awsd_db_dump >/dev/null 2>&1 || source "${CIPI_LIB}/aws.sh"
+    _awsd_db_dump "$@"
+}
+
 db_dump_database() {
-    local engine="$1" name="$2" outfile="$3"
+    local engine="$1" name="$2" outfile="$3" rds
+    if rds=$(_db_on_rds "$engine" "$name"); then _db_dump_rds "$rds" "$outfile"; return $?; fi
     case "$engine" in
         mariadb)
             local dbr; dbr=$(db_get_root_password mariadb)
@@ -556,7 +577,8 @@ db_list_tables() {
 # MariaDB's --ignore-table takes literal db.table names only, so the patterns
 # are expanded against the live table list first. pg_dump takes globs directly.
 db_dump_database_ex() {
-    local engine="$1" name="$2" outfile="$3" excludes="${4:-}"
+    local engine="$1" name="$2" outfile="$3" excludes="${4:-}" rds
+    if rds=$(_db_on_rds "$engine" "$name"); then _db_dump_rds "$rds" "$outfile" "$excludes"; return $?; fi
 
     [[ -z "$excludes" ]] && { db_dump_database "$engine" "$name" "$outfile"; return $?; }
 
@@ -716,7 +738,14 @@ _db_mysql_restore_filter() {   # <flavor of this server>  stdin → stdout
 # does not even uncompress must not count as restored either.
 db_restore_database() {
     local engine="$1" name="$2" file="$3"
-    local err rc=0 reader=""
+    local err rc=0 reader="" rds
+    if rds=$(_db_on_rds "$engine" "$name"); then
+        # shellcheck source=/dev/null
+        declare -f _awsd_db_restore_app >/dev/null 2>&1 || source "${CIPI_LIB}/aws.sh"
+        info "${name} is on RDS: the dump goes there"
+        _awsd_db_restore_app "$rds" "$file"
+        return $?
+    fi
     reader=$(db_dump_reader "$file")
     err=$(mktemp) || return 1
     case "$engine" in

@@ -80,7 +80,8 @@ grep -q 'local commands=".* frankenphp .*"' <<< "$gen" && grep -q 'limits jit de
 for t in frankenphp_upgrade frankenphp_available app_jit; do
     grep -q "^${t}|" "${LIB}/notifications.sh" && pass "notification trigger ${t}" || fail "trigger ${t}"
 done
-grep -q 'AUTOUPDATE_COMPONENTS="composer node frankenphp nginx valkey pgsql mariadb"' "${LIB}/autoupdate.sh" \
+# (5.32.0 adds CrowdSec, cloudflared, Tailscale and NetBird to the list.)
+grep -qE 'AUTOUPDATE_COMPONENTS="composer node frankenphp [a-z ]*nginx valkey pgsql mariadb"' "${LIB}/autoupdate.sh" \
     && pass "autoupdate has a frankenphp component" || fail "autoupdate component"
 
 # ── fake root, rewritten libs, stubs ─────────────────────────

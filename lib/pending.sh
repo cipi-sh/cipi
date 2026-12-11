@@ -16,6 +16,8 @@
 #   - a newer package of nginx / MariaDB / PostgreSQL / Valkey where the
 #     automatic update is off, or where its last run failed
 #   - Composer and Node.js below their security floors
+#   - CrowdSec, cloudflared, Tailscale or NetBird with an update waiting
+#     where their automatic update is off, or where its last run failed
 #   - PHP extensions that were installed with PECL (deprecated by the PHP
 #     project in favour of PIE; nothing updates them)
 #   - apps that still share one Valkey instance and one password
@@ -222,6 +224,41 @@ _pending_stack() {
     done
 }
 
+# ── CrowdSec, cloudflared, Tailscale, NetBird ────────────────
+# From their vendors' repositories (issue #628): a package waiting where the
+# automatic update is off, and an automatic update that failed — the tool
+# was put back on the version it had, so its fixes are still missing.
+_pending_vendor() {
+    local c label waiting first n state st ts note pkg
+    local -a pkgs
+    for c in crowdsec cloudflared tailscale netbird; do
+        autoupdate_installed "$c" || continue
+        label=$(_autoupdate_label "$c")
+        if autoupdate_enabled "$c"; then
+            state=$(autoupdate_state_get "$c")
+            read -r st ts note <<< "${state:-- 0}"
+            if [[ "$st" == "failed" ]]; then
+                _pending_add warning "autoupdate-${c}" \
+                    "The automatic update of ${label} failed on $(date -d "@${ts}" '+%Y-%m-%d' 2>/dev/null || echo '?') — it runs the version it had, without the newer fixes" \
+                    "cipi autoupdate run ${c}   (log: /var/log/cipi/autoupdate.log)"
+            fi
+            continue
+        fi
+        pkgs=()
+        for pkg in $(_autoupdate_vendor_pkgs "$c"); do
+            [[ -n "$(_autoupdate_pkg_version "$pkg")" ]] && pkgs+=("$pkg")
+        done
+        [[ ${#pkgs[@]} -gt 0 ]] || continue
+        waiting=$(_pending_apt_waiting "${pkgs[@]}")
+        [[ -n "$waiting" ]] || continue
+        n=$(wc -l <<< "$waiting")
+        first=$(head -n 1 <<< "$waiting")
+        _pending_add warning "vendor-${c}" \
+            "${label}: ${n} package update(s) waiting (${first}) — its automatic update is off" \
+            "cipi autoupdate run ${c}   (every night: cipi autoupdate on ${c})"
+    done
+}
+
 # ── Composer, Node.js ────────────────────────────────────────
 _pending_composer() {
     [[ -x /usr/local/bin/composer ]] || return 0
@@ -360,6 +397,7 @@ pending_collect() {
     _pending_frankenphp
     _pending_nginx
     _pending_stack
+    _pending_vendor
     _pending_composer
     _pending_node
     _pending_pecl

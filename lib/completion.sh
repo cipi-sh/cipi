@@ -108,7 +108,7 @@ _cipi_complete() {
         autoupdate|autoupdates)
             case $pos in
                 1) sub="status on off run" ;;
-                2) case "$w1" in on|off|run) sub="nginx mariadb pgsql valkey node composer frankenphp" ;; esac ;;
+                2) case "$w1" in on|off|run) sub="nginx mariadb pgsql valkey node composer frankenphp crowdsec cloudflared tailscale netbird" ;; esac ;;
             esac ;;
         reboot)
             case $pos in
@@ -121,18 +121,23 @@ _cipi_complete() {
             esac ;;
         aws)
             case $pos in
-                1) sub="policy install uninstall status doctor mail storage keys" ;;
+                1) sub="policy install uninstall status doctor mail storage database cache queues instances keys" ;;
                 2) case "$w1" in
-                       status|doctor|mail|storage|keys) sub="$(_cipi_apps)" ;;
+                       status|doctor|mail|storage|database|cache|queues|keys) sub="$(_cipi_apps)" ;;
+                       instances) sub="destroy --json" ;;
                    esac ;;
                 3) case "$w1" in
                        mail)    sub="on off status destroy" ;;
                        storage) sub="on off sync status destroy" ;;
+                       database|cache|queues) sub="on off status destroy" ;;
                        keys)    sub="rotate" ;;
                    esac ;;
                 4) case "$w1" in
                        mail)    sub="--domain= --force --confirm=" ;;
                        storage) sub="--public= --force --from= --to= --confirm=" ;;
+                       database) sub="--dedicated --class= --storage= --no-copy --replace --force --no-wait --yes --confirm= --json" ;;
+                       cache)   sub="--dedicated --class= --sessions --no-sessions --no-wait --confirm= --json" ;;
+                       queues)  sub="--names= --confirm= --json" ;;
                    esac ;;
             esac ;;
         serverless|lambda)
@@ -422,7 +427,8 @@ _cipi_complete() {
         crowdsec)
             case $pos in
                 1) sub="enable disable status allow unallow rescue" ;;
-                2) case "$w1" in rescue) sub="token rotate" ;; esac ;;
+                2) case "$w1" in rescue) sub="token rotate on off" ;; enable) sub="--allow= --no-rescue --rescue --console-access --force" ;; esac ;;
+                3) case "$w1 $w2" in "rescue off") sub="--console-access" ;; esac ;;
             esac ;;
 
         zt|zerotrust)

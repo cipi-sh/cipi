@@ -5,6 +5,15 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.32.0 adds `aws database`, `aws cache`, `aws queues` (RDS, ElastiCache, SQS
+# for an app: on, off, status) and `aws instances` (read-only). Deleting stays
+# the server's: `database *`, `cache *` and `queues *` reach `destroy`, which
+# the commands refuse from www-data, and `instances destroy` is not here.
+# It also adds `crowdsec rescue on|off` (issue #627): the rescue listener
+# left off — refused without another way back unless `--console-access`
+# says the provider's console is one — or turned on again. `rescue token`
+# and `rescue rotate` stay on the box: they print and mail the token.
+#
 # 5.31.0 adds `serverless` (Lambda for a Laravel app): `status`, `doctor`,
 # `logs` and `eject` to read; `setup`, `enable`, `disable`, `deploy`,
 # `env sync`, `cutover` and `failback`. `serverless run` (artisan on Lambda)
@@ -109,7 +118,7 @@
 # question), its allowlist. `firewall` and `crowdsec enable` ignore --force
 # when sudo comes from www-data: the ports the server is reached on, the
 # Zero Trust locks and CrowdSec's RAM and real_ip checks hold for the panel.
-# Not here: `crowdsec rescue` (on-box break-glass) and `crowdsec refresh`.
+# Not here: `crowdsec rescue token|rotate` (on-box break-glass) and `crowdsec refresh`.
 #
 # 5.12.0 adds `cipi notification`: every channel (SMTP, Resend, SES, Slack,
 # Discord, Mattermost, Google Chat, Telegram, ntfy, Pushover, webhook) and
@@ -211,6 +220,11 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi aws mail *, \
                                /usr/local/bin/cipi aws storage *, \
                                /usr/local/bin/cipi aws keys *, \
+                               /usr/local/bin/cipi aws database *, \
+                               /usr/local/bin/cipi aws cache *, \
+                               /usr/local/bin/cipi aws queues *, \
+                               /usr/local/bin/cipi aws instances, \
+                               /usr/local/bin/cipi aws instances --json, \
                                /usr/local/bin/cipi serverless status, \
                                /usr/local/bin/cipi serverless status *, \
                                /usr/local/bin/cipi serverless setup, \
@@ -463,6 +477,9 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi crowdsec enable, \
                                /usr/local/bin/cipi crowdsec enable *, \
                                /usr/local/bin/cipi crowdsec disable --force, \
+                               /usr/local/bin/cipi crowdsec rescue on, \
+                               /usr/local/bin/cipi crowdsec rescue off, \
+                               /usr/local/bin/cipi crowdsec rescue off --console-access, \
                                /usr/local/bin/cipi crowdsec allow *, \
                                /usr/local/bin/cipi crowdsec unallow *, \
                                /usr/local/bin/cipi notification timezone *, \

@@ -1538,7 +1538,7 @@ _zt_tcp_port_of() {
         mysql|mariadb|db)        echo 3306 ;;
         pgsql|postgres|postgresql) echo 5432 ;;
         redis|valkey)            echo 6379 ;;
-        *) [[ "$1" =~ ^[0-9]{1,5}$ && "$1" -ge 1 && "$1" -le 65535 ]] && echo "$1" ;;
+        *) if [[ "$1" =~ ^[0-9]{1,5}$ && "$1" -ge 1 && "$1" -le 65535 ]]; then echo "$1"; fi ;;
     esac
 }
 

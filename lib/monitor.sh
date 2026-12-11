@@ -845,7 +845,12 @@ _mon_set() {
     if [[ "$id" == "disk" ]]; then
         local w c
         w=$(_mon_cfg_val disk warn 80); c=$(_mon_cfg_val disk crit 90)
-        (( w >= c )) && warn "warn (${w}%) is not below crit (${c}%) — alerts escalate warn→crit, keep warn < crit"
+        # An `if`, not `(( w >= c )) && warn`: as the last command of the
+        # function a false test was its status, and valid thresholds ended
+        # cipi with "Stopped unexpectedly" after saving them (#630).
+        if (( w >= c )); then
+            warn "warn (${w}%) is not below crit (${c}%) — alerts escalate warn→crit, keep warn < crit"
+        fi
     fi
 }
 

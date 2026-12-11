@@ -4007,4 +4007,5 @@ notify_now() { date "$@" '+%Y-%m-%d %H:%M:%S %Z'; }
 # Email notifications (optional) — cipi_notify "Subject" "Body" [trigger_id]
 [[ -f "${CIPI_LIB}/notifications.sh" ]] && source "${CIPI_LIB}/notifications.sh"
 [[ -f "${CIPI_LIB}/alerts.sh" ]] && source "${CIPI_LIB}/alerts.sh"
-[[ -f "${CIPI_LIB}/smtp.sh" ]] && source "${CIPI_LIB}/smtp.sh"
+# An `if`: the last command of a sourced file is what `source` returns.
+if [[ -f "${CIPI_LIB}/smtp.sh" ]]; then source "${CIPI_LIB}/smtp.sh"; fi

@@ -148,9 +148,17 @@ _php_entry() {
     fi
     # The files named have to be there, or the site answers 404 on its own
     # front page: said, not refused — the next deploy may be what brings them.
-    local root missing="" e
+    local root missing="" e docroot
     root="/home/${app}/current/public"
-    [[ "$(app_get "$app" custom)" == "true" ]] && root="/home/${app}/htdocs$(d=$(app_get "$app" docroot); [[ -n "$d" && "$d" != "/" ]] && echo "/${d#/}")"
+    if [[ "$(app_get "$app" custom)" == "true" ]]; then
+        # A custom app is served from htdocs, or from the folder inside it
+        # that --docroot named. The folder used to be added by a $(…) ending
+        # in `[[ -n "$d" … ]] && echo`: with no docroot the test is false,
+        # the assignment takes that status, and the command stopped (#631).
+        root="/home/${app}/htdocs"
+        docroot=$(app_get "$app" docroot)
+        if [[ -n "$docroot" && "$docroot" != "/" ]]; then root+="/${docroot#/}"; fi
+    fi
     if [[ -n "$new" && -d "$root" ]]; then
         while IFS= read -r e; do [[ -f "${root}/${e}" ]] || missing+="${e} "; done < <(tr ',' '\n' <<< "$new")
         [[ -z "$missing" ]] || warn "Not in ${root} now: ${missing% }"

@@ -23,7 +23,9 @@ _smtp_drop_setgid() {
 _smtp_ensure_msmtp() {
     if ! command -v msmtp &>/dev/null; then
         step "Installing msmtp..."
-        apt-get update -qq && apt-get install -y -qq msmtp msmtp-mta
+        # Checked: it ended the command with "Stopped unexpectedly at
+        # smtp.sh:26 … (exit 100): apt-get install -y -qq msmtp msmtp-mta".
+        cipi_apt_install msmtp msmtp-mta || return 1
         success "msmtp installed"
     fi
     _smtp_drop_setgid
@@ -166,7 +168,7 @@ _smtp_save_config() {
 
 _smtp_configure() {
     parse_args "$@"
-    _smtp_ensure_msmtp
+    _smtp_ensure_msmtp || { echo "  The SMTP settings were not saved." >&2; exit 1; }
     local host="" port="587" user="" pass="" from="" to="" tls="on" enabled="on"
 
     if [[ -f "$SMTP_CFG" ]]; then
@@ -391,7 +393,7 @@ _smtp_test() {
         error "SMTP not configured or disabled. Run: cipi smtp configure"
         exit 1
     fi
-    _smtp_ensure_msmtp
+    _smtp_ensure_msmtp || exit 1
     step "Sending test email..."
     local err="" rc=0
     set +e

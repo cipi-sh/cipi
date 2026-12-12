@@ -116,28 +116,7 @@ _aws_identity_doc() {
 
 # ── The AWS CLI ──────────────────────────────────────────────
 
-_aws_cli_ensure() {
-    command -v aws &>/dev/null && return 0
-    local arch tmp
-    case "$(uname -m)" in
-        x86_64|amd64)  arch="x86_64" ;;
-        aarch64|arm64) arch="aarch64" ;;
-        *) error "The AWS CLI has no build for $(uname -m)"; return 1 ;;
-    esac
-    command -v unzip &>/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unzip >/dev/null 2>&1 || true
-    step "Installing the AWS CLI v2 (${arch})..."
-    tmp=$(mktemp -d) || return 1
-    if ! curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" -o "${tmp}/awscliv2.zip" \
-       || ! unzip -q "${tmp}/awscliv2.zip" -d "$tmp" \
-       || ! "${tmp}/aws/install" --update -i /usr/local/aws-cli -b /usr/local/bin &>/dev/null; then
-        rm -rf "$tmp"
-        error "The AWS CLI could not be installed"
-        return 1
-    fi
-    rm -rf "$tmp"
-    command -v aws &>/dev/null || { error "The AWS CLI could not be installed"; return 1; }
-    success "AWS CLI $(aws --version 2>&1 | awk '{print $1}')"
-}
+_aws_cli_ensure() { awscli_ensure; }   # lib/common.sh
 
 # aws … in this server's region, as root: the instance role.
 _aws() {

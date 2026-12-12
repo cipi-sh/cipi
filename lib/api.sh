@@ -1587,8 +1587,8 @@ _api_ipwl_ensure_file() {
 }
 
 # True when this process does not share init's mount namespace: a systemd
-# unit sandboxed with ProtectSystem= / ReadOnlyPaths= (php-fpm hardened by
-# hand, for one) runs its children, sudo cipi included, in a namespace where
+# unit sandboxed with ProtectSystem= / ReadOnlyPaths= (php-fpm as the PHP
+# packages ship it, for one) runs its children, sudo cipi included, in a namespace where
 # /etc is read-only for them alone. Linux only; unknown elsewhere → false.
 _api_ipwl_in_private_mount_ns() {
     local mine init

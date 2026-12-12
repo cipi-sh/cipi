@@ -1267,8 +1267,8 @@ _nginx_proto_reason() {
 # kernel remounts / read-only after a disk error — remount it), and what is
 # left is told with its cause. Two causes look the same from inside (EROFS):
 # a root filesystem gone read-only, or a caller in a mount namespace of its
-# own — a systemd unit with ProtectSystem= / ReadOnlyPaths= (php-fpm
-# hardened by hand: the panel runs `sudo cipi …` from it) — where /etc is
+# own — a systemd unit with ProtectSystem= / ReadOnlyPaths= (php-fpm as the
+# PHP packages ship it: the panel runs `sudo cipi …` from it) — where /etc is
 # read-only for that process alone, and fine from a shell on the same server.
 _nginx_proto_writable() {   # <dir> … — 0 when every one takes a file; says why when one does not
     local d mine init unit mnt

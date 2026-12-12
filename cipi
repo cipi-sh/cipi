@@ -33,6 +33,22 @@ CYAN=$'\033[0;36m'; DIM=$'\033[2m'; NC=$'\033[0m'; BOLD=$'\033[1m'
 }
 source "${CIPI_LIB}/common.sh"
 
+# The panel runs `sudo cipi …` from php-fpm, and the PHP packages sandbox that
+# unit (ProtectSystem=full — lib/vault.sh has the whole of it): root as it is,
+# cipi finds /usr and /etc read-only there, and what it had to install or
+# write under them failed. It opens them again before anything else — for a
+# command started through sudo from a mount namespace that is not init's, and
+# for no other: a shell, cron and the nightly update are not in one, and
+# Cipi's own sandboxed units do not come through sudo.
+if [[ $EUID -eq 0 && -n "${SUDO_UID:-}" ]] && _cipi_private_mount_ns; then
+    _cipi_sandbox_open
+    if [[ -n "${_CIPI_SANDBOX_OPENED:-}" ]]; then
+        _cipi_sandbox_unit=$(_cipi_caller_unit)
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] SANDBOX: ${_CIPI_SANDBOX_OPENED} opened for writing in the mount namespace of ${_cipi_sandbox_unit:-the unit that started cipi} (through sudo, by ${SUDO_USER:-uid ${SUDO_UID}})" \
+            >> "${CIPI_LOG}/cipi.log" 2>/dev/null || true
+    fi
+fi
+
 # A command that fails where nothing checks it ends cipi (set -e). Say where,
 # instead of going back to the prompt in silence — as `cipi db switch mysql`
 # did on 5.13.0 right after "Checking the MySQL packages...". Not once an
@@ -51,7 +67,21 @@ _cipi_unexpected_stop() {
     where="${BASH_SOURCE[1]##*/}:${BASH_LINENO[0]}"
     [[ -n "${FUNCNAME[1]:-}" && "${FUNCNAME[1]}" != main ]] && where+=" in ${FUNCNAME[1]}()"
     echo -e "${RED}[ERROR]${NC} Stopped unexpectedly at ${where} (exit ${rc}): ${cmd}" >&2
-    echo -e "        ${DIM}Nothing after it ran. Please report it: https://github.com/cipi-sh/cipi/issues${NC}" >&2
+    # In a sandbox that could not be opened (a unit without CAP_SYS_ADMIN, or
+    # a command that did not come through sudo), what stopped is most often a
+    # write: say so before asking for a report.
+    local ro=""
+    if [[ $EUID -eq 0 ]] && declare -F _cipi_sandbox_ro_mounts >/dev/null && _cipi_private_mount_ns; then
+        ro=$(_cipi_sandbox_ro_mounts /proc/self/mountinfo "${_CIPI_INIT_PROC}/mountinfo" /usr /boot /efi /etc 2>/dev/null | tr '\n' ' ') || ro=""
+    fi
+    if [[ -n "${ro// /}" ]]; then
+        local unit; unit=$(_cipi_caller_unit)
+        echo -e "        ${DIM}Nothing after it ran. cipi was started by ${unit:-a systemd unit} in a sandbox where it cannot write ${ro% }${NC}" >&2
+        echo -e "        ${DIM}(ProtectSystem=): if it was writing there, that is why — run the same command from a shell on the server.${NC}" >&2
+        echo -e "        ${DIM}Otherwise please report it: https://github.com/cipi-sh/cipi/issues${NC}" >&2
+    else
+        echo -e "        ${DIM}Nothing after it ran. Please report it: https://github.com/cipi-sh/cipi/issues${NC}" >&2
+    fi
 }
 set -E
 trap _cipi_unexpected_stop ERR

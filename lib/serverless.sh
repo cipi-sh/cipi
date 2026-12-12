@@ -398,6 +398,18 @@ _sls_nat_host_on() {   # <cidr> <vpc cidrs>
     command -v ufw &>/dev/null || { error "UFW is not installed"; return 1; }
     printf 'net.ipv4.ip_forward=1\n' > "$SLS_SYSCTL"
     sysctl -q -p "$SLS_SYSCTL" >/dev/null 2>&1 || sysctl -q -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+    # From the panel, php-fpm's sandbox keeps the kernel's settings read-only
+    # as well (ProtectKernelTunables=): it failed there without a word, and
+    # the functions had no way out until the next boot.
+    if [[ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" != "1" ]]; then
+        if _cipi_private_mount_ns; then
+            _cipi_sandbox_open /proc/sys
+            sysctl -q -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+        fi
+        if [[ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" != "1" ]]; then
+            warn "IP forwarding could not be turned on now — it is in ${SLS_SYSCTL} and applies at the next boot, or from a shell: sysctl -p ${SLS_SYSCTL}"
+        fi
+    fi
     tmp=$(mktemp "$(dirname -- "$f")/.cipi-lambda.XXXXXX") || return 1
     { _sls_nat_block "$1" "$2"; _sls_nat_strip "$f"; } > "$tmp" || { rm -f "$tmp"; return 1; }
     if cmp -s "$tmp" "$f"; then rm -f "$tmp"; else

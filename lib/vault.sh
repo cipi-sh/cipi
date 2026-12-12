@@ -5,6 +5,9 @@
 
 [[ -z "${VAULT_KEY:-}" ]]    && readonly VAULT_KEY="${CIPI_CONFIG}/.vault_key"
 [[ -z "${VAULT_CIPHER:-}" ]] && readonly VAULT_CIPHER="aes-256-cbc"
+# init's entry in /proc: its mount namespace and its mounts are what a
+# sandboxed caller's are compared with (below). A test names another process.
+[[ -z "${_CIPI_INIT_PROC:-}" ]] && readonly _CIPI_INIT_PROC="/proc/1"
 
 # True when a directory accepts writes (false on remount-ro even if mode bits look writable).
 _cipi_path_writable() {
@@ -72,6 +75,113 @@ _cipi_ensure_config_writable() {
     _cipi_remount_rw "${CIPI_CONFIG}" || _cipi_remount_rw / || true
     mkdir -p "${CIPI_CONFIG}" 2>/dev/null || true
     _cipi_config_writable
+}
+
+# ── A caller in a sandbox of systemd's ───────────────────────
+# The panel runs `sudo cipi …` from php-fpm. Since May 2026 the PHP packages a
+# Cipi server has (deb.sury.org, ppa:ondrej/php) ship that unit with
+# ProtectSystem=full: a mount namespace of its own, where /usr, /boot, /efi and
+# /etc are read-only — for php-fpm and for everything it starts, root through
+# sudo included. Run from there, cipi could write its own config (the remount
+# of _cipi_ensure_config_writable) and nothing under /usr: no package, no file
+# in /usr/local. Saving an SMTP provider in the panel stopped at `apt-get
+# install msmtp` (exit 100), an S3 destination at AWS's installer (exit 1).
+
+# True when this process does not share init's mount namespace.
+_cipi_private_mount_ns() {
+    local mine init
+    mine=$(readlink /proc/self/ns/mnt 2>/dev/null) || return 1
+    init=$(readlink "${_CIPI_INIT_PROC}/ns/mnt" 2>/dev/null) || return 1
+    [[ -n "$mine" && -n "$init" && "$mine" != "$init" ]]
+}
+
+# The systemd unit this process runs under (from its cgroup), empty when unknown.
+_cipi_caller_unit() {
+    local unit
+    unit=$(grep -oE '[^/]+\.service' /proc/self/cgroup 2>/dev/null | head -n 1) || true
+    echo "${unit:-}"
+}
+
+# The mounts at or under <dir>… that are read-only for this namespace alone:
+# read-only here, on a filesystem that is not, and not read-only for init.
+# A disk the kernel remounted read-only is not one (the filesystem is), nor a
+# folder the server's admin mounted read-only for everybody (init sees it so).
+_cipi_sandbox_ro_mounts() {   # <mountinfo of this process> <mountinfo of init> <dir>…
+    local mine="$1" init="$2"; shift 2
+    [[ -r "$mine" && -r "$init" ]] || return 0
+    awk -v dirs="$*" '
+        function has(list, o) { return index("," list ",", "," o ",") > 0 }
+        {
+            sb = ""
+            for (i = 7; i <= NF; i++) if ($i == "-") { sb = $(i + 3); break }
+            if (FILENAME == ARGV[1]) { init_ro[$5] = has($6, "ro") }
+            else { seen[$5] = 1; ro[$5] = (has($6, "ro") && has(sb, "rw")) }
+        }
+        END {
+            n = split(dirs, d, " ")
+            for (m in seen) {
+                if (!ro[m] || init_ro[m]) continue
+                for (k = 1; k <= n; k++) if (m == d[k] || index(m, d[k] "/") == 1) { print m; break }
+            }
+        }' "$init" "$mine" 2>/dev/null | sort
+}
+
+# /usr, /boot, /efi and /etc opened for writing again in this namespace — what
+# ProtectSystem= closes, and where root alone writes: PHP's workers could not
+# write there before the sandbox and cannot after. For that unit, until it
+# restarts; the server's own mounts are not touched, and nothing that is
+# read-only for another reason is. What was opened is left in
+# _CIPI_SANDBOX_OPENED. Never fails the caller.
+_cipi_sandbox_open() {   # [<dir>…]
+    local m
+    local -a dirs=("$@")
+    (( ${#dirs[@]} > 0 )) || dirs=(/usr /boot /efi /etc)
+    _CIPI_SANDBOX_OPENED=""
+    while IFS= read -r m; do
+        [[ -n "$m" ]] || continue
+        if mount -n -o remount,rw,bind "$m" 2>/dev/null || mount -n -o remount,rw "$m" 2>/dev/null; then
+            _CIPI_SANDBOX_OPENED+="${_CIPI_SANDBOX_OPENED:+ }${m}"
+        fi
+    done < <(_cipi_sandbox_ro_mounts /proc/self/mountinfo "${_CIPI_INIT_PROC}/mountinfo" "${dirs[@]}")
+    return 0
+}
+
+# Under an error about a folder that takes no file: the mount, what a remount
+# answered, and which of the two causes that look the same from inside it is —
+# a caller in a mount namespace of its own, or a disk gone read-only.
+_cipi_readonly_why() {   # <dir>
+    local d="$1" at="$1" mnt="" unit
+    while [[ ! -e "$at" && "$at" != "/" ]]; do at=$(dirname "$at"); done
+    if command -v findmnt >/dev/null 2>&1; then
+        mnt=$(findmnt -n -o SOURCE,TARGET,OPTIONS --target "$at" 2>/dev/null | head -n 1) || true
+    fi
+    if [[ -n "$mnt" ]]; then echo "  Mount: ${mnt}" >&2; fi
+    if [[ -n "${_CIPI_REMOUNT_ERR:-}" ]]; then echo "  Remount read-write failed: ${_CIPI_REMOUNT_ERR}" >&2; fi
+    if _cipi_private_mount_ns; then
+        unit=$(_cipi_caller_unit)
+        echo "  This command runs in a mount namespace of its own${unit:+ (started by ${unit})}: ${d} is read-only for it alone —" >&2
+        echo "  systemd ProtectSystem= or ReadOnlyPaths= on that unit, which the PHP packages set for php-fpm, where the panel" >&2
+        echo "  runs cipi from. Check: systemctl show ${unit:-<unit>} -p ProtectSystem -p ReadOnlyPaths -p CapabilityBoundingSet" >&2
+        echo "  Run the same command from a shell on the server, or lift it for that unit: systemctl edit ${unit:-<unit>}" >&2
+    else
+        echo "  The kernel remounts / read-only after a disk error. Check:" >&2
+        echo "    dmesg | grep -iE 'remount|read-only|I/O error'    then    mount -o remount,rw /" >&2
+    fi
+    return 0
+}
+
+# A folder that must take files before something is installed in it: as it is,
+# or after the remount every other writer of Cipi's tries. 1, with the cause
+# said, when it does not.
+_cipi_dir_takes_files() {   # <dir> <what cannot be done>
+    local d="$1" at="$1"
+    _cipi_path_writable "$d" && return 0
+    while [[ ! -e "$at" && "$at" != "/" ]]; do at=$(dirname "$at"); done
+    _cipi_remount_rw "$at" >/dev/null 2>&1 || true
+    _cipi_path_writable "$d" && return 0
+    error "${2}: ${d} is read-only — nothing changed"
+    _cipi_readonly_why "$d"
+    return 1
 }
 
 # Best-effort chmod: no-op when /etc/cipi is read-only (never abort the caller).

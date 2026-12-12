@@ -118,8 +118,7 @@ _ssl_dns_set() {
     # Install certbot DNS plugin if missing
     if ! dpkg -l python3-certbot-dns-cloudflare 2>/dev/null | grep -q '^ii'; then
         step "Installing certbot-dns-cloudflare..."
-        apt-get update -qq
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-certbot-dns-cloudflare >/dev/null
+        cipi_apt_install python3-certbot-dns-cloudflare || { echo "  The token was not saved." >&2; exit 1; }
     fi
 
     local existed=false

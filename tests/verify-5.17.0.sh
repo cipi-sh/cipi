@@ -638,7 +638,7 @@ for m in 'map $http_cookie $cipi_cache_skip_cookie' 'map $request_uri $cipi_cach
     grep -qF "$m {" "$M" || fail "maps: no ${m}"
 done
 pass "the maps, once for the server: cookie, uri, args, authorization"
-grep -q 'wordpress_logged_in_' "$M" && grep -q 'woocommerce_items_in_cart' "$M" && grep -q 'PHPSESSID' "$M" && grep -q '_session)=' "$M" && grep -q 'wp-admin' "$M" && grep -q 'utm_' "$M" \
+grep -q 'wordpress_logged_in_' "$M" && grep -q 'woocommerce_items_in_cart' "$M" && grep -q 'PHPSESSID' "$M" && grep -qF '(?!sbjs_session=)(PHPSESSID' "$M" && grep -qF '[_-]session)=' "$M" && grep -q 'wp-admin' "$M" && grep -q 'utm_' "$M" \
     && pass "…WordPress and WooCommerce logins and carts, PHP and Laravel sessions, wp-admin, tracking parameters" || fail "maps content"
 V="$CG/sites/wpress"
 grep -qx '        fastcgi_cache cipi_wpress;' "$V" && grep -qx '        fastcgi_cache_valid 200 301 600s;' "$V" && grep -qx '        fastcgi_cache_valid 404 60s;' "$V" \

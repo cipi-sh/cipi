@@ -318,7 +318,8 @@ _php_upgrade() {
     [[ ${#installed[@]} -eq 0 ]] && { info "No PHP packages found — skip"; return 0; }
 
     step "Checking for PHP package upgrades..."
-    apt-get $apt_opts update -qq
+    # shellcheck disable=SC2086
+    apt-get $apt_opts update -qq || warn "apt-get update reported a problem — going on with the package lists that are there"
 
     local out rc upgraded
     out=$(DEBIAN_FRONTEND=noninteractive apt-get $apt_opts install -y \
@@ -402,7 +403,9 @@ _php_install() {
     else
         info "PHP packages via $(php_apt_source_label)"
     fi
-    apt-get update -qq
+    # One repository that does not answer is no reason to stop here: what apt
+    # can and cannot install is asked just below.
+    apt-get update -qq || warn "apt-get update reported a problem — going on with the package lists that are there"
     step "Installing PHP ${v}..."
     # What the repository has. FPM, common and the CLI are PHP itself: without
     # them there is nothing to install. The rest is installed where it exists
@@ -429,7 +432,11 @@ _php_install() {
         done
     fi
     # shellcheck disable=SC2086
-    apt-get install -y -qq $pkgs
+    if ! apt-get install -y -qq $pkgs; then
+        error "PHP ${v} could not be installed (apt-get install, its words are above) — nothing else was changed"
+        if ! _cipi_path_writable /usr/local/bin; then _cipi_readonly_why /usr/local/bin; fi
+        exit 1
+    fi
     _php_keep_system "$sys_before"
     # shellcheck disable=SC2086
     _php_ext_pending_set "$v" $missing

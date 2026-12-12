@@ -188,21 +188,9 @@ _bk_s3_find_run() {
     return 1
 }
 
-_ensure_awscli() {
-    if ! command -v aws &>/dev/null; then
-        # The build of this machine: an x86_64 CLI does not run on Graviton (arm64).
-        local arch="x86_64"
-        case "$(uname -m)" in aarch64|arm64) arch="aarch64" ;; esac
-        step "Installing AWS CLI v2 (${arch})..."
-        local tmp; tmp=$(mktemp -d)
-        curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" -o "${tmp}/awscliv2.zip"
-        unzip -q "${tmp}/awscliv2.zip" -d "${tmp}"
-        "${tmp}/aws/install" --update -i /usr/local/aws-cli -b /usr/local/bin &>/dev/null
-        rm -rf "${tmp}"
-        command -v aws &>/dev/null || { error "AWS CLI install failed"; exit 1; }
-        success "AWS CLI $(aws --version 2>&1 | awk '{print $1}')"
-    fi
-}
+# The AWS CLI, or the command ends with what kept it from being installed
+# (awscli_ensure, lib/common.sh).
+_ensure_awscli() { awscli_ensure || exit 1; }
 
 # The AWS CLI when an S3 destination is configured; nothing for SFTP alone.
 _bk_ensure_remote_tools() {

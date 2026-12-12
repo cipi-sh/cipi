@@ -122,7 +122,10 @@ php_setup_sury_repo() {
     local codename tmpdeb
     codename="$(ubuntu_codename)"
 
-    apt-get $_cipi_apt_lock_timeout_opts install -y -qq ca-certificates curl
+    # What is there is enough when they are installed already; curl says so
+    # just below when it is not.
+    # shellcheck disable=SC2086
+    apt-get $_cipi_apt_lock_timeout_opts install -y -qq ca-certificates curl || true
 
     tmpdeb=$(mktemp /tmp/debsuryorg-archive-keyring.XXXXXX) || return 1
     if ! curl -fsSL -o "$tmpdeb" https://packages.sury.org/debsuryorg-archive-keyring.deb; then
@@ -157,7 +160,7 @@ php_setup_apt_sources() {
     php_remove_sury_repo
 
     if php_ondrej_ppa_available "$codename"; then
-        add-apt-repository -y ppa:ondrej/php &>/dev/null
+        add-apt-repository -y ppa:ondrej/php &>/dev/null || return 1
         return 0
     fi
 

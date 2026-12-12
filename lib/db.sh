@@ -1208,7 +1208,7 @@ _db_install_pgsql() {
     fi
 
     step "Installing PostgreSQL..."
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 update -qq || true
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq postgresql postgresql-contrib \
         || { error "PostgreSQL install failed"; exit 1; }
 

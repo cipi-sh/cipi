@@ -193,7 +193,8 @@ echo "--- command, help, completion"
 grep -q 'aws)        _maybe_cmd_help aws' "${ROOT}/cipi" && pass "cipi aws dispatched" || fail "dispatch"
 grep -q 'aws|ses|s3|rds|elasticache|sqs)' "${ROOT}/cipi" && grep -q 'nginx cache aws serverless smtp' "${ROOT}/cipi" && pass "help topic" || fail "help topic"
 grep -q 'policy install uninstall status doctor mail storage database cache queues instances keys' "${LIB}/completion.sh" && pass "completion" || fail "completion"
-grep -q 'awscli-exe-linux-${arch}.zip' "${LIB}/backup.sh" && pass "backup installs the CLI of the machine's architecture" || fail "backup CLI arch"
+# 5.32.2: one installer for the backups and for cipi aws (awscli_ensure, lib/common.sh).
+grep -q 'awscli-exe-linux-${arch}.zip' "${LIB}/common.sh" && grep -q '^_ensure_awscli() { awscli_ensure || exit 1; }' "${LIB}/backup.sh" && pass "backup installs the CLI of the machine's architecture" || fail "backup CLI arch"
 
 echo "--- the panel"
 SUD="${LIB}/cipi-api-sudoers.sh"

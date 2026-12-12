@@ -2029,6 +2029,110 @@ _app_limit() {
     echo "$val"
 }
 
+# ── What a command installs before it can go on ──────────────
+# msmtp for the SMTP settings, the AWS CLI for an S3 destination, a certbot
+# plugin for a DNS provider: installed the first time they are needed, in the
+# middle of a command. Nothing checked them: a package apt could not install,
+# a download that failed, ended cipi with "Stopped unexpectedly at smtp.sh:26
+# in _smtp_ensure_msmtp() (exit 100): apt-get install …" and "please report
+# it" — in the panel, all that was shown. They say what stopped them, in the
+# words of the tool that stopped.
+
+# The last lines a tool said, under an error.
+_cipi_said() {   # <output> [<lines, default 6>]
+    [[ -n "${1//[[:space:]]/}" ]] || return 0
+    sed '/^[[:space:]]*$/d' <<< "$1" | tail -n "${2:-6}" | sed 's/^/  /' >&2
+}
+
+# apt-get install, for packages a command cannot go on without. 0 when they
+# are installed; 1 with what apt said — its errors, not the whole transcript.
+cipi_apt_install() {   # <package>…
+    local out rc=0
+    # The lists, when they can be refreshed: a mirror that is down for a
+    # moment is no reason not to install what the lists already know.
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq >/dev/null 2>&1 || true
+    out=$(DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "$@" 2>&1) || rc=$?
+    (( rc != 0 )) || return 0
+    error "Could not install $* (apt-get install, exit ${rc}):"
+    _cipi_said "$(grep -E '^(E:|W: Failed|dpkg: error| unable to | *.*[Rr]ead-only file system)' <<< "$out" || printf '%s\n' "$out")" 8
+    if grep -qi 'read-only file system' <<< "$out"; then _cipi_readonly_why /usr; fi
+    return 1
+}
+
+# ── The AWS CLI ──────────────────────────────────────────────
+# For an S3 destination of the backups and for `cipi aws`: AWS's own
+# installer, the first time one of them needs it. It writes AWSCLI_DIR and two
+# links in AWSCLI_BIN.
+#
+# One installer for both (lib/backup.sh and lib/aws.sh each had a copy). Its
+# words went to /dev/null, and in lib/backup.sh nothing checked it: from the
+# panel — php-fpm's sandbox, /usr read-only — its first mkdir failed and
+# saving an S3 destination ended with "Stopped unexpectedly at backup.sh:200
+# in _ensure_awscli() (exit 1)". The two folders are checked first, with the
+# remount every other writer tries; then each step says why it stopped.
+[[ -z "${AWSCLI_DIR:-}" ]] && readonly AWSCLI_DIR="/usr/local/aws-cli"
+[[ -z "${AWSCLI_BIN:-}" ]] && readonly AWSCLI_BIN="/usr/local/bin"
+
+awscli_ensure() {
+    command -v aws &>/dev/null && return 0
+    local arch tmp out rc d
+    case "$(uname -m)" in
+        x86_64|amd64)  arch="x86_64" ;;
+        aarch64|arm64) arch="aarch64" ;;
+        *) error "The AWS CLI has no build for $(uname -m)"; return 1 ;;
+    esac
+    for d in "$AWSCLI_DIR" "$AWSCLI_BIN"; do
+        _cipi_dir_takes_files "$d" "The AWS CLI cannot be installed" || return 1
+    done
+    if ! command -v unzip &>/dev/null; then
+        cipi_apt_install unzip || return 1
+    fi
+    # Not on stdout: `cipi backup destination add --json` answers there.
+    step "Installing the AWS CLI v2 (${arch})..." >&2
+    # 80 MB to download and 300 unpacked: on the disk, not in a /tmp that is
+    # RAM on recent Ubuntu.
+    tmp=$(mktemp -d -p /var/tmp cipi-awscli.XXXXXXXXXX 2>/dev/null) || tmp=$(mktemp -d 2>/dev/null) \
+        || { error "The AWS CLI cannot be installed: no temporary folder (mktemp -d)"; return 1; }
+    rc=0; out=$(curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" -o "${tmp}/awscliv2.zip" 2>&1) || rc=$?
+    if (( rc != 0 )); then
+        rm -rf "$tmp"
+        error "The AWS CLI could not be downloaded from awscli.amazonaws.com (curl, exit ${rc}):"
+        _cipi_said "$out"
+        return 1
+    fi
+    rc=0; out=$(unzip -q "${tmp}/awscliv2.zip" -d "$tmp" 2>&1) || rc=$?
+    if (( rc != 0 )); then
+        rm -rf "$tmp"
+        error "The AWS CLI's archive could not be unpacked in ${tmp%/*} (unzip, exit ${rc}):"
+        _cipi_said "$out"
+        return 1
+    fi
+    # As any other program of the server: a backup run stages its files under
+    # umask 077, and the CLI first installed from one was root's alone.
+    rc=0; out=$(umask 022; "${tmp}/aws/install" --update -i "$AWSCLI_DIR" -b "$AWSCLI_BIN" 2>&1) || rc=$?
+    rm -rf "$tmp"
+    if (( rc != 0 )); then
+        error "The AWS CLI's installer stopped (exit ${rc}):"
+        _cipi_said "$out"
+        if (( rc == 126 )); then echo "  ${tmp%/*} does not run programs (mounted noexec?)" >&2; fi
+        if grep -qi 'read-only file system' <<< "$out"; then _cipi_readonly_why "$AWSCLI_DIR"; fi
+        return 1
+    fi
+    # The installer leaves when it finds its version there already — also the
+    # one whose links an earlier run did not get to make.
+    if ! command -v aws &>/dev/null && [[ -x "${AWSCLI_DIR}/v2/current/bin/aws" ]]; then
+        ln -sf "${AWSCLI_DIR}/v2/current/bin/aws" "${AWSCLI_BIN}/aws" 2>/dev/null || true
+        ln -sf "${AWSCLI_DIR}/v2/current/bin/aws_completer" "${AWSCLI_BIN}/aws_completer" 2>/dev/null || true
+        hash -r 2>/dev/null || true
+    fi
+    if ! command -v aws &>/dev/null; then
+        error "The AWS CLI is in ${AWSCLI_DIR} and aws is not on PATH (${AWSCLI_BIN}/aws)"
+        _cipi_said "$out"
+        return 1
+    fi
+    success "AWS CLI $(aws --version 2>&1 | awk '{print $1}')" >&2
+}
+
 # ── A PHP-FPM pool sized to the server (#634) ────────────────
 #
 # pm.max_children could not go over 50 on any server — about 3 GB of a

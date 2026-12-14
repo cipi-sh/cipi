@@ -310,10 +310,11 @@ _cache_maps_ensure() {
     rm -f "$tmp"
 }
 
-# The app's zone: where its pages are kept and how much of the disk they may
-# take. `inactive` is how long a page nobody asks for stays: an hour, or the
-# time to live when that is longer. With it, the map of the paths the app
-# keeps out of its cache — a map of its own, since a map is global in nginx.
+# The app's zone: where its pages are kept, how much of the disk they may
+# take, and room in memory for as many keys as that size holds. `inactive` is
+# how long a page nobody asks for stays: an hour, or the time to live when
+# that is longer. With it, the map of the paths the app keeps out of its
+# cache — a map of its own, since a map is global in nginx.
 _cache_zone_ensure() {   # <app> <fastcgi|proxy>
     local app="$1" kind="$2" file dir size ttl_s inactive nuser tmp excludes ex min_free=""
     file=$(_cache_zone_file "$app"); dir=$(_cache_dir "$app")
@@ -333,7 +334,7 @@ _cache_zone_ensure() {   # <app> <fastcgi|proxy>
     tmp=$(mktemp) || return 1
     {
         echo "# Managed by Cipi (cipi cache ${app}) — rewritten with the app's vhost."
-        echo "${kind}_cache_path ${dir} levels=1:2 keys_zone=cipi_${app}:10m max_size=${size}${min_free} inactive=${inactive}s use_temp_path=off;"
+        echo "${kind}_cache_path ${dir} levels=1:2 keys_zone=cipi_${app}:$(_cache_keys_zone_mb "$size")m max_size=${size}${min_free} inactive=${inactive}s use_temp_path=off;"
         # The paths the app keeps out of its cache (cipi cache <app> exclude).
         if [[ -n "$excludes" ]]; then
             echo
@@ -608,6 +609,17 @@ _cache_tmpfs_margin_mb() {   # <size>
     local mb m; mb=$(_cache_size_mb "$1"); m=$(( mb / 4 ))
     (( m < 32 )) && m=32
     echo "$m"
+}
+
+# Megabytes of the zone that holds the keys: nginx keeps about 8,000 pages in
+# one, and deletes the oldest when it is full, whatever is left of max_size.
+# 10 MB (80,000 pages) as before, and 1 MB for every 100 MB of cache above
+# 1 GB — pages of 12 KB on average, smaller than a page of WordPress — so a
+# cache given more room can use it. 1 GB of keys at the largest size (100 GB).
+_cache_keys_zone_mb() {   # <size>
+    local k; k=$(( $(_cache_size_mb "$1") / 100 ))
+    (( k < 10 )) && k=10
+    echo "$k"
 }
 
 _cache_tmpfs_mb() {   # <size>

@@ -671,6 +671,9 @@ pass "ttl: a bare number, an unknown unit, zero, more than 30 days and a ; are r
 grep -qx '        fastcgi_cache_valid 200 301 20s;' "$V" && pass "…and the vhost keeps the last good one" || fail "vhost after bad ttl"
 cache wpress ttl 10m >/dev/null
 out=$(cache wpress size 1g); [[ $? -eq 0 ]] && grep -q 'max_size=1g' "$Z" && pass "cache wpress size 1g" || fail "size: ${out}"
+grep -q 'keys_zone=cipi_wpress:10m max_size=1g ' "$Z" && pass "1g: the keys of 80,000 pages, as before" || fail "keys 1g: $(cat "$Z")"
+out=$(cache wpress size 2g); grep -q 'keys_zone=cipi_wpress:20m max_size=2g ' "$Z" && pass "2g: room for twice the keys" || fail "keys 2g: ${out} $(cat "$Z")"
+out=$(cache wpress size 100g); grep -q 'keys_zone=cipi_wpress:1024m max_size=100g ' "$Z" && pass "100g: 1 GB of keys at the largest size" || fail "keys 100g: ${out} $(cat "$Z")"
 out=$(cache wpress size 8m); [[ $? -ne 0 ]] && grep -q 'Invalid size' <<< "$out" && pass "a size under 16m is refused" || fail "size 8m: ${out}"
 out=$(cache wpress on --ttl=5m --size=128m); grep -qx '        fastcgi_cache_valid 200 301 300s;' "$V" && grep -q 'max_size=128m' "$Z" && pass "on --ttl= --size= changes both" || fail "on with options: ${out}"
 

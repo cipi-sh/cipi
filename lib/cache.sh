@@ -35,7 +35,10 @@
 #   - anything but GET and HEAD (nginx's own rule);
 #   - a request with a session or login cookie: WordPress and WooCommerce
 #     (wordpress_logged_in_, wp-postpass_, comment_author_, the cart), PHP's
-#     PHPSESSID, Laravel's <app>_session and remember_web_;
+#     PHPSESSID, Laravel's <app>_session or <app>-session (the skeleton's
+#     default since Laravel 11, and Acorn's) and remember_web_. Not
+#     sbjs_session: WooCommerce's order attribution sets it in JavaScript for
+#     every visitor — analytics, not a session;
 #   - a request with an Authorization header (API tokens, basic auth);
 #   - /wp-admin, wp-login.php, xmlrpc.php, wp-cron.php, /wp-json and the
 #     routes of cipi/agent;
@@ -244,11 +247,13 @@ _cache_maps_text() {
 # A request any of the cipi_cache_skip_ maps answers 1 for is neither served
 # from an app's page cache nor stored in it.
 
-# A session or a login: WordPress, WooCommerce, PHP's own session, Laravel.
+# A session or a login: WordPress, WooCommerce, PHP's own session, Laravel
+# (<app>_session, or <app>-session: Laravel 11+ and Acorn). sbjs_session is
+# WooCommerce's order attribution, not a session: it would skip every visitor.
 map $http_cookie $cipi_cache_skip_cookie {
     default 0;
     "~*(^|;\s*)(wordpress_logged_in_|wordpress_sec_|wp-postpass_|comment_author_|woocommerce_items_in_cart|woocommerce_cart_hash|wp_woocommerce_session_|edd_items_in_cart)" 1;
-    "~*(^|;\s*)(PHPSESSID|remember_web_[a-z0-9]*|[a-z0-9_-]*_session)=" 1;
+    "~*(^|;\s*)(?!sbjs_session=)(PHPSESSID|remember_web_[a-z0-9]*|[a-z0-9_-]*[_-]session)=" 1;
 }
 
 # Back offices, and what must reach PHP every time.

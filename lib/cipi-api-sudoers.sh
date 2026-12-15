@@ -334,6 +334,8 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi ssl custom *, \
                                /usr/local/bin/cipi ssl force *, \
                                /usr/local/bin/cipi ssl dns *, \
+                               /usr/local/bin/cipi ssl trust *, \
+                               /usr/local/bin/cipi ssl acme *, \
                                /usr/local/bin/cipi db list, \
                                /usr/local/bin/cipi db list *, \
                                /usr/local/bin/cipi db engines, \

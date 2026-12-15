@@ -581,12 +581,12 @@ _deploy_run() {
 
     if [[ $rc -eq 0 ]]; then
         deploy_log_close "$app" "OK" "$rel_after" "$secs" "$rc"
-        success "Deploy completed${rel_after:+  (release ${rel_after}, ${secs}s)}"
+        success "Deploy completed${rel_after:+  (release ${rel_after}, $(fmt_duration "$secs"))}"
         if [[ "$cleanup_failed" == true ]]; then _deploy_cleanup_note "$app" "$left"; fi
         # A commit whose automatic deploy failed is paused (cipi-app-deploy);
         # a deploy by hand that goes through resumes them.
         [[ -f "${home}/.dep/cipi-paused-commit" ]] && app_rm "$app" "${home}/.dep/cipi-paused-commit"
-        log_action "DEPLOY OK: $app release=${rel_after:-?} in ${secs}s"
+        log_action "DEPLOY OK: $app release=${rel_after:-?} in $(fmt_duration "$secs")"
         # The success notification is sent after the release has been verified,
         # so it can state whether the app actually answers — reporting "deploy
         # succeeded" while the site returns 500 would be worse than silence.
@@ -817,7 +817,7 @@ _deploy_release_details() {
     [[ -n "$sha" ]]     && printf 'Commit: %s — %s\n' "$sha" "$subject"
     [[ -n "$author" ]]  && printf 'Author: %s\n' "$author"
     [[ -n "$cdate" ]]   && printf 'Committed: %s\n' "$cdate"
-    printf 'Duration: %ss\n' "$secs"
+    printf 'Duration: %s\n' "$(fmt_duration "$secs")"
     printf 'Time: %s\n' "$(notify_now)"
     printf 'Deploy log: %s\n' "$(deploy_log_file "$app")"
 }
@@ -1623,12 +1623,9 @@ _deploy_rollback() {
 # relies on that ordering). The date and the deployed commit are shown here
 # instead, which is what the numbers alone failed to tell you.
 # 54 → "54s", 125 → "2m05s", 3725 → "1h02m".
+# The CLI's name for it: fmt_duration (lib/common.sh) — 45s, 9m 14s, 1h 5m.
 _deploy_fmt_secs() {
-    local s="${1:-}"
-    [[ "$s" =~ ^[0-9]+$ ]] || { printf '%s' "$s"; return 0; }
-    if (( s < 60 )); then printf '%ds' "$s"
-    elif (( s < 3600 )); then printf '%dm%02ds' $((s / 60)) $((s % 60))
-    else printf '%dh%02dm' $((s / 3600)) $(((s % 3600) / 60)); fi
+    fmt_duration "$@"
 }
 
 # How long the deploy of release $2 took, from the end banner the deploy log

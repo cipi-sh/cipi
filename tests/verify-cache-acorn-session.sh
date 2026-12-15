@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cipi 5.33.1 — which cookies are a session, for the page cache.
+# Cipi 5.33.0 — which cookies are a session, for the page cache (#639).
 #  Laravel's framework fallback names the session cookie <app>_session; the
 #  Laravel skeleton since Laravel 11, and Acorn (Sage, Radicle), name it
 #  <app>-session (laravel-session). A request with either is a session:
@@ -7,7 +7,7 @@
 #  WooCommerce's order attribution sets it in JavaScript for every visitor.
 #  - the cookie map, read as nginx reads it (PCRE, case-insensitive: ~*),
 #    on real Cookie headers;
-#  - migration 5.33.1, run for real as self-update runs it: the maps written
+#  - migration 5.33.0 (its second part), run for real as self-update runs it: the maps written
 #    again only where they are and only when they differ; nginx -t before
 #    anything is written and before the reload, the maps put back when it
 #    refuses; it never fails the update.
@@ -16,7 +16,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB="${ROOT}/lib"
-M="${LIB}/migrations/5.33.1.sh"
+M="${LIB}/migrations/5.33.0.sh"
 PASS=0; FAIL=0
 pass() { echo "  OK: $*"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
@@ -25,7 +25,7 @@ trap 'rm -rf "${TMP:?}"' EXIT
 echo "=== The page cache: <app>-session is a session, sbjs_session is not ==="
 command -v perl >/dev/null 2>&1 || { echo "  (perl not installed)"; exit 1; }
 bash -n "${LIB}/cache.sh" && pass "cache.sh parses" || fail "cache.sh parse"
-bash -n "$M" && pass "migration 5.33.1 parses" || fail "migration 5.33.1 parse"
+bash -n "$M" && pass "migration 5.33.0 parses" || fail "migration 5.33.0 parse"
 
 echo "--- the cookie map"
 MAPS=$(bash -c 'source "$1/cache.sh" 2>/dev/null; _cache_maps_text' _ "$LIB")
@@ -55,7 +55,7 @@ done
 pass "not skipped: a value (foo=laravel-session), a longer name (xlaravel-sessionx, laravel-sessions), session alone, XSRF-TOKEN, analytics, wp-settings-, WooCommerce's sbjs_ cookies (sbjs_session anywhere, any case, any spaces)"
 grep -qF '"~*(^|;\s*)(?!sbjs_session=)(PHPSESSID|remember_web_[a-z0-9]*|[a-z0-9_-]*[_-]session)=" 1;' <<< "$MAPS" && pass "the rule: [a-z0-9_-]*[_-]session=, not sbjs_session=" || fail "rule: ${RULES[*]}"
 
-echo "--- migration 5.33.1"
+echo "--- migration 5.33.0: the maps"
 MG="${TMP}/mig"
 mkdir -p "$MG/bin" "$MG/cfg" "$MG/log" "$MG/confd" "$MG/root"
 cat > "$MG/bin/nginx" <<EOF
@@ -95,19 +95,19 @@ migrate() {   # as self-update runs a migration: a child bash under set -euo pip
     # The bash running this test (not the system's: bash 3.2 on macOS).
     env -i PATH="$MG/bin:$(dirname "$BASH"):/usr/local/bin:/usr/bin:/bin" HOME="$MG" \
         CIPI_LIB="${CIPI_LIB_T:-$LIB}" CIPI_CONFIG="$MG/cfg" CIPI_LOG="$MG/log" \
-        CACHE_CONF_DIR="$MG/confd" CACHE_ROOT="$MG/root" \
+        CACHE_CONF_DIR="$MG/confd" CACHE_ROOT="$MG/root" CIPI_LOGROTATE_D="$MG/logrotate.d" \
         "$BASH" -c 'set -euo pipefail; "$0" "$1"' "$BASH" "$M" 2>&1
 }
 
 rm -rf "${MG:?}/before"; setup
 out=$(migrate); rc=$?
-[[ $rc -eq 0 ]] && grep -q 'Migration 5.33.1 complete' <<< "$out" && pass "runs to the end, exit 0" || fail "rc=${rc}: ${out}"
+[[ $rc -eq 0 ]] && grep -q 'Migration 5.33.0 complete' <<< "$out" && pass "runs to the end, exit 0" || fail "rc=${rc}: ${out}"
 cmp -s "$MG/new" "$F" && pass "the maps written again: what cache.sh writes, byte for byte" || fail "maps: $(diff "$MG/new" "$F")"
 cmp -s "$MG/before/cipi-cache-blog.conf" "$MG/confd/cipi-cache-blog.conf" && pass "an app's zone: not touched" || fail "zone changed"
 [[ "$(grep -c 'nginx -t' "$MG/calls.log")" == 2 ]] && [[ "$(grep -c 'systemctl reload nginx' "$MG/calls.log")" == 1 ]] && [[ "$(tail -n 1 "$MG/calls.log")" == 'systemctl reload nginx' ]] \
     && pass "nginx -t before and after, then one reload" || fail "calls: $(cat "$MG/calls.log")"
 grep -q '<app>-session' <<< "$out" && pass "says what changed" || fail "output: ${out}"
-grep -q 'MIGRATION 5.33.1: page cache maps' "$MG/log/cipi.log" && pass "the log says it" || fail "log: $(cat "$MG/log/cipi.log" 2>/dev/null)"
+grep -q 'MIGRATION 5.33.0: page cache maps' "$MG/log/cipi.log" && pass "the log says it" || fail "log: $(cat "$MG/log/cipi.log" 2>/dev/null)"
 
 cp -p "$F" "$MG/after1"; : > "$MG/calls.log"
 out=$(migrate); rc=$?

@@ -6,6 +6,12 @@
 # The time of a notification is common.sh's (and follows `cipi notification
 # timezone`); loaded on its own, this file still has a clock.
 declare -f notify_now >/dev/null 2>&1 || notify_now() { date "$@" '+%Y-%m-%d %H:%M:%S %Z'; }
+# The CA certificates are asked of (cipi ssl acme) and the filter of certbot's
+# output are common.sh's too; loaded on its own, this file asks Let's Encrypt
+# and shows certbot's output as it is.
+declare -f certbot_ca_args >/dev/null 2>&1 || certbot_ca_args() { :; }
+declare -f certbot_ca_label >/dev/null 2>&1 || certbot_ca_label() { echo "Let's Encrypt"; }
+declare -f certbot_output_filter >/dev/null 2>&1 || certbot_output_filter() { cat; }
 
 _ssl_zt_lock_http() {
     vault_read zt.json 2>/dev/null | jq -e '.lock_http == true' >/dev/null 2>&1
@@ -22,7 +28,11 @@ ssl_command() {
         status)  _ssl_status ;;
         dns)     _ssl_dns "$@" ;;
         custom)  _ssl_custom "$@" ;;
-        *) error "Use: install custom force renew status dns"; exit 1 ;;
+        # shellcheck source=/dev/null
+        trust)   source "${CIPI_LIB}/ssl-ca.sh"; _ssl_trust "$@" ;;
+        # shellcheck source=/dev/null
+        acme)    source "${CIPI_LIB}/ssl-ca.sh"; _ssl_acme "$@" ;;
+        *) error "Use: install custom force renew status dns trust acme"; exit 1 ;;
     esac
 }
 
@@ -407,16 +417,18 @@ _ssl_install() {
     fi
 
     local cert; cert=$(domain_cert_name "$d")
+    local -a ca=()
+    mapfile -t ca < <(certbot_ca_args)
     echo ""
-    step "Requesting a Let's Encrypt certificate (HTTP-01) for ${d}$([[ ${#dargs[@]} -gt 2 ]] && echo " + $(( ${#dargs[@]} / 2 - 1 )) alias(es)")..."
+    step "Requesting a certificate from $(certbot_ca_label) (HTTP-01) for ${d}$([[ ${#dargs[@]} -gt 2 ]] && echo " + $(( ${#dargs[@]} / 2 - 1 )) alias(es)")..."
     echo ""
 
-    if ! certbot certonly --nginx "${dargs[@]}" \
+    if ! certbot certonly --nginx "${dargs[@]}" "${ca[@]}" \
         --cert-name "$cert" \
         --expand \
         --non-interactive \
         --agree-tos \
-        --register-unsafely-without-email 2>&1; then
+        --register-unsafely-without-email 2>&1 | certbot_output_filter; then
         echo ""
         error "SSL failed. Check: DNS of every name points to this server, port 80 is open, domain is correct."
         echo -e "  ${DIM}Behind the Cloudflare proxy, DNS-01 avoids all of that: cipi ssl install ${app} --dns=cloudflare${NC}"
@@ -478,20 +490,23 @@ _ssl_install_dns01() {
         exit 1
     fi
 
+    local -a ca=()
+    mapfile -t ca < <(certbot_ca_args)
     echo ""
-    step "Requesting a Let's Encrypt certificate (DNS-01, ${provider} account ${account}) for: ${names[*]}"
+    step "Requesting a certificate from $(certbot_ca_label) (DNS-01, ${provider} account ${account}) for: ${names[*]}"
     echo ""
 
-    if ! certbot certonly \
+    # PYTHONUNBUFFERED: certbot's lines as they come, through the filter.
+    if ! PYTHONUNBUFFERED=1 certbot certonly \
         --dns-cloudflare \
         --dns-cloudflare-credentials "$creds" \
         --dns-cloudflare-propagation-seconds 30 \
-        "${dargs[@]}" \
+        "${dargs[@]}" "${ca[@]}" \
         --cert-name "${cert}" \
         --non-interactive \
         --agree-tos \
         --register-unsafely-without-email \
-        --expand 2>&1; then
+        --expand 2>&1 | certbot_output_filter; then
         echo ""
         error "DNS-01 certificate issuance failed. Check that the Cloudflare account '${account}' holds the zone of ${d} and that its token has Zone:DNS:Edit."
         exit 1
@@ -565,7 +580,7 @@ _ssl_force() {
 
 _ssl_renew() {
     step "Renewing certificates..."
-    if certbot renew --quiet 2>&1; then
+    if certbot renew --quiet 2>&1 | certbot_output_filter; then
         systemctl reload nginx 2>/dev/null || true
         log_action "SSL RENEWED"
         cipi_notify \
@@ -581,6 +596,16 @@ _ssl_renew() {
 
 _ssl_status() {
     echo -e "\n${BOLD}SSL certificates${NC}"
+    # Where new ones come from, and the CAs of your own this server trusts.
+    local _ca _trusted=0
+    _ca=$(certbot_ca_server)
+    shopt -s nullglob
+    local _tr=("${CIPI_TRUST_DIR:-/usr/local/share/ca-certificates/cipi}"/*.crt)
+    shopt -u nullglob
+    _trusted=${#_tr[@]}
+    [[ -n "$_ca" ]] || _ca="Let's Encrypt"
+    printf "  %-14s %s\n" "Issued by" "$_ca"
+    [[ $_trusted -gt 0 ]] && printf "  %-14s %s\n" "Trusted CAs" "${_trusted} of your own (cipi ssl trust)"
     if [[ ! -d /etc/letsencrypt/live ]]; then
         info "No Let's Encrypt certificates"
         echo ""

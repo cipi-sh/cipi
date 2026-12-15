@@ -371,15 +371,19 @@ _cipi_complete() {
 
         ssl)
             case $pos in
-                1) sub="install custom dns force renew status" ;;
+                1) sub="install custom dns force renew status trust acme" ;;
                 2) case "$w1" in
                        install|force|custom) sub="$(_cipi_apps)" ;;
                        dns)           sub="set list remove" ;;
+                       trust)         sub="list add remove --json" ;;
+                       acme)          sub="show set remove --json" ;;
                    esac ;;
                 *) case "$w1" in
                        install) sub="--dns=cloudflare --account= --wildcard --no-wildcard --http --replace-custom" ;;
                        custom)  sub="--cert= --key= --chain= --pem-stdin --remove --json" ;;
                        dns)     case "$w2" in set) sub="--name= --token=" ;; esac ;;
+                       trust)   case "$w2" in add) sub="--name= --pem-stdin --json" ;; list) sub="--json" ;; remove) sub="--json" ;; esac ;;
+                       acme)    case "$w2" in set) sub="--server= --eab-kid= --eab-hmac= --ca= --json" ;; show|remove) sub="--json" ;; esac ;;
                    esac ;;
             esac ;;
 

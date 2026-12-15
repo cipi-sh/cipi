@@ -23,6 +23,23 @@ APP="${1:-}"; PHP_VER="${2:-}"; TRIGGER="${3:-webhook}"
 # user crontab, so it must never be a lever to touch another app's home.
 [[ "$APP" =~ ^[a-z][a-z0-9]{2,31}$ ]]   || { echo "cipi-app-deploy: invalid app name" >&2; exit 2; }
 [[ "$PHP_VER" =~ ^8\.[0-9]$ ]]          || { echo "cipi-app-deploy: invalid php version" >&2; exit 2; }
+
+# fmt_duration of lib/common.sh, which this script (the app user's) does not
+# read: 45s, 9m 14s, 1h 5m. tests/verify-durations.sh keeps the two the same.
+fmt_duration() {
+    local s="${1:-}" h m
+    [[ "$s" =~ ^[0-9]+$ ]] || { printf '%s' "$s"; return 0; }
+    s=$((10#$s))
+    if (( s < 60 )); then
+        printf '%ds' "$s"
+    elif (( s < 3600 )); then
+        m=$((s / 60)); s=$((s % 60))
+        if (( s > 0 )); then printf '%dm %ds' "$m" "$s"; else printf '%dm' "$m"; fi
+    else
+        h=$((s / 3600)); m=$(((s % 3600) / 60))
+        if (( m > 0 )); then printf '%dh %dm' "$h" "$m"; else printf '%dh' "$h"; fi
+    fi
+}
 [[ "$TRIGGER" =~ ^[a-z-]{1,20}$ ]]      || TRIGGER="webhook"
 if [[ "$(id -un)" != "$APP" && "$(id -u)" -ne 0 ]]; then
     echo "cipi-app-deploy: must run as '${APP}' (or root)" >&2
@@ -293,7 +310,7 @@ DETAIL="Trigger: ${TRIGGER}
 Branch: ${BRANCH:-?}
 Release: ${REL_BEFORE:-none} -> ${REL_AFTER:-?}${COMMIT:+
 Commit: ${COMMIT}}
-Duration: ${SECS}s
+Duration: $(fmt_duration "$SECS")
 Log: ${LOG}"
 
 if [[ "$LOCK_REFUSED" == true ]]; then

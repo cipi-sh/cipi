@@ -119,8 +119,10 @@ EOF
 
 _sd_ssl_issue() {   # <base>
     local host="${CIPI_WEBHOOKS_LABEL}.${1}"
-    step "Certificate for ${host}..."
-    if certbot --nginx -d "$host" --cert-name "$host" --non-interactive --agree-tos \
+    local -a ca=()
+    mapfile -t ca < <(certbot_ca_args)
+    step "Certificate for ${host} ($(certbot_ca_label))..."
+    if certbot --nginx -d "$host" "${ca[@]}" --cert-name "$host" --non-interactive --agree-tos \
         --register-unsafely-without-email --redirect >/dev/null 2>&1; then
         nginx -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null || true
         success "Certificate installed for ${host}"

@@ -43,6 +43,7 @@ FN="${TMP}/status.sh"
 {
     echo 'BOLD=; NC=; DIM=; GREEN=; YELLOW=; RED=; error() { echo "[ERROR] $*" >&2; }'
     echo "deploy_app_home() { echo '${HOME_D}'; }; deploy_log_file() { echo '${LOG}'; }"
+    extract common.sh fmt_duration
     extract deploy.sh _deploy_fmt_secs
     extract deploy.sh _deploy_epoch
     extract deploy.sh _deploy_iso
@@ -94,7 +95,7 @@ out=$(st ':' ARG_json=true)
 [[ "$(jq -r '[.state,(.running|tostring),.current.trigger,(.locked|tostring)] | join(",")' <<< "$out")" == "interrupted,false,webhook,true" ]] \
     && pass "open banner, nothing alive: interrupted, still locked" || fail "interrupted: $out"
 out=$(st ':')
-[[ "$out" == *"Deploy status — demo"* && "$out" == *"interrupted"* && "$out" == *"cipi deploy demo --unlock"* && "$out" == *"release 63 in 1m35s"* ]] \
+[[ "$out" == *"Deploy status — demo"* && "$out" == *"interrupted"* && "$out" == *"cipi deploy demo --unlock"* && "$out" == *"release 63 in 1m 35s"* ]] \
     && pass "text output names the state, the stuck lock and the last run" || fail "text: $out"
 : > "${HOME_D}/.deploy-trigger"
 out=$(st "printf '4242\tdep\n'" ARG_json=true)

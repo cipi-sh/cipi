@@ -3,7 +3,7 @@
 #  keys_zone was 10m whatever max_size: about 80,000 pages. Now 1 MB for every
 #  100 MB of cache, 10 MB at least (the same as before up to 1g), 1 GB at 100g.
 #  - _cache_keys_zone_mb, for every size `cipi cache <app> size` accepts;
-#  - migration 5.33.0, run for real as self-update runs it: only the zones of
+#  - migration 5.33.0 (its first part), run for real as self-update runs it: only the zones of
 #    the apps it changes for are written; nginx -t before the reload, the
 #    zones put back when it refuses; it never fails the update.
 # nginx and systemctl are stubs; the vault (plain JSON), jq and cache.sh are real.
@@ -79,7 +79,7 @@ setup() {
 migrate() {   # as self-update runs a migration: a child bash under set -euo pipefail
     env -i PATH="$MG/bin:/usr/local/bin:/usr/bin:/bin" HOME="$MG" \
         CIPI_LIB="${CIPI_LIB_T:-$LIB}" CIPI_CONFIG="$MG/cfg" CIPI_LOG="$MG/log" \
-        CACHE_CONF_DIR="$MG/confd" CACHE_ROOT="$MG/root" CACHE_NGINX_CONF="$MG/nginx.conf" \
+        CACHE_CONF_DIR="$MG/confd" CACHE_ROOT="$MG/root" CACHE_NGINX_CONF="$MG/nginx.conf" CIPI_LOGROTATE_D="$MG/logrotate.d" \
         bash -c 'set -euo pipefail; bash "$1"' _ "$M" 2>&1
 }
 same() { cmp -s "$MG/before/cipi-cache-$1.conf" "$MG/confd/cipi-cache-$1.conf"; }

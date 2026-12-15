@@ -352,6 +352,7 @@ _api_token_select_abilities() {
 # ── API SETUP (cipi api [domain]) ──────────────────────────────
 
 # cipi api <domain> [--no-ssl] [--no-token] [--skip-dns-check]
+#                  [--cert=<file> --key=<file> [--chain=<file>] | --pem-stdin]
 # From nothing to a working API in one command: the DNS check first (a name
 # that does not point here stops it before anything is installed), the
 # install, the certificate, then a token offered on a terminal. Each piece
@@ -359,9 +360,9 @@ _api_token_select_abilities() {
 api_setup() {
     local domain="${1:-}"
     shift || true
-    unset ARG_no_ssl ARG_no_token ARG_skip_dns_check
+    unset ARG_no_ssl ARG_no_token ARG_skip_dns_check ARG_cert ARG_key ARG_chain ARG_pem_stdin
     parse_args "$@"
-    [[ -z "$domain" || "$domain" == --* ]] && { error "Usage: cipi api <domain> [--no-ssl] [--no-token] [--skip-dns-check]"; exit 1; }
+    [[ -z "$domain" || "$domain" == --* ]] && { error "Usage: cipi api <domain> [--no-ssl] [--no-token] [--skip-dns-check] [--cert=<file> --key=<file> [--chain=<file>] | --pem-stdin]"; exit 1; }
     validate_domain "$domain" || { error "Invalid domain '${domain}'"; exit 1; }
 
     # Re-running setup on another domain used to rewrite the vhost without its
@@ -1236,14 +1237,16 @@ _api_ssl_issue() {
         panel_custom_cert_before api "$domain" || pre=$?
         case "$pre" in 1) return 1 ;; 2) return 0 ;; esac
     fi
-    step "Installing SSL for ${domain}..."
+    local -a ca=()
+    mapfile -t ca < <(certbot_ca_args)
+    step "Installing SSL for ${domain} ($(certbot_ca_label))..."
     echo ""
-    if certbot --nginx -d "${domain}" \
+    if certbot --nginx -d "${domain}" "${ca[@]}" \
         --cert-name "${domain}" \
         --non-interactive \
         --agree-tos \
         --register-unsafely-without-email \
-        --redirect 2>&1; then
+        --redirect 2>&1 | certbot_output_filter; then
         [[ "$own" == true ]] && panel_custom_cert_after api 0
         nginx -t 2>&1 && systemctl reload nginx 2>/dev/null || true
         log_action "API SSL INSTALLED: $domain"
@@ -1256,8 +1259,8 @@ _api_ssl_issue() {
     fi
     echo ""
     [[ "$own" == true ]] && panel_custom_cert_after api 1
-    error "SSL failed for ${domain}. Check: the name points here, port 80 is open, no Let's Encrypt rate limit."
-    echo -e "  ${DIM}Then: cipi api ssl${NC}"
+    error "SSL failed for ${domain}. Check: the name points here, port 80 is open, no rate limit at $(certbot_ca_label)."
+    echo -e "  ${DIM}Then: cipi api ssl — or a certificate of your own: cipi api ssl --cert=<file> --key=<file>${NC}"
     return 1
 }
 

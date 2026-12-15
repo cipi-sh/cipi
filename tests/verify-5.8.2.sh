@@ -280,6 +280,7 @@ getent(){ [[ "$1" == ahosts ]] || return 2; local ip; for ip in ${RESOLVED:-}; d
 hostname(){ if [[ "${1:-}" == "-I" ]]; then printf '%s\n' "${LOCAL_IPS:-}"; else echo "vps-test"; fi; }
 lsb_release(){ echo "Ubuntu 24.04.3 LTS"; }
 certbot(){ echo "certbot $*" >> "${CALLS}"; return "${CERTBOT_RC:-0}"; }
+certbot_ca_args(){ :; }; certbot_ca_label(){ echo "Let's Encrypt"; }; certbot_output_filter(){ cat; }   # common.sh (5.33.0): Let's Encrypt, the output as it is
 nginx(){ return 0; }; systemctl(){ return 0; }; reload_nginx(){ echo reload_nginx >> "${CALLS}"; }
 chown(){ return 0; }; chmod(){ return 0; }; sudo(){ echo "sudo $*" >> "${CALLS}"; }
 panel_domain(){ echo "panel.example.com"; }; _gui_pkg_version(){ echo "${GUI_PKG_VERSION:-4.0.2}"; }

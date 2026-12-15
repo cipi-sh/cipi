@@ -7502,9 +7502,14 @@ app_fix_permissions() {
     # Cipi's shared logrotate rules, with apps or without: a log directly in
     # /var/log needs a "su" line (logrotate_cipi_su in common.sh). This is the
     # command `cipi pending` names for a rule logrotate refuses.
-    local lr_fixed
+    local lr_fixed lr_line
     lr_fixed=$(logrotate_cipi_su | paste -sd' ' - || true)
     if [[ -n "$lr_fixed" ]]; then info "logrotate: \"su root adm\" added to ${lr_fixed}"; fi
+    # A log Ubuntu's rules name too (rsyslog's auth.log, ufw's ufw.log, #640):
+    # an upgrade of rsyslog or ufw that brings the name back is undone here.
+    while IFS= read -r lr_line; do
+        [[ -n "$lr_line" ]] && info "logrotate: ${lr_line}"
+    done < <(logrotate_distro_dedupe 2>/dev/null || true)
 
     if [[ ! -f "${CIPI_CONFIG}/apps.json" ]]; then
         info "No apps"

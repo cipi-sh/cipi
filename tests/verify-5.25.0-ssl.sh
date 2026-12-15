@@ -425,7 +425,7 @@ o=$(PATH="${B}:${PATH}" bash "${CC}/cipi" help ssl 2>&1 | plain)
     && pass "cipi help ssl: the command, what the files have to be, that nothing renews it, the panels" || fail "help ssl: ${o:0:400}"
 [[ "$(PATH="${B}:${PATH}" bash "${CC}/cipi" help api 2>&1 | plain)" == *"cipi api ssl --cert= --key="* && "$(PATH="${B}:${PATH}" bash "${CC}/cipi" help gui 2>&1 | plain)" == *"cipi gui ssl --cert= --key="* ]] && pass "cipi help api and cipi help gui have theirs" || fail "help panels"
 cp=$(cat "${ROOT}/lib/completion.sh")
-grep -q 'sub="install custom dns force renew status"' <<< "$cp" && grep -q 'custom)  sub="--cert= --key= --chain= --pem-stdin --remove --json"' <<< "$cp" && grep -q -- '--http --replace-custom"' <<< "$cp" \
+grep -qE 'sub="install custom dns force renew status( [a-z ]+)?"' <<< "$cp" && grep -q 'custom)  sub="--cert= --key= --chain= --pem-stdin --remove --json"' <<< "$cp" && grep -q -- '--http --replace-custom"' <<< "$cp" \
     && [[ "$(grep -c 'ssl)  *sub="--skip-dns-check --cert= --key= --chain= --pem-stdin --replace-custom"' <<< "$cp")" == 2 ]] && pass "completion: cipi ssl custom and its flags, --replace-custom, the panels' flags" || fail "completion"
 grep -q '^        custom)  _ssl_custom "$@" ;;$' "${ROOT}/lib/ssl.sh" && grep -q 'CIPI_CUSTOM_CERT_DIR="/etc/ssl/cipi-custom"' "${ROOT}/lib/common.sh" && grep -q 'CUSTOM_CERT_TMP="/run/cipi"' "${ROOT}/lib/custom-cert.sh" \
     && pass "kept in /etc/ssl/cipi-custom; the files of a command in /run/cipi — memory, root's alone" || fail "paths"

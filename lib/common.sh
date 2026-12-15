@@ -277,6 +277,67 @@ ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDS
         && mv -f "${CIPI_NGINX_SSL_SNIPPET}.tmp" "$CIPI_NGINX_SSL_SNIPPET"
 }
 
+# ── The CA certificates are asked of (cipi ssl acme) ─────────
+# Let's Encrypt, unless `cipi ssl acme set` named the ACME server of a CA of
+# the company's own (step-ca, Vault PKI, EJBCA…) for a server that the
+# internet cannot reach. vault: ssl-acme.json {server, eab_kid, eab_hmac}.
+# Every certificate Cipi asks certbot for — apps (HTTP-01 and DNS-01),
+# previews, the panels, the webhooks domain — goes to that server. certbot
+# writes the server in each certificate's renewal file, so a certificate
+# renews where it was issued: changing the CA leaves the existing ones as
+# they are until they are asked for again.
+[[ -z "${CIPI_LETSENCRYPT_DIR:-}" ]] && readonly CIPI_LETSENCRYPT_DIR="/etc/letsencrypt"
+
+certbot_ca_server() {
+    vault_read ssl-acme.json 2>/dev/null | jq -r '.server // empty' 2>/dev/null || true
+}
+
+# What to call it in messages: "Let's Encrypt", or the ACME server's host.
+certbot_ca_label() {
+    local s; s=$(certbot_ca_server)
+    if [[ -z "$s" ]]; then echo "Let's Encrypt"; return 0; fi
+    s="${s#https://}"; s="${s%%/*}"
+    echo "the ACME CA at ${s}"
+}
+
+# certbot's arguments for that CA, one per line: nothing for Let's Encrypt;
+# --server, and the external account binding (EAB) while certbot has no
+# account on that server yet — after that the account is enough, and the
+# HMAC key stays off the command line (where `ps` would show it).
+certbot_ca_args() {
+    local j server kid hmac acct
+    j=$(vault_read ssl-acme.json 2>/dev/null) || return 0
+    server=$(jq -r '.server // empty' <<< "$j" 2>/dev/null) || return 0
+    [[ "$server" =~ ^https://[^[:space:]]+$ ]] || return 0
+    printf '%s\n' --server "$server"
+    kid=$(jq -r '.eab_kid // empty' <<< "$j" 2>/dev/null || true)
+    hmac=$(jq -r '.eab_hmac // empty' <<< "$j" 2>/dev/null || true)
+    [[ -n "$kid" && -n "$hmac" ]] || return 0
+    acct="${CIPI_LETSENCRYPT_DIR}/accounts/${server#https://}"
+    if [[ -d "$acct" ]] && compgen -G "${acct}/*/regr.json" >/dev/null; then
+        return 0
+    fi
+    printf '%s\n' --eab-kid "$kid" --eab-hmac-key "$hmac"
+}
+
+# python3-cloudflare 2.20 — Ubuntu 26.04's (24.04 has 2.11) — is the last 2.x
+# release, published to print a thirty-line PendingDeprecationWarning each
+# time it is used; certbot's Cloudflare plugin uses it for every DNS-01
+# certificate. Nothing is wrong: the certificate is issued all the same. The
+# library forces the warning (warnings.simplefilter('always')), so
+# PYTHONWARNINGS cannot silence it. Cipi leaves it out of what it shows:
+# the header line, its "!! … !!" block and the source line after it.
+# Everything else passes, line by line.
+certbot_output_filter() {
+    awk '
+        tolower($0) ~ /cloudflare[^ ]*\.py:[0-9]+: pendingdeprecationwarning:/ { skip = 1; next }
+        skip && /^[[:space:]]*$/ { next }
+        skip && /^[[:space:]]*!!/ { next }
+        skip && /^[[:space:]]*self\.cf = CloudFlare\.CloudFlare\(/ { skip = 0; next }
+        { skip = 0; print; fflush() }
+    '
+}
+
 # certbot.timer (twice a day) and the weekly cron both renew certificates, and
 # neither touches an app vhost — the live/ paths stay the same. A renewed
 # certificate is served only once nginx reloads; certbot runs every file in
@@ -3321,17 +3382,138 @@ app_logrotate_all() {   # <app>…
 }
 
 # What logrotate itself makes of Cipi's rules: a dry run (-d changes nothing,
-# not even its state file) of the cipi-* files. Prints its "error:" lines and
-# returns 1 when there are any; silent and 0 otherwise, or without logrotate.
+# not even its state file) of the cipi-* files, then of the whole
+# configuration (/etc/logrotate.conf) for a log that one of Cipi's rules and
+# another rule both name — logrotate refuses the second ("duplicate log
+# entry") and the nightly run ends in an error (#640); read on their own,
+# Cipi's rules cannot show it. Prints the "error:" lines and returns 1 when
+# there are any; silent and 0 otherwise, or without logrotate.
 logrotate_cipi_check() {
-    local d="${CIPI_LOGROTATE_D:-/etc/logrotate.d}" out
+    local d="${CIPI_LOGROTATE_D:-/etc/logrotate.d}" conf="${CIPI_LOGROTATE_CONF:-/etc/logrotate.conf}" out dup=""
     command -v logrotate &>/dev/null || return 0
     compgen -G "${d}/cipi-*" >/dev/null || return 0
     out=$(logrotate -d "${d}"/cipi-* 2>&1 || true)
-    out=$(grep -E '^error: ' <<< "$out" | sort -u | head -n 10 || true)
+    out=$(grep -E '^error: ' <<< "$out" || true)
+    if [[ -r "$conf" ]]; then
+        dup=$(logrotate -d "$conf" 2>&1 | grep -E '^error: [^ ]+:[0-9]+ duplicate log entry for ' || true)
+    fi
+    out=$(printf '%s\n%s\n' "$out" "$dup" | grep . | sort -u | head -n 10 || true)
     [[ -z "$out" ]] && return 0
     printf '%s\n' "$out"
     return 1
+}
+
+# The logs a rule file names: one path per line, as written (quotes taken
+# off), from the lines outside its blocks. Scripts are skipped.
+_logrotate_rule_paths() {   # <file>
+    awk '
+        BEGIN { inblock = 0; inscript = 0 }
+        {
+            line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t\r]+$/, "", line)
+            if (inblock) {
+                if (inscript) { if (line == "endscript") inscript = 0; next }
+                if (line ~ /^(prerotate|postrotate|firstaction|lastaction|preremove)([ \t]|$)/) { inscript = 1; next }
+                if (line == "}") inblock = 0
+                next
+            }
+            if (line == "" || line ~ /^#/) next
+            if (line ~ /\{$/) { inblock = 1; sub(/[ \t]*\{$/, "", line) }
+            m = split(line, part, /[ \t]+/)
+            for (j = 1; j <= m; j++) { p = part[j]; gsub(/["\047]/, "", p); if (p != "") print p }
+        }' "$1" 2>/dev/null
+}
+
+# A log one of Cipi's rules names and a rule of Ubuntu's names too (#640):
+# /var/log/auth.log in rsyslog's, /var/log/ufw.log in ufw's. logrotate keeps
+# the log in the first rule it reads — Cipi's: cipi-* sort before rsyslog and
+# ufw — refuses it in the other ("duplicate log entry") and ends every run
+# with an error, so logrotate.service is "failed" every morning.
+#
+# The log stays Cipi's (the retention of `cipi compliance retention`); the
+# other rule loses that one name, with a comment where it was. A rule left
+# with no log at all is set aside under <name>.disabled — a name logrotate
+# does not read (its default taboo list). Not with dpkg-divert: Debian's
+# policy says not to divert a conffile. A conffile that is not there is one
+# the admin removed, and dpkg does not put it back on an upgrade — what
+# setup.sh already relies on for nginx's and fail2ban's rules. Only an exact
+# path in a rule that is not Cipi's is changed:
+# anything else logrotate reports is left to logrotate_cipi_check.
+# Prints what it changed, one line each; idempotent; 0 unless it cannot run.
+logrotate_distro_dedupe() {
+    local d="${CIPI_LOGROTATE_D:-/etc/logrotate.d}" conf="${CIPI_LOGROTATE_CONF:-/etc/logrotate.conf}"
+    command -v logrotate &>/dev/null || return 0
+    [[ -d "$d" && -r "$conf" ]] || return 0
+    compgen -G "${d}/cipi-*" >/dev/null || return 0
+    local dups line name path f owner tmp ours changed=0 rest
+    dups=$(logrotate -d "$conf" 2>&1 | grep -E '^error: [^ ]+:[0-9]+ duplicate log entry for /' | sort -u || true)
+    [[ -n "$dups" ]] || return 0
+    while IFS= read -r line; do
+        [[ "$line" =~ ^error:\ ([^ :/]+):[0-9]+\ duplicate\ log\ entry\ for\ (/[^[:space:]]+)$ ]] || continue
+        name="${BASH_REMATCH[1]}"; path="${BASH_REMATCH[2]}"
+        [[ "$name" == cipi-* ]] && continue
+        f="${d}/${name}"
+        [[ -f "$f" && ! -L "$f" ]] || continue
+        # Which of Cipi's rules names it, by that very path.
+        owner=""
+        for ours in "${d}"/cipi-*; do
+            [[ -f "$ours" ]] || continue
+            _logrotate_rule_paths "$ours" | grep -qxF -- "$path" && { owner="${ours##*/}"; break; }
+        done
+        [[ -n "$owner" ]] || continue
+        # Named by its path in the other rule too (not through a glob).
+        _logrotate_rule_paths "$f" | grep -qxF -- "$path" || continue
+        rest=$(_logrotate_rule_paths "$f" | grep -vxF -- "$path" | grep -c . || true)
+        if [[ "$rest" -eq 0 ]]; then
+            # Nothing left to rotate in it: set aside whole, as the package's.
+            if [[ -e "${f}.disabled" ]]; then
+                echo "${name}: ${path} is rotated by ${owner}; ${name}.disabled is in the way — ${name} left as it is"
+                continue
+            fi
+            mv "$f" "${f}.disabled" 2>/dev/null || continue
+            echo "${name}: set aside as ${name}.disabled — its only log, ${path}, is rotated by ${owner}"
+            changed=1
+            continue
+        fi
+        tmp=$(mktemp) || return 1
+        if ! awk -v p="$path" -v owner="$owner" '
+            BEGIN { inblock = 0; inscript = 0 }
+            {
+                raw = $0
+                line = raw; sub(/^[ \t]+/, "", line); sub(/[ \t\r]+$/, "", line)
+                if (inblock) {
+                    if (inscript) { if (line == "endscript") inscript = 0 }
+                    else if (line ~ /^(prerotate|postrotate|firstaction|lastaction|preremove)([ \t]|$)/) inscript = 1
+                    else if (line == "}") inblock = 0
+                    print raw; next
+                }
+                if (line == "" || line ~ /^#/) { print raw; next }
+                brace = (line ~ /\{$/)
+                if (brace) { inblock = 1; sub(/[ \t]*\{$/, "", line) }
+                m = split(line, part, /[ \t]+/); keep = ""; hit = 0
+                for (j = 1; j <= m; j++) {
+                    q = part[j]; gsub(/["\047]/, "", q)
+                    if (q == p) { hit = 1; continue }
+                    if (part[j] != "") keep = keep (keep == "" ? "" : " ") part[j]
+                }
+                if (!hit) { print raw; next }
+                print "# " p ": rotated by Cipi (" owner ")"
+                if (keep != "") print keep (brace ? " {" : "")
+                else if (brace) print "{"
+            }' "$f" > "$tmp" 2>/dev/null || cmp -s "$tmp" "$f"; then
+            rm -f "$tmp"; continue
+        fi
+        # The file keeps its inode, owner and mode: written over, not replaced.
+        if cat "$tmp" > "$f" 2>/dev/null; then
+            echo "${name}: ${path} taken out — it is rotated by ${owner}"
+            changed=1
+        fi
+        rm -f "$tmp"
+    done <<< "$dups"
+    if [[ "$changed" -eq 1 ]] && command -v systemctl >/dev/null 2>&1 \
+        && systemctl is-failed --quiet logrotate.service 2>/dev/null; then
+        systemctl reset-failed logrotate.service 2>/dev/null || true
+    fi
+    return 0
 }
 
 # Ubuntu's /var/log is root:syslog 0775 wherever rsyslog is installed, and
@@ -4237,6 +4419,27 @@ fi
 # The time of a notification. lib/notifications.sh, when it is there, defines
 # the one that follows `cipi notification timezone`.
 notify_now() { date "$@" '+%Y-%m-%d %H:%M:%S %Z'; }
+
+# A length of time for people to read, in every message and notification:
+# 45s, 9m 14s, 1h 5m (a zero part is left out: 2m, 1h). What is not a number
+# of seconds is printed as it is. Logs that are read back by a program keep
+# their seconds (the deploy log's banner: duration=554s).
+# The panel writes the same (DeployLog::format, with a space that does not
+# break), and so does cipi-app-deploy, which runs without this file.
+fmt_duration() {
+    local s="${1:-}" h m
+    [[ "$s" =~ ^[0-9]+$ ]] || { printf '%s' "$s"; return 0; }
+    s=$((10#$s))
+    if (( s < 60 )); then
+        printf '%ds' "$s"
+    elif (( s < 3600 )); then
+        m=$((s / 60)); s=$((s % 60))
+        if (( s > 0 )); then printf '%dm %ds' "$m" "$s"; else printf '%dm' "$m"; fi
+    else
+        h=$((s / 3600)); m=$(((s % 3600) / 60))
+        if (( m > 0 )); then printf '%dh %dm' "$h" "$m"; else printf '%dh' "$h"; fi
+    fi
+}
 
 # Email notifications (optional) — cipi_notify "Subject" "Body" [trigger_id]
 [[ -f "${CIPI_LIB}/notifications.sh" ]] && source "${CIPI_LIB}/notifications.sh"

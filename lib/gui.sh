@@ -809,9 +809,9 @@ _gui_is_installed() {
 gui_setup() {
     local domain="${1:-}"
     shift || true
-    unset ARG_no_ssl ARG_skip_dns_check
+    unset ARG_no_ssl ARG_skip_dns_check ARG_cert ARG_key ARG_chain ARG_pem_stdin
     parse_args "$@"
-    [[ -z "$domain" || "$domain" == --* ]] && { error "Usage: cipi gui <domain> [--no-ssl] [--skip-dns-check]"; exit 1; }
+    [[ -z "$domain" || "$domain" == --* ]] && { error "Usage: cipi gui <domain> [--no-ssl] [--skip-dns-check] [--cert=<file> --key=<file> [--chain=<file>] | --pem-stdin]"; exit 1; }
     validate_domain "$domain" || { error "Invalid domain '${domain}'"; exit 1; }
 
     local cur
@@ -933,11 +933,13 @@ _gui_ssl_issue() {
         panel_custom_cert_before gui "$domain" || pre=$?
         case "$pre" in 1) return 1 ;; 2) return 0 ;; esac
     fi
-    step "Installing SSL for ${domain}..."
+    local -a ca=()
+    mapfile -t ca < <(certbot_ca_args)
+    step "Installing SSL for ${domain} ($(certbot_ca_label))..."
     # Interactive certbot only as a fallback with a terminal (e.g. no ACME
     # account yet); `cipi gui move` and scripts get a plain failure.
-    if certbot --nginx -d "${domain}" --cert-name "${domain}" --non-interactive --agree-tos --redirect 2>/dev/null \
-        || { [[ -t 0 ]] && certbot --nginx -d "${domain}" --cert-name "${domain}"; }; then
+    if certbot --nginx -d "${domain}" "${ca[@]}" --cert-name "${domain}" --non-interactive --agree-tos --redirect 2>/dev/null \
+        || { [[ -t 0 ]] && certbot --nginx -d "${domain}" "${ca[@]}" --cert-name "${domain}"; }; then
         [[ "$own" == true ]] && panel_custom_cert_after gui 0
         reload_nginx
         log_action "GUI SSL INSTALLED: $domain"
@@ -945,8 +947,8 @@ _gui_ssl_issue() {
         return 0
     fi
     [[ "$own" == true ]] && panel_custom_cert_after gui 1
-    error "SSL failed for ${domain}. Check: the name points here, port 80 is open, no Let's Encrypt rate limit."
-    echo -e "  ${DIM}Then: cipi gui ssl${NC}"
+    error "SSL failed for ${domain}. Check: the name points here, port 80 is open, no rate limit at $(certbot_ca_label)."
+    echo -e "  ${DIM}Then: cipi gui ssl — or a certificate of your own: cipi gui ssl --cert=<file> --key=<file>${NC}"
     return 1
 }
 

@@ -50,7 +50,7 @@ sudo cipi deploy myapp        # atomic release, instant rollback (about a minute
 sudo cipi ssl install myapp   # HTTPS with Let's Encrypt (seconds)
 ```
 
-A certificate of your own instead of Let's Encrypt's — bought from a CA, or your company's: `sudo cipi ssl custom myapp --cert=fullchain.pem --key=privkey.pem`. And on a server of a private network, or one whose SSH access is yours to decide, the installer can be told: `wget -O - https://cipi.sh/setup.sh | SERVER_IP=10.0.0.5 SSH_HARDENING=low bash` — without it, SSH is hardened as it always was (the `cipi` user alone, with a key) and the address is found by itself.
+A certificate of your own instead of Let's Encrypt's — bought from a CA, or your company's: `sudo cipi ssl custom myapp --cert=fullchain.pem --key=privkey.pem`. Your company's CA trusted server-wide (`sudo cipi ssl trust add root-ca.pem`), and its ACME server asked for every certificate instead of Let's Encrypt (`sudo cipi ssl acme set --server=https://ca.internal/acme/acme/directory`): see [Cipi on a private network](https://cipi.sh/guides/cipi-private-network). And on a server of a private network, or one whose SSH access is yours to decide, the installer can be told: `wget -O - https://cipi.sh/setup.sh | SERVER_IP=10.0.0.5 SSH_HARDENING=low bash` — without it, SSH is hardened as it always was (the `cipi` user alone, with a key) and the address is found by itself.
 
 Not Laravel? One flag, and the PHP version and document root are yours to pick:
 

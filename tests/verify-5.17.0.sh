@@ -835,7 +835,7 @@ gen=$(bash -c "source '${LIB}/completion.sh'; _completion_script bash" 2>/dev/nu
 grep -q 'local commands=".* cache .*"' <<< "$gen" && grep -q 'status php upgrade restart use fetch import adopt remove prune' <<< "$gen" && grep -q 'timezone server-name smtp' <<< "$gen" \
     && pass "completion: cache, frankenphp php|restart, notification timezone|server-name" || fail "completion"
 grep -q '_help_cmd "cipi cache <app> on"' "${ROOT}/cipi" && grep -q '_help_cmd "cipi cache <app> clear"' "${ROOT}/cipi" && grep -q '_help_cmd "cipi frankenphp php <app> \[<X.Y>\]"' "${ROOT}/cipi" \
-    && grep -q '_help_cmd "cipi notification timezone' "${ROOT}/cipi" && grep -q 'nginx cache smtp notification valkey' "${ROOT}/cipi" \
+    && grep -q '_help_cmd "cipi notification timezone' "${ROOT}/cipi" && grep -qE 'nginx cache( [a-z]+)* smtp notification valkey' "${ROOT}/cipi" \
     && pass "help: cache (its own topic), frankenphp php, notification timezone" || fail "help"
 grep -q 'cache)      _maybe_cmd_help cache' "${ROOT}/cipi" && pass "dispatch: cipi cache" || fail "dispatch cache"
 grep -q '^app_cache|Apps|' "${LIB}/notifications.sh" && pass "trigger app_cache in the catalog" || fail "trigger"

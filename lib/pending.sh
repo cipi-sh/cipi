@@ -408,7 +408,7 @@ _pending_logrotate() {
     local out
     out=$(logrotate_cipi_check) && return 0
     _pending_add warning logrotate "logrotate reports a problem with a Cipi rule: $(head -n 1 <<< "$out" | cut -c1-200)" \
-        "cipi app fix-permissions   (it rewrites Cipi's rules; to see what logrotate says: logrotate -d /etc/logrotate.d/cipi-*)"
+        "cipi app fix-permissions   (it rewrites Cipi's rules and takes Cipi's logs out of the rules of other packages; to see what logrotate says: logrotate -d /etc/logrotate.conf)"
 }
 
 # Fills PENDING_ITEMS, and keeps the list for `cipi status` (the panel asks

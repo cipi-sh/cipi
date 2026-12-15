@@ -66,6 +66,8 @@ monitor_ok|Monitor|Monitor check recovered
 ssl_install|SSL|SSL certificate installed
 ssl_force|SSL|HTTP → HTTPS redirect forced
 ssl_renew|SSL|SSL certificates renewed
+ssl_acme|SSL|ACME CA for new certificates changed (Let's Encrypt or your own)
+ssl_trust|Security|Certificate authority trusted or removed (cipi ssl trust)
 php_install|PHP|PHP version installed
 php_switch|PHP|System PHP switched
 php_remove|PHP|PHP version removed

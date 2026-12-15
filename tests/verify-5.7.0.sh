@@ -70,6 +70,7 @@ panel_dns_check(){ echo "panel_dns_check $*" >> "${CALLS}"; return 0; }
 _panel_sudoers_ensure(){ echo "_panel_sudoers_ensure" >> "${CALLS}"; }
 vault_read(){ cat "${CIPI_CONFIG}/$1"; }
 vault_write(){ cat > "${CIPI_CONFIG}/$1.tmp" && mv "${CIPI_CONFIG}/$1.tmp" "${CIPI_CONFIG}/$1"; }
+certbot_ca_args(){ :; }; certbot_ca_label(){ echo "Let's Encrypt"; }; certbot_output_filter(){ cat; }   # common.sh (5.33.0): Let's Encrypt, the output as it is
 certbot(){
     echo "certbot $*" >> "${CALLS}"
     if [[ "$1" == delete ]]; then rm -f "@@R@@/etc/letsencrypt/renewal/${3}.conf"; return 0; fi

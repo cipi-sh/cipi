@@ -199,7 +199,7 @@ echo "--- deploy durations"
 DEPFN="${TMP}/dep.sh"
 # deploy.log lives in /var/log/cipi-apps/<app> since 5.9.0: here, under the temp dir like the home
 { extract deploy.sh deploy_app_home | sed "s|/home/|${TMP}/home/|"; echo "deploy_log_file() { echo \"${TMP}/home/\${1:-}/logs/deploy.log\"; }"
-  extract deploy.sh _deploy_fmt_secs; extract deploy.sh _deploy_release_took; } > "$DEPFN"
+  extract common.sh fmt_duration; extract deploy.sh _deploy_fmt_secs; extract deploy.sh _deploy_release_took; } > "$DEPFN"
 mkdir -p "${TMP}/home/demo/logs"
 cat > "${TMP}/home/demo/logs/deploy.log" <<'EOF'
 [2026-10-24 08:50:00] ===== deploy OK  app=demo release=28 duration=9s exit=0 =====
@@ -211,8 +211,8 @@ EOF
 [[ "$(bash -c "source $DEPFN; _deploy_release_took demo 28")" == "9s" ]] && pass "release 28 took 9s" || fail "took 28"
 [[ -z "$(bash -c "source $DEPFN; _deploy_release_took demo 27")" ]] && pass "unknown release: empty" || fail "took 27 not empty"
 [[ -z "$(bash -c "source $DEPFN; _deploy_release_took demo 30")" ]] && pass "a failed deploy is not a duration" || fail "took 30 not empty"
-[[ "$(bash -c "source $DEPFN; _deploy_fmt_secs 125")" == "2m05s" && "$(bash -c "source $DEPFN; _deploy_fmt_secs 3725")" == "1h02m" ]] \
-    && pass "durations formatted (2m05s, 1h02m)" || fail "fmt secs"
+[[ "$(bash -c "source $DEPFN; _deploy_fmt_secs 125")" == "2m 5s" && "$(bash -c "source $DEPFN; _deploy_fmt_secs 3725")" == "1h 2m" ]] \
+    && pass "durations formatted (2m 5s, 1h 2m)" || fail "fmt secs"
 grep -q '"RELEASE" "DEPLOYED" "TOOK" "COMMIT" "SUBJECT"' "${LIB}/deploy.sh" && pass "--releases has a TOOK column" || fail "no TOOK column"
 
 # ── 6. .env: CIPI_DEPLOY_BRANCH and REDIS_* ──────────────────

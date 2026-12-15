@@ -1907,6 +1907,13 @@ EOF
     rm -f /etc/logrotate.d/cipi-apps
     rm -f /etc/logrotate.d/nginx
     rm -f /etc/logrotate.d/fail2ban
+    # auth.log and ufw.log are in Ubuntu's rules for rsyslog and ufw too:
+    # logrotate refuses a log named twice and every run ends in an error
+    # (#640). They are taken out of those rules (logrotate_distro_dedupe).
+    if [[ -f "${CIPI_LIB}/common.sh" ]]; then
+        # shellcheck source=/dev/null
+        ( source "${CIPI_LIB}/common.sh" && logrotate_distro_dedupe >/dev/null ) 2>/dev/null || true
+    fi
 
     # The audit trail (5.29.0): /var/log/cipi rotated on its own and kept like
     # the security logs (cipi-admin-logs); a root copy of the panel API's

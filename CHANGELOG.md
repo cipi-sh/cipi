@@ -4,6 +4,57 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.33.0] — 2026-12-15
+
+**Cipi on a private network.** A server the internet cannot reach — in a VPC, on premises, behind a VPN — gets no certificate from Let's Encrypt over HTTP, and its apps, panels and Git server often have certificates of a CA of the company's own. Two commands make Cipi at home there: `cipi ssl trust` puts that CA in the server's store, so the health checks, PHP, Git, Composer and certbot trust what it signs, and `cipi ssl acme` asks every certificate of its ACME server — step-ca, Vault PKI, EJBCA — instead of Let's Encrypt, issued and renewed the same way. With the installer's `SERVER_IP`, `SSH_HARDENING=low` and the panels' `--cert= --key=` at setup, the whole of it is the new guide *Cipi on a private network*.
+
+**The page cache keeps the keys of a large cache, and knows a session when it sees one** (#637, #639, from the community): the room for the keys grows with the size of the cache, `<app>-session` (Laravel 11+, Acorn) is a session and WooCommerce's `sbjs_session` is not.
+
+**logrotate.service no longer fails every night** (#640). **Durations read as people read them** — `Duration: 9m 14s`, not `554s`. **python-cloudflare's thirty-line warning** is gone from a DNS-01 certificate's output.
+
+### Added
+
+- **`cipi ssl trust`** (lib/ssl-ca.sh) — `[list] [--json]`, `add <file> [--name=NAME]`, `add --pem-stdin` (the panel), `remove <NAME>`.
+  - **The CA goes into the system's store**, `/usr/local/share/ca-certificates/cipi/<name>.crt` and `update-ca-certificates`: curl and the post-deploy health check, PHP (OpenSSL, cURL), Git, Composer and certbot trust what it signs. Without it, an app served with a certificate of the company's CA failed every health check — and a release with automatic rollback went back — and the panel could not reach the API of a server that has one.
+  - **Checked before it is added**: one certificate per name (a bundle is refused, with the reason), not expired, a CA's (`CA:TRUE`) or self-signed — a server's certificate is refused: trust the CA that issued it. The same certificate already trusted, under any name, is not added twice. The name comes from its CN when none is given.
+  - **If `update-ca-certificates` fails**, the file is taken back out and nothing is added.
+  - Logged, and notified as **`ssl_trust`** (Security). The output says that Node keeps its own list (`NODE_EXTRA_CA_CERTS`).
+- **`cipi ssl acme`** — `[show] [--json]`, `set --server=<directory URL> [--eab-kid=ID --eab-hmac=KEY] [--ca=<file>]`, `remove`.
+  - **Every certificate Cipi asks certbot for goes to that server**: apps over HTTP-01 and over Cloudflare DNS-01, previews, `cipi api`/`cipi gui` and their `ssl` and `move`, the server's domain for webhooks (`certbot_ca_args`, lib/common.sh). certbot writes the server in each certificate's renewal file, so **each certificate renews where it was issued**: changing the CA leaves the existing ones as they are until they are asked for again — `show` and `remove` say which ones renew from it.
+  - **Asked first**: the server must answer with an ACME directory (`newAccount`, `newOrder`) over HTTPS trusted here; otherwise nothing is saved, and a TLS error names `cipi ssl trust add` (or `--ca=`, which trusts the root in the same step).
+  - **The external account binding** is kept in the vault (`ssl-acme.json`), given to certbot only while it has no account on that server — after that the HMAC key stays off the command line — and never shown: `--json` says `eab` and the key id.
+  - The messages name the CA (*Requesting a certificate from the ACME CA at ca.internal:9000*); `cipi ssl status` says where new certificates come from and how many CAs of your own are trusted. Logged, and notified as **`ssl_acme`** (SSL).
+- **The panel** (`www-data` sudoers): `cipi ssl trust *`, `cipi ssl acme *` — the CA on standard input only, never a path of the server.
+- **`cipi help ssl`**, completion: `trust`, `acme`. **`cipi help api`/`gui`** and their usage lines say that `cipi api <domain>` and `cipi gui <domain>` take `--cert= --key= [--chain=] | --pem-stdin` at setup — there since 5.25.0, shown nowhere.
+- **`fmt_duration`** (lib/common.sh): 45s, 9m 14s, 1h 5m — a zero part left out (2m, 1h).
+
+### Changed
+
+- **The page cache: room for the keys of a larger cache** (#637). The zone of an app's page cache holds the keys of its pages, and was 10 MB whatever the size: about 80,000 pages. An app given 2g or more filled its keys before its disk, and nginx deleted pages long before `max_size`, without a word. The zone is now 1 MB for every 100 MB of cache, 10 MB at least — the same as before up to 1g, byte for byte; 2g → 20m, 100g → 1024m.
+- **The page cache: which cookies are a session** (#639). `<app>-session` is — the Laravel skeleton names the cookie with a hyphen since Laravel 11, and so does Acorn (Sage, Radicle): a visitor with it could be served another visitor's page (a CSRF token, a Livewire form). WooCommerce's `sbjs_session` is not — the order attribution sets it for every visitor, so from the second page on nobody got a cached page.
+- **Durations in every message**: the deploy notifications (`Duration: 9m 14s`, by `cipi deploy` and by a webhook's deploy — `cipi-app-deploy` carries its own copy of the function, kept the same by a test), *Deploy completed (release 63, 1m 35s)*, `cipi.log` (`DEPLOY OK: shop release=63 in 1m 35s`), `cipi deploy --status`, `--releases` and `--history`. **The deploy log's banner keeps its seconds** (`duration=554s`): the panel and `cipi deploy --status` read them back.
+- **The messages of a certificate that failed** name the CA it was asked of, and for the panels the way to a certificate of your own.
+
+### Fixed
+
+- **logrotate.service failed every night** (#640). Cipi's rule for the security logs (`cipi-security-logs`) names `/var/log/auth.log` and `/var/log/ufw.log`, and so do Ubuntu's rules for rsyslog and ufw: logrotate refuses a log named twice — "duplicate log entry" — and ends with exit 1.
+  - **`logrotate_distro_dedupe`** (lib/common.sh): the name is taken out of the other rule, with a comment where it was — rsyslog's keeps its other logs and its `postrotate` — and a rule left with no log at all is set aside as `<name>.disabled`, a name logrotate does not read: ufw's. Not with `dpkg-divert` (Debian's policy says not to divert a conffile); a conffile that is not there is one the admin removed, and dpkg does not put it back on an upgrade — what setup.sh already relies on for nginx's and fail2ban's rules. Only an exact path in a rule that is not Cipi's is changed; a glob, two other packages' rules, a `.disabled` already in the way are left as they are and said. A failed `logrotate.service` is reset.
+  - **Run by** the installer, migration 5.33.0, and `cipi app fix-permissions` — what `cipi pending` names when an upgrade of rsyslog or ufw brings the name back.
+  - **`logrotate_cipi_check`** (`cipi pending`, `cipi app fix-permissions`, the migrations) reads the whole configuration for a duplicate, not Cipi's rules alone: read on their own they cannot show it, which is why it went unreported.
+  - **What it changed in fact**: the unit's state. With Ubuntu's logrotate (3.21) the other logs of rsyslog's rule — `syslog`, `kern.log`, `mail.log` — were still rotated: logrotate drops the name it refuses, not the whole rule (checked with the real logrotate).
+- **python-cloudflare 2.20's warning** in the output of a DNS-01 certificate (reported by a user on Ubuntu 26.04): `python3-cloudflare` 2.20 — 26.04's; 24.04 has 2.11 — is the last 2.x release, published to print a thirty-line `PendingDeprecationWarning` every time it is used, and certbot's Cloudflare plugin uses it. Nothing was wrong: the certificate is issued. The library forces the warning (`warnings.simplefilter('always')`), so `PYTHONWARNINGS` cannot silence it; `certbot_output_filter` (lib/common.sh) leaves out its header, its `!! … !!` block and the source line after it — every other line passes, as it comes (`PYTHONUNBUFFERED`), and certbot's exit code with it — for DNS-01 issuance and `cipi ssl renew`.
+- **The README's link to previews** (#638).
+
+### Notes
+
+- **Migration 5.33.0**, in three independent parts, each tolerating failure: the keys zone of a page cache larger than 1g (#637), the cookie map (#639), the logrotate duplicates (#640). The two contributions came with migrations numbered 5.33.0 and 5.33.1 as placeholders: they are one, so that a release of 5.33.0 does not run a 5.33.1 again at the next update.
+- **Not carried by `cipi sync`**: the trusted CAs and the ACME server are the network's, set again on the server it moves to.
+- **The API, the panel, the SDK and the CLI client follow** — cipi/api 1.61.0 (`/api/ssl/trust`, `/api/ssl/acme`, MCP `SslCaShow`), cipi/gui 4.26.0 (Server → Certificates; durations), the PHP SDK (`ssl()->trust()`, `trustFromFile()`, `trusted()`, `untrust()`, `setAcme()`, `acme()`, `removeAcme()`) and `cipi-cli` (`ssl trust`, `ssl acme`; durations). The documentation has the guide *Cipi on a private network* and the sections of `ssl`, `installation`, the panels and the page cache.
+- **The suite**, run whole on this branch and on `master`: no failure that `master` does not have (those are the version checks of earlier releases and a few that need a real server). The harnesses of `verify-5.7.0.sh` and `verify-5.8.2.sh` define the new helpers of common.sh, `verify-5.25.0-ssl.sh` reads the longer completion of `cipi ssl`, and `verify-5.17.0.sh` the help topics as they are now (an assertion that was out of date before this release).
+- **Not run on a real server.** `tests/verify-ssl-ca.sh` (47 checks) with a test PKI made by a real `openssl` — a root, a server certificate it signed, an expired CA — and `update-ca-certificates`, `curl` and certbot's ACME server stubbed; `tests/verify-logrotate-duplicates.sh` (30) with the real logrotate on Ubuntu 24.04's rules; `tests/verify-durations.sh` (10); `verify-cache-keys-zone.sh` and `verify-cache-acorn-session.sh` (23 and 23) on the merged migration. Not run: a real step-ca, certbot against it, `update-ca-certificates` on a real store.
+
+---
+
 ## [5.32.2] — 2026-12-12
 
 **From the panel, saving an S3 destination or the SMTP settings ended with "Stopped unexpectedly".** On a server where neither tool was installed yet:

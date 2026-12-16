@@ -5,6 +5,11 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.34.0 adds `app deploy-key` (the key an app reads its repository with:
+# shown, --json; --regenerate makes a new one and, with a token for the forge,
+# puts it on the repository and takes the old one off — the panel asks first,
+# so the command does not: no terminal, no question).
+#
 # 5.32.0 adds `aws database`, `aws cache`, `aws queues` (RDS, ElastiCache, SQS
 # for an app: on, off, status) and `aws instances` (read-only). Deleting stays
 # the server's: `database *`, `cache *` and `queues *` reach `destroy`, which
@@ -245,6 +250,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi app artisan *, \
                                /usr/local/bin/cipi app run *, \
                                /usr/local/bin/cipi app deploy-config *, \
+                               /usr/local/bin/cipi app deploy-key *, \
                                /usr/local/bin/cipi app suspend *, \
                                /usr/local/bin/cipi app unsuspend *, \
                                /usr/local/bin/cipi auth create *, \

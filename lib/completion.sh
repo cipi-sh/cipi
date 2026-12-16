@@ -184,7 +184,7 @@ _cipi_complete() {
 
         app)
             case $pos in
-                1) sub="create list show status edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs sbom tinker artisan run deploy-config reset-password reset-db-password fix-permissions" ;;
+                1) sub="create list show status edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs sbom tinker artisan run deploy-config deploy-key reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
                        create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --shared-dirs= --switch= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
                        reverb) sub="enable disable status" ;;
@@ -201,6 +201,7 @@ _cipi_complete() {
                        limits)  sub="--fpm-max-children= --force --request-timeout= --memory-limit= --octane-workers= --worker-procs= --disk=" ;;
                        jit)     sub="status on off --json" ;;
                        sbom)    sub="--format=table --format=cyclonedx --format=spdx --json --dev --release= --output=" ;;
+                       deploy-key) sub="--regenerate --yes --json --raw" ;;
                    esac ;;
                 4) case "$w1" in
                        jit)     sub="--mode=tracing --mode=function --buffer=" ;;

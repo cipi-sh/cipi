@@ -4,6 +4,29 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.34.0] — 2026-12-17
+
+**The deploy key of an app has a command of its own: `cipi app deploy-key <app>` shows it, `--regenerate` replaces it.** Until now the key was shown by `cipi deploy <app> --key`, and a new one came only from `cipi git refresh --rotate-keys` — which needs a token for the forge and does nothing without one. Now one command shows the key to add to the repository, says whether Cipi put it there and where it goes when it did not, and makes a new one with or without a token: with one, the new key is on the repository before the old one is gone, and a forge that refuses it changes nothing.
+
+### Added
+
+- **`cipi app deploy-key <app> [--json] [--raw]`** (lib/deploy-key.sh) — the key the repository reads, alone on its line to copy; its fingerprint; the repository and its branch; on the forge, *added by Cipi ✓* with its ID, or where to add it (GitHub, GitLab, Bitbucket, Azure DevOps, Origin, CodeCommit — every forge for a git host Cipi has no API for: Gitea, Forgejo, a server of your own, with `--trust-host`) and the token that would let Cipi do it. `--raw` prints the key and nothing else, for a script; `--json` everything, for the panel. On AWS CodeCommit the key is the RSA one IAM has (`~/.ssh/id_rsa.pub`), not the ed25519 one.
+- **`cipi app deploy-key <app> --regenerate [--yes] [--json]`** — a new key in place of the old one.
+  - **With a token for the forge** (`cipi git status`): the new pair is made beside the old one, as the app user, and put on the repository first. If the forge refuses it, nothing changes — key, `authorized_keys`, apps.json — and the forge's reason is shown. Then the pair takes the old one's place, `~/.ssh/authorized_keys` gets the new line instead of the old one (Deployer signs in to localhost with it; other lines are kept), the old key is taken off the repository — by the ID Cipi saved and under any other ID the forge has it — and the repository is read with the new key, branch included.
+  - **Without a token**, or on a git host Cipi has no API for: the key is made all the same, and the output says where to add it and which old key (its fingerprint) to remove. Deploys fail until it is there, so on a terminal it asks first (`--yes`: it does not). The ID Cipi had saved was the old key's and is dropped.
+  - **A public repository that is not yours, or none**: a new key here, nothing to do on the repository.
+  - Refused while a deploy of the app is running. CodeCommit: both keys are new, the RSA one on IAM and `~/.ssh/config` naming its new ID.
+  - Logged (`DEPLOY KEY REGENERATED: shop provider=github registered=true old=SHA256:… new=SHA256:…`) and notified as `git_configure`. With `--json` the answer alone is on standard output (`regenerated`, `registered`, `previous_fingerprint`, `previous_removed`, `repository_access`); the steps go to standard error.
+- **The same, with the app first: `cipi app <app> deploy-key [--regenerate]`.**
+- **The panel** (`www-data` sudoers): `cipi app deploy-key *`. It asks before regenerating; the command asks only on a terminal.
+- **`cipi help app`** (a *Deploy key* section), **completion**: `deploy-key`, `--regenerate --yes --json --raw`.
+
+### Changed
+
+- **`cipi deploy <app> --key`** shows what `cipi app deploy-key <app>` shows (and takes `--json`, `--raw`): one place for the key, the forge and where it goes.
+- **The hints that named `cipi deploy <app> --key`** — a deploy refused with *Permission denied (publickey)*, a repository the key cannot read on a git host Cipi has no API for, a preview whose key cannot read its repository yet — name `cipi app deploy-key <app>`.
+- `cipi git refresh --rotate-keys` swaps the line in `authorized_keys` with the same function as `--regenerate` (`_git_authorized_keys_swap`, lib/git.sh); nothing else changes for it.
+
 ## [5.33.0] — 2026-12-15
 
 **Cipi on a private network.** A server the internet cannot reach — in a VPC, on premises, behind a VPN — gets no certificate from Let's Encrypt over HTTP, and its apps, panels and Git server often have certificates of a CA of the company's own. Two commands make Cipi at home there: `cipi ssl trust` puts that CA in the server's store, so the health checks, PHP, Git, Composer and certbot trust what it signs, and `cipi ssl acme` asks every certificate of its ACME server — step-ca, Vault PKI, EJBCA — instead of Let's Encrypt, issued and renewed the same way. With the installer's `SERVER_IP`, `SSH_HARDENING=low` and the panels' `--cert= --key=` at setup, the whole of it is the new guide *Cipi on a private network*.

@@ -346,7 +346,7 @@ DAN() {   # <app> <log>
         '[2026-12-02 01:11:35] [localhost] fatal: Could not read from remote repository.' '[2026-12-02 01:11:35] task deploy:failed'
 } > "$BT/key.log"
 out=$(DAN blog "$BT/key.log")
-grep -q "The Git host refused this app's deploy key" <<< "$out" && grep -q 'cipi deploy blog --key' <<< "$out" && grep -q 'cipi app edit blog --repository=https://' <<< "$out" \
+grep -q "The Git host refused this app's deploy key" <<< "$out" && grep -q 'cipi app deploy-key blog' <<< "$out" && grep -q 'cipi app edit blog --repository=https://' <<< "$out" \
     && pass "\"Permission denied (publickey)\": the key to add, and the https:// address of a public repository" || fail "access note: ${out}"
 printf '%s\n' '[2026-12-02 01:17:05] ===== deploy start  app=blog trigger=panel branch=0.x from-release=none =====' '[2026-12-02 01:27:57] task rust:migrate' \
     '[2026-12-02 01:27:57] [localhost] err database connection `postgres` uses an unsupported or disabled driver' >> "$BT/key.log"

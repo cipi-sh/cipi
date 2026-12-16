@@ -1405,7 +1405,7 @@ git_verify_repo_access() {
             info "Save the IAM credentials and Cipi uploads the key: $(_git_token_hint "$provider") && cipi git refresh ${app}"
         fi
     else
-        info "Add the deploy key to the repository (cipi deploy ${app} --key shows it)"
+        info "Add the deploy key to the repository (cipi app deploy-key ${app} shows it, and where it goes)"
         info "A host on a non-standard port or an unknown host key: cipi deploy ${app} --trust-host=<host[:port]>"
     fi
     info "Check again at any time: cipi git check ${app}"
@@ -1666,10 +1666,19 @@ _git_rotate_local_key() {
     sudo -u "$app" ssh-keygen -t ed25519 -C "${app}@cipi" -f "${home}/.ssh/id_ed25519" -N "" -q
     app_sh "$app" 'chmod 600 "$1/id_ed25519"; chmod 644 "$1/id_ed25519.pub"' "${home}/.ssh" < /dev/null
     local new_pub; new_pub=$(app_read "$app" "${home}/.ssh/id_ed25519.pub")
-    local ak="${home}/.ssh/authorized_keys"
+    _git_authorized_keys_swap "$app" "$old_pub" "$new_pub"
+    app_as "$app" chmod 700 "${home}/.ssh" < /dev/null
+    printf '%s\n' "$new_pub"
+}
+
+# The old deploy key's line out of ~/.ssh/authorized_keys, the new one in —
+# Deployer SSHs to localhost as the app user with that key. A new file renamed
+# over the old one when there is a line to drop, an append when there is not;
+# edited by the app user. Also cipi app deploy-key --regenerate (deploy-key.sh).
+_git_authorized_keys_swap() {   # <app> <old public key, or ""> <new public key>
+    local app="$1" old_pub="$2" new_pub="$3" blob=""
+    local ak="/home/${app}/.ssh/authorized_keys"
     [[ -n "$old_pub" ]] && blob=$(_git_key_blob "$old_pub")
-    # The old key's line out, the new one in: a new file renamed over the old
-    # one when there is a line to drop, an append when there is not.
     printf '%s\n' "$new_pub" | _app_file_op "$app" "$ak" '
         ak="$1"; blob="$2"; umask 077
         touch "$ak" || exit 1
@@ -1681,8 +1690,6 @@ _git_rotate_local_key() {
             cat >> "$ak" || exit 1
         fi
         chmod 600 "$ak"' "$blob"
-    app_as "$app" chmod 700 "${home}/.ssh" < /dev/null
-    printf '%s\n' "$new_pub"
 }
 
 # A new secret where each receiver reads it: cipi/agent in the app's .env

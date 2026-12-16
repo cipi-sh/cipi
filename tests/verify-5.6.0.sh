@@ -224,7 +224,7 @@ grep -q 'Renew the GitHub token' <<< "$out" && grep -q 'cipi git github-token <t
     && pass "with a token: renew it, then refresh" || fail "hints (token): ${out}"
 echo '{}' > "${TMP}/server.json"
 out=$(ga shop git@git.example.com:acme/shop.git main)
-grep -q -- '--trust-host' <<< "$out" && grep -q 'cipi deploy shop --key' <<< "$out" \
+grep -q -- '--trust-host' <<< "$out" && grep -q 'cipi app deploy-key shop' <<< "$out" \
     && pass "an unknown host: where the key goes and --trust-host" || fail "hints (unknown host): ${out}"
 out=$(ga shop git@github.com:acme/shop.git main shop.test wt1 "ssh-ed25519 AAAA shop@cipi")
 grep -q 'RC=1 ACCESS=denied' <<< "$out" && ! grep -q 'token:' <<< "$out" \

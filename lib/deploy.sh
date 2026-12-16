@@ -202,7 +202,7 @@ _deploy_access_note() {   # <app> <deploy log>
     run=$(tail -n 600 -- "$lf" 2>/dev/null | awk '/===== deploy start /{ buf = "" } { buf = buf $0 "\n" } END { printf "%s", buf }')
     grep -q 'Permission denied (publickey' <<< "$run" || return 0
     warn "The Git host refused this app's deploy key: the repository does not have it — or is not yours to add it to."
-    warn "The key, to add to the repository as a read-only deploy key: cipi deploy ${app} --key"
+    warn "The key, to add to the repository as a read-only deploy key: cipi app deploy-key ${app}"
     warn "A public repository needs none when it is given by its https:// address: cipi app edit ${app} --repository=https://…"
     return 0
 }
@@ -1677,33 +1677,12 @@ _deploy_releases() {
     echo ""
 }
 
+# The deploy key: the same as cipi app deploy-key <app> (lib/deploy-key.sh).
 _deploy_key() {
     local app="$1"
-    local kf="/home/${app}/.ssh/id_ed25519.pub"
-    [[ ! -f "$kf" ]] && { error "Key not found"; exit 1; }
-    echo -e "\n${BOLD}Deploy Key for '${app}'${NC}"
-    echo -e "${CYAN}$(app_read "$app" "$kf" || true)${NC}\n"
-
-    local git_prov; git_prov=$(app_get "$app" git_provider)
-    local git_dkid; git_dkid=$(app_get "$app" git_deploy_key_id)
-    if [[ -n "$git_prov" && -n "$git_dkid" ]]; then
-        echo -e "  ${GREEN}✓ Auto-configured on ${git_prov} (ID: ${git_dkid})${NC}"
-    else
-        echo "Add as Deploy Key in your Git provider:"
-        echo "  GitHub:      Repo → Settings → Deploy keys → Add deploy key"
-        echo "  GitLab:      Repo → Settings → Repository → Deploy keys"
-        echo "  Origin:      origin ssh-key add ~/.ssh/id_ed25519.pub  (account SSH key)"
-        echo "  Bitbucket:   Repo → Repository settings → Access keys"
-        echo "  Azure:       User settings → SSH public keys"
-        echo "  CodeCommit:  IAM → user → Security credentials → Upload SSH public key"
-        echo "  Gitea:       Repo → Settings → Deploy keys → Add key"
-        echo "  Forgejo:     Repo → Settings → Deploy keys → Add key"
-        echo "  Custom:      append to ~/.ssh/authorized_keys on the git server"
-    fi
-    echo ""
-    echo "  Trust the host fingerprint with:"
-    echo "  ${CYAN}cipi deploy ${app} --trust-host=<host[:port]>${NC}"
-    echo ""
+    # shellcheck source=/dev/null
+    declare -f app_deploy_key_cmd >/dev/null 2>&1 || source "${CIPI_LIB}/deploy-key.sh"
+    _dk_show "$app"
 }
 
 _deploy_trust_host() {

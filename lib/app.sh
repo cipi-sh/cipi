@@ -7605,12 +7605,26 @@ app_command() {
         artisan) app_artisan "$@" ;;
         run)     app_run "$@" ;;
         deploy-config) app_deploy_config "$@" ;;
+        # The key the repository is read with, and a new one (lib/deploy-key.sh).
+        deploy-key)
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/deploy-key.sh"
+            app_deploy_key_cmd "$@" ;;
         suspend)   app_suspend "$@" ;;
         unsuspend) app_unsuspend "$@" ;;
         reset-password)    app_reset_password "$@" ;;
         reset-db-password) app_reset_db_password "$@" ;;
         fix-permissions|fixperms) app_fix_permissions "$@" ;;
-        *) error "Unknown: $sub"; echo "Use: create list show edit delete convert clone feature-branch reverb limits jit sbom env webhook logs tinker artisan run deploy-config suspend unsuspend reset-password reset-db-password fix-permissions"; echo "      webhook show <app> [--json] | auto <app> on|off | rotate <app> | recreate <app> [--rotate-secret]"; echo "      feature-branch <app> <branch> [--db=empty|copy|none] [--delete]  (the preview of a branch: cipi preview)"; echo "      logs read <app> [--type=T] [--page=N] [--per-page=N]  (API snapshot)"; echo "      run --commands [--json]  (list whitelisted binaries)"; exit 1 ;;
+        *)
+            # The app first, the action after it: cipi app <app> deploy-key [--regenerate].
+            if [[ "${1:-}" == "deploy-key" && -n "$sub" && "$sub" != -* ]] && app_exists "$sub"; then
+                shift
+                # shellcheck source=/dev/null
+                source "${CIPI_LIB}/deploy-key.sh"
+                app_deploy_key_cmd "$sub" "$@"
+                return
+            fi
+            error "Unknown: $sub"; echo "Use: create list show edit delete convert clone feature-branch reverb limits jit sbom env webhook logs tinker artisan run deploy-config deploy-key suspend unsuspend reset-password reset-db-password fix-permissions"; echo "      deploy-key <app> [--json] [--raw] | deploy-key <app> --regenerate [--yes] [--json]"; echo "      webhook show <app> [--json] | auto <app> on|off | rotate <app> | recreate <app> [--rotate-secret]"; echo "      feature-branch <app> <branch> [--db=empty|copy|none] [--delete]  (the preview of a branch: cipi preview)"; echo "      logs read <app> [--type=T] [--page=N] [--per-page=N]  (API snapshot)"; echo "      run --commands [--json]  (list whitelisted binaries)"; exit 1 ;;
     esac
 }
 

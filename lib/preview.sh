@@ -332,7 +332,7 @@ preview_create() {
     case "$deployed" in
         ok)        echo -e "  Deploy     ${GREEN}released ✓${NC}" ;;
         failed)    echo -e "  Deploy     ${RED}failed${NC} ${DIM}— cipi deploy ${name} --log; then: cipi deploy ${name}${NC}" ;;
-        no-access) echo -e "  Deploy     ${YELLOW}not run${NC} ${DIM}— the preview's deploy key cannot read the repository yet: cipi deploy ${name} --key, then cipi deploy ${name}${NC}" ;;
+        no-access) echo -e "  Deploy     ${YELLOW}not run${NC} ${DIM}— the preview's deploy key cannot read the repository yet: cipi app deploy-key ${name}, then cipi deploy ${name}${NC}" ;;
         skipped)   echo -e "  Deploy     ${DIM}not run (--no-deploy): cipi deploy ${name}${NC}" ;;
     esac
     if [[ "$(app_get "$name" git_public)" == "true" ]]; then

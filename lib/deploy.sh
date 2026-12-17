@@ -270,9 +270,44 @@ _deploy_branch_note() {   # <app> <deploy log>
     return 0
 }
 
+# Deployer's own verbosity, asked of `cipi deploy`: -v, -vv, -vvv, --verbose
+# (= -v), --verbose=1|2|3. Until 5.34.0 an option with one dash was dropped
+# without a word — parse_args reads --name alone — so `cipi deploy shop -vvv`
+# ran as quiet as without it, on the day someone needed to see which command
+# a deploy was waiting on. -v names each task's commands, -vv adds their
+# output, -vvv everything Deployer knows (the ssh client's calls among it).
+# What is printed is in the deploy log too, as every line of a deploy is.
+# Any other option with one dash is refused, not ignored: nothing else of
+# `dep deploy` is passed on (-f, -o and the like would deploy something Cipi
+# did not write). Sets DEPLOY_DEP_OPTS ("" or one of -v -vv -vvv); 1 with the
+# reason.
+DEPLOY_DEP_OPTS=""
+_deploy_dep_opts() {   # <arguments of cipi deploy <app>…>
+    local a level=0 n
+    DEPLOY_DEP_OPTS=""
+    for a in "$@"; do
+        case "$a" in
+            -v|-vv|-vvv) n=$(( ${#a} - 1 )) ;;
+            --verbose)   n=1 ;;
+            --verbose=[123]) n="${a#--verbose=}" ;;
+            --verbose=*) error "--verbose takes 1, 2 or 3 (the same as -v, -vv, -vvv)"; return 1 ;;
+            --*|-) continue ;;
+            -*) error "Unknown option '${a}' — Deployer's verbosity is -v, -vv or -vvv (--verbose=1|2|3); Cipi's own options have two dashes: cipi help deploy"; return 1 ;;
+            *) continue ;;
+        esac
+        (( n > level )) && level=$n
+    done
+    case $level in
+        1) DEPLOY_DEP_OPTS="-v" ;;
+        2) DEPLOY_DEP_OPTS="-vv" ;;
+        3) DEPLOY_DEP_OPTS="-vvv" ;;
+    esac
+    return 0
+}
+
 deploy_command() {
     local app="${1:-}"; shift||true
-    [[ -z "$app" ]] && { error "Usage: cipi deploy <app> [--rollback|--releases|--history|--last|--log|--status|--key|--webhook|--snapshot|--snapshot-required|--rollback-on-unhealthy]  ·  cipi deploy --last"; exit 1; }
+    [[ -z "$app" ]] && { error "Usage: cipi deploy <app> [-v|-vv|-vvv] [--rollback|--releases|--history|--last|--log|--status|--key|--webhook|--snapshot|--snapshot-required|--rollback-on-unhealthy]  ·  cipi deploy --last"; exit 1; }
     # The two forms that only read, with the flag first: every app's last
     # run, and one app's history. A Cipi older than 5.9.0 takes the flag for
     # an app name and answers "not found"; `cipi deploy <app> --history` on
@@ -287,7 +322,9 @@ deploy_command() {
             parse_args "$@"; _deploy_history "$app"; return ;;
     esac
     app_exists "$app" || { error "App '$app' not found"; exit 1; }
+    unset ARG_verbose
     parse_args "$@"
+    _deploy_dep_opts "$@" || exit 1
 
     if   [[ "${ARG_rollback:-}" == "true" ]];        then _deploy_rollback "$app"
     elif [[ "${ARG_history:-}" == "true" ]];         then _deploy_history "$app"
@@ -547,7 +584,7 @@ _deploy_run() {
     [[ "${SUDO_USER:-}" == "www-data" ]] && trigger="panel"
     deploy_log_open "$app" "$trigger" "$branch_disp" "$rel_before"
 
-    info "Deploying '${app}'..."
+    info "Deploying '${app}'...${DEPLOY_DEP_OPTS:+  (Deployer ${DEPLOY_DEP_OPTS})}"
     echo ""
 
     # `set -e` would abort the whole `cipi` process the moment Deployer exits
@@ -559,7 +596,7 @@ _deploy_run() {
     set +e
     # CIPI_DEPLOY_TRIGGER sits in the environment of this root sudo process,
     # where cipi-deploy-audit reads it back to tell a CLI deploy from the rest.
-    CIPI_DEPLOY_TRIGGER=cli sudo -u "$app" bash -c "cd ${home} && /usr/bin/php${php_ver} /usr/local/bin/dep deploy -f ${df} 2>&1" \
+    CIPI_DEPLOY_TRIGGER=cli sudo -u "$app" bash -c "cd ${home} && /usr/bin/php${php_ver} /usr/local/bin/dep deploy -f ${df}${DEPLOY_DEP_OPTS:+ ${DEPLOY_DEP_OPTS}} 2>&1" \
         | deploy_log_tee "$lf"
     rc=${PIPESTATUS[0]}
     [[ $had_e -eq 1 ]] && set -e
@@ -1565,7 +1602,7 @@ _deploy_rollback() {
     local rc=0 had_e=0
     [[ $- == *e* ]] && had_e=1
     set +e
-    CIPI_DEPLOY_TRIGGER=rollback sudo -u "$app" bash -c "cd ${home} && /usr/bin/php${php_ver} /usr/local/bin/dep rollback -f ${home}/.deployer/deploy.php 2>&1" \
+    CIPI_DEPLOY_TRIGGER=rollback sudo -u "$app" bash -c "cd ${home} && /usr/bin/php${php_ver} /usr/local/bin/dep rollback -f ${home}/.deployer/deploy.php${DEPLOY_DEP_OPTS:+ ${DEPLOY_DEP_OPTS}} 2>&1" \
         | deploy_log_tee "$lf"
     rc=${PIPESTATUS[0]}
     [[ $had_e -eq 1 ]] && set -e

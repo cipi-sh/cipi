@@ -615,24 +615,35 @@ version_at_least() {
 
 # Oldest release of each PHP branch that carries every security fix Cipi
 # knows about. Raised with each PHP security release; the last one was
-# 2026-11-19: 8.2.36, 8.3.37, 8.4.28 and 8.5.13, with among others
-#   CVE-2026-129289  PHP-FPM request smuggling through an unread request
-#                    body (needs fastcgi_keep_conn on, which Cipi never writes)
-#   CVE-2026-129291  PHP-FPM epoll use-after-free, worker to master (root)
-#   CVE-2026-126714, CVE-2026-115560  session files / serializer, RCE
-#   CVE-2026-129496  timezone cache use-after-free, RCE
-#   CVE-2026-129474  use-after-free in backtraces, RCE (8.5 and later)
+# 2026-12-17: 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 (announced the day
+# before with CRITICAL as its highest severity), with among others
+#   CVE-2026-128988  shell escaping bypass with legacy charsets, command
+#                    injection (escapeshellarg/escapeshellcmd)
+#   CVE-2026-150185  stale multibyte state in shell escaping hangs requests
+#                    on ZTS builds (FrankenPHP: the Octane apps)
+#   CVE-2026-151070  MySQL string escaping bypass with the gb18030 charset,
+#                    SQL injection; CVE-2026-151083 mysqlnd over-reads
+#   CVE-2026-150690, CVE-2026-150691  OPcache shared cache type confusion,
+#                    JIT memory corruption after a process is terminated
+#                    while compiling
+#   CVE-2024-8928    temporary files of aborted requests fill the disk
+#   CVE-2026-150739  DateTimeZone::getTransitions() loop, denial of service
+#   CVE-2026-150728  session files handler leaks path existence (strict mode)
+#   CVE-2026-151055, CVE-2026-151056  SOAP WSDL schemas that crash PHP
+# and, in parts a Cipi server does not run, CVE-2026-151113 and
+# CVE-2026-150630 (the Apache module), CVE-2026-150387 (PHP-FPM's sample
+# status page) and CVE-2026-151112 (PDO Firebird).
+# The one before was 2026-11-19: 8.2.36, 8.3.37, 8.4.28, 8.5.13, 8.6.0.
 # Empty for branches the PHP project no longer patches (8.1 and older).
-# 8.6.0 came out the same day with all of these fixed, so 8.6 starts at its
-# first release; a release candidate is reported as such
-# (php_security_state), not measured against this.
+# A release candidate is reported as such (php_security_state), not measured
+# against this.
 php_security_floor() {
     case "$1" in
-        8.2) echo "8.2.36" ;;
-        8.3) echo "8.3.37" ;;
-        8.4) echo "8.4.28" ;;
-        8.5) echo "8.5.13" ;;
-        8.6) echo "8.6.0" ;;
+        8.2) echo "8.2.37" ;;
+        8.3) echo "8.3.38" ;;
+        8.4) echo "8.4.29" ;;
+        8.5) echo "8.5.14" ;;
+        8.6) echo "8.6.1" ;;
     esac
 }
 

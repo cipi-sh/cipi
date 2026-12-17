@@ -91,6 +91,7 @@ package_remove|Packages|Optional package removed
 db_create|Database|Database created
 db_delete|Database|Database deleted
 db_switch|Database|Server on port 3306 replaced (MariaDB ⇄ MySQL)
+db_uninstall|Database|Database server removed from this machine
 search_install|Search|Meilisearch installed
 search_enable|Search|Search enabled for an app
 node_default|Node|Server-wide Node version changed

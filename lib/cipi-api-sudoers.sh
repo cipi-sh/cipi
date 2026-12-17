@@ -5,6 +5,11 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.34.0 also adds `db uninstall` (a database server replaced, MariaDB ⇄
+# MySQL, or removed: `--plan --json` says what it would find; the panel asks
+# first and passes --yes, and --force only when the person was shown the apps
+# that still read the server and said so again).
+#
 # 5.34.0 adds `app deploy-key` (the key an app reads its repository with:
 # shown, --json; --regenerate makes a new one and, with a token for the forge,
 # puts it on the repository and takes the old one off — the panel asks first,
@@ -347,6 +352,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi db engines, \
                                /usr/local/bin/cipi db engines --json, \
                                /usr/local/bin/cipi db install *, \
+                               /usr/local/bin/cipi db uninstall *, \
                                /usr/local/bin/cipi db default *, \
                                /usr/local/bin/cipi db create *, \
                                /usr/local/bin/cipi db delete *, \

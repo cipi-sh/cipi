@@ -31,7 +31,7 @@ db_command() {
         backup)    _db_backup "$@" ;;
         restore)   _db_restore "$@" ;;
         password)  _db_password "$@" ;;
-        *) error "Use: install uninstall default engines switch create list delete link unlink backup restore password upgrade"; exit 1 ;;
+        *) error "Use: install uninstall [--switch|--remove] default engines switch create list delete link unlink backup restore password upgrade"; exit 1 ;;
     esac
 }
 
@@ -1295,90 +1295,427 @@ HBA
     echo -e "  Create DB:      ${CYAN}cipi db create --engine=pgsql${NC}"
 }
 
+# ── cipi db uninstall ────────────────────────────────────────
+#
+#   cipi db uninstall <mariadb|mysql|pgsql> [--switch | --remove]
+#                     [--yes] [--force] [--no-dump] [--plan] [--json]
+#
+# Two things someone means by it, and until 5.34.0 neither could be done on
+# most servers — the default engine was refused, and so was any engine an app
+# had been created on:
+#
+#   --switch   MariaDB replaced with MySQL, or MySQL with MariaDB: what
+#              `cipi db switch` does, and under its rule — a server with no
+#              databases on port 3306, the data is not converted.
+#   --remove   No database server on this machine at all: the apps read
+#              theirs elsewhere (Amazon RDS, a managed database, another
+#              server) and the one here only takes memory and patches.
+#
+# On a terminal, with neither, the server on port 3306 asks which; PostgreSQL
+# has no other server to become, so it is removed. Without a terminal the
+# answer is --remove, and it is never implicit: --yes.
+#
+# What --remove keeps, because the databases may be someone's only copy:
+#   - a dump of every database, in /var/backups/cipi-db-uninstall/<server>-<time>/
+#     (root only). One that fails stops the command before anything changes;
+#     --no-dump goes without them.
+#   - the data directory, moved aside (/var/lib/mysql.<server>-removed-<time>),
+#     not deleted: the same server installed again reads it.
+#   - the command-line client (mariadb, mysqldump; psql, pg_dump): Laravel's
+#     schema:dump, `cipi aws database` and a dump of a database elsewhere
+#     need it.
+# What it refuses without --force: an app whose .env still points at this
+# server (DB_HOST 127.0.0.1, localhost, none) — it would answer 500 the
+# moment the server stops. An app on RDS (cipi aws database) or with another
+# DB_HOST is not in the way; that is the case this is for.
+#
+# The default engine moves to the other one when it is installed. With none
+# installed the server has no local database: `cipi app create` then makes a
+# Laravel app without one (its DB_* lines are in .env, to point elsewhere),
+# and `cipi db install <engine>` brings one back.
+
+[[ -z "${DB_UNINSTALL_DUMPS:-}" ]] && DB_UNINSTALL_DUMPS="/var/backups/cipi-db-uninstall"
+
+# The server on the engine, as packages name it: mariadb, mysql or pgsql.
+_db_uninstall_server() { [[ "$1" == "pgsql" ]] && echo pgsql || db_mysql_flavor; }
+
+# Where an app's .env says its database is: "local", "sqlite", or the host.
+_db_app_env_host() {   # <app>
+    local v="" env c
+    env=$(app_read "$1" "/home/${1}/shared/.env" 2>/dev/null || true)
+    c=$(grep -m1 -E '^[[:space:]]*DB_CONNECTION=' <<< "$env" | cut -d= -f2- | tr -d "\"'[:space:]" || true)
+    [[ "$c" == "sqlite" ]] && { echo sqlite; return 0; }
+    v=$(grep -m1 -E '^[[:space:]]*DB_HOST=' <<< "$env" | cut -d= -f2- || true)
+    v="${v%$'\r'}"; v="${v%%#*}"
+    v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+    v="${v#[\"\']}"; v="${v%[\"\']}"
+    [[ "$v" == \[*\]* ]] && v="${v#[}" && v="${v%%]*}"
+    [[ "$v" == *:*:* ]] || v="${v%%:*}"
+    case "${v,,}" in
+        ""|127.0.0.1|localhost|::1|0.0.0.0|"$(hostname 2>/dev/null)") echo local ;;
+        *) echo "$v" ;;
+    esac
+}
+
+# The apps with a database on the engine — their own (a Laravel app's) or one
+# linked to them — one per line: "<app>\t<local|rds|host>".
+_db_uninstall_apps() {   # <engine>
+    local engine="$1" a where
+    [[ -f "${CIPI_CONFIG}/apps.json" ]] || return 0
+    while IFS=$'\t' read -r a where; do
+        [[ -n "$a" ]] || continue
+        if [[ "$where" != "rds" ]]; then
+            where=$(_db_app_env_host "$a" 2>/dev/null) || where="local"
+            [[ -n "$where" ]] || where="local"
+        fi
+        printf '%s\t%s\n' "$a" "$where"
+    done < <(vault_read apps.json 2>/dev/null | jq -r --arg e "$engine" '
+        to_entries[]
+        | select(((.value.custom // false) != true and (.value.custom // "false") != "true" and (.value.engine // "mariadb") == $e)
+                 or ([(.value.databases // [])[] | select((.engine // "mariadb") == $e)] | length > 0))
+        | "\(.key)\t\(if (.value.aws.database.attached // false) then "rds" else "env" end)"' 2>/dev/null || true)
+}
+
+# A dump of one database of this server (never RDS's copy of it), whole or
+# not at all: the dump program's own exit status decides.
+_db_final_dump() {   # <engine> <name> <out>
+    local engine="$1" name="$2" out="$3" dbr rc
+    case "$engine" in
+        mariadb)
+            dbr=$(db_get_root_password mariadb)
+            db_mysql_as_root "$dbr" mysqldump --single-transaction --routines --triggers --events "$name" 2>/dev/null | gzip > "$out"
+            rc=${PIPESTATUS[0]} ;;
+        pgsql)
+            dbr=$(db_get_root_password pgsql)
+            PGPASSWORD="$dbr" pg_dump -U postgres -h 127.0.0.1 -p 5432 --no-owner --no-acl "$name" 2>/dev/null | gzip > "$out"
+            rc=${PIPESTATUS[0]} ;;
+        *) return 1 ;;
+    esac
+    [[ $rc -eq 0 && -s "$out" ]] || { rm -f "$out"; return 1; }
+}
+
+# The packages --remove takes away: the server's, not the client's.
+_db_uninstall_pkgs() {   # <mariadb|mysql|pgsql>
+    case "$1" in
+        pgsql)
+            dpkg-query -W -f='${db:Status-Status} ${Package}\n' 2>/dev/null \
+                | awk '$1 == "installed" && $2 ~ /^postgresql/ && $2 !~ /^postgresql-client/ { print $2 }' ;;
+        *)  _db_server_pkgs "$1" | grep -vE '^(mariadb|mysql)-(client|common)' || true ;;
+    esac
+}
+_db_uninstall_client_pkgs() {   # <mariadb|mysql|pgsql>
+    local pat='^(mariadb|mysql)-(client|common)'
+    [[ "$1" == "pgsql" ]] && pat='^postgresql-client'
+    dpkg-query -W -f='${db:Status-Status} ${Package}\n' 2>/dev/null \
+        | awk -v p="$pat" '$1 == "installed" && $2 ~ p { print $2 }'
+}
+
+# Everything the command would find, as JSON: what --plan prints, what the
+# panel asks before it offers the two buttons, and what the command reads.
+_db_uninstall_plan() {   # <engine>
+    local engine="$1" server other="" default dbs="" answers=true other_engine other_installed=false
+    server=$(_db_uninstall_server "$engine")
+    [[ "$server" == "mariadb" ]] && other=mysql
+    [[ "$server" == "mysql" ]] && other=mariadb
+    default=$(db_get_default_engine)
+    other_engine=pgsql; [[ "$engine" == "pgsql" ]] && other_engine=mariadb
+    db_engine_is_installed "$other_engine" && other_installed=true
+    dbs=$(db_list_databases "$engine" 2>/dev/null) || answers=false
+    local apps reg
+    apps=$(_db_uninstall_apps "$engine")
+    reg=$(vault_read databases.json 2>/dev/null | jq -c --arg e "$engine" '(.[$e] // {}) | keys' 2>/dev/null) || reg="[]"
+    [[ -n "$reg" ]] || reg="[]"
+    jq -n --arg engine "$engine" --arg server "$server" --arg label "$(db_engine_label "$engine")" \
+        --arg other "$other" --arg default "$default" --arg other_engine "$other_engine" \
+        --argjson other_installed "$other_installed" --argjson answers "$answers" \
+        --arg dbs "$dbs" --arg apps "$apps" --argjson reg "$reg" '
+        ($dbs | split("\n") | map(select(. != ""))) as $d
+        | ($apps | split("\n") | map(select(. != "") | split("\t") | {app: .[0], database: .[1]})) as $a
+        | {
+            engine: $engine, server: $server, label: $label,
+            default: ($engine == $default),
+            answers: $answers,
+            databases: $d,
+            registry: $reg,
+            apps: $a,
+            apps_local: [$a[] | select(.database == "local") | .app],
+            apps_elsewhere: [$a[] | select(.database != "local") | .app],
+            switch: (if $other == "" then null else {
+                to: $other,
+                label: (if $other == "mysql" then "MySQL" else "MariaDB" end),
+                possible: ($answers and ($d | length) == 0 and ($a | length) == 0 and ($reg | length) == 0)
+            } end),
+            remove: {
+                needs_force: ([$a[] | select(.database == "local")] | length > 0),
+                default_after: (if $engine != $default then $default elif $other_installed then $other_engine else null end),
+                engines_after: (if $other_installed then [$other_engine] else [] end)
+            }
+        }'
+}
+
 _db_uninstall_engine() {
-    local raw="${1:-}"
+    local raw="${1:-}"; shift || true
+    unset ARG_switch ARG_remove ARG_yes ARG_force ARG_no_dump ARG_plan ARG_json
     parse_args "$@"
-    [[ -z "$raw" || "$raw" == --* ]] && { error "Usage: cipi db uninstall <mariadb|pgsql> [--force]"; exit 1; }
+    local usage="Usage: cipi db uninstall <mariadb|mysql|pgsql> [--switch | --remove] [--yes] [--force] [--no-dump] [--plan] [--json]"
+    [[ -z "$raw" || "$raw" == --* ]] && { error "$usage"; exit 1; }
     local engine
-    engine=$(db_normalize_engine "$raw") || { error "Invalid engine '${raw}'. Use: mariadb pgsql"; exit 1; }
+    engine=$(db_normalize_engine "$raw") || { error "Invalid engine '${raw}'. Use: mariadb mysql pgsql"; exit 1; }
     db_ensure_engine_state
 
     db_engine_is_installed "$engine" || { error "$(db_engine_label "$engine") is not installed"; exit 1; }
-
-    local default; default=$(db_get_default_engine)
-    [[ "$engine" == "$default" ]] && {
-        error "Cannot uninstall the default engine (${engine}). Switch first: cipi db default <other>"
-        exit 1
-    }
-
-    # Block if apps still use this engine
-    local apps_using
-    apps_using=$(vault_read apps.json 2>/dev/null | jq -r --arg e "$engine" '
-        to_entries[]
-        | select((.value.custom // false | not))
-        | select((.value.engine // "mariadb") == $e)
-        | .key
-    ' 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//')
-    if [[ -n "$apps_using" ]]; then
-        error "Apps still using $(db_engine_label "$engine"): ${apps_using}"
-        echo -e "  Delete those apps first, or migrate them."
+    local label server; label=$(db_engine_label "$engine"); server=$(_db_uninstall_server "$engine")
+    # The name of the other server on port 3306 is not this one's name. The
+    # panel is let through: it knows the engine by its id, "mariadb" for
+    # either server (_db_engine_shown), and has shown the person its label.
+    if [[ "$engine" == "mariadb" && "$raw" =~ ^(mysql|mariadb)$ && "$raw" != "$server" && "${SUDO_USER:-}" != "www-data" ]]; then
+        error "Port 3306 runs ${label}, not $(_db_server_label "$raw") — cipi db uninstall ${server}"
         exit 1
     fi
 
-    local db_count
-    db_count=$(vault_read databases.json 2>/dev/null | jq --arg e "$engine" '(.[$e] // {}) | length' 2>/dev/null || echo 0)
-
-    if [[ "${ARG_force:-}" != "true" ]] && [[ -t 0 ]]; then
-        echo ""
-        warn "This will permanently destroy all $(db_engine_label "$engine") data (registry: ${db_count} DB(s))."
-        confirm "Uninstall $(db_engine_label "$engine")?" || { info "Cancelled"; return; }
+    local plan; plan=$(_db_uninstall_plan "$engine")
+    if [[ "${ARG_plan:-}" == "true" ]]; then
+        if [[ "${ARG_json:-}" == "true" ]]; then printf '%s\n' "$plan"; else _db_uninstall_plan_show "$plan"; fi
+        return 0
     fi
 
-    step "Uninstalling $(db_engine_label "$engine")..."
-    case "$engine" in
-        mariadb)
-            systemctl stop "$(db_mysql_unit)" 2>/dev/null || true
-            local pkgs; pkgs=$(_db_server_pkgs "$(db_mysql_flavor)" | paste -sd' ' -)
-            # shellcheck disable=SC2086
-            [[ -n "$pkgs" ]] && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 purge -y -qq \
-                $pkgs 2>/dev/null || true
-            DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 autoremove -y -qq 2>/dev/null || true
-            rm -rf /var/lib/mysql 2>/dev/null || true
-            local tmp
-            tmp=$(mktemp)
-            vault_read server.json | jq '
-                .db_engines.mariadb.installed = false
-                | del(.db_root_password)
-            ' > "$tmp"
-            vault_write server.json < "$tmp"
-            rm -f "$tmp"
-            ;;
-        pgsql)
-            systemctl stop postgresql 2>/dev/null || true
-            DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 purge -y -qq \
-                'postgresql*' 2>/dev/null || true
-            DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 autoremove -y -qq 2>/dev/null || true
-            rm -rf /var/lib/postgresql 2>/dev/null || true
-            local tmp
-            tmp=$(mktemp)
-            vault_read server.json | jq '
-                .db_engines.pgsql.installed = false
-                | del(.db_engines.pgsql.root_password)
-                | del(.pgsql_root_password)
-            ' > "$tmp"
-            vault_write server.json < "$tmp"
-            rm -f "$tmp"
-            ;;
-    esac
+    local action="" other; other=$(jq -r '.switch.to // empty' <<< "$plan")
+    if [[ -n "$other" && -n "${ARG_switch:-}" ]] && [[ "${ARG_switch}" == "true" || "${ARG_switch}" == "$other" ]]; then
+        action=switch
+    fi
+    if [[ -n "${ARG_switch:-}" && -z "$action" ]]; then
+        if [[ -z "$other" ]]; then error "--switch is MariaDB ⇄ MySQL, the server on port 3306: PostgreSQL has no other to become — cipi db uninstall pgsql --remove"
+        else error "--switch replaces ${label} with $(jq -r '.switch.label' <<< "$plan"): --switch, or --switch=${other}"; fi
+        exit 1
+    fi
+    if [[ "${ARG_remove:-}" == "true" ]]; then
+        [[ -z "$action" ]] || { error "--switch or --remove, not both"; exit 1; }
+        action=remove
+    fi
+    if [[ -z "$action" ]]; then
+        if [[ -n "$other" && -t 0 && "${ARG_yes:-}" != "true" && "${ARG_force:-}" != "true" ]]; then
+            echo ""
+            _db_uninstall_plan_show "$plan"
+            read_choice "${label} on port 3306" "cancel" action \
+                "switch|Replace it with $(jq -r '.switch.label' <<< "$plan") — a server with no databases on it" \
+                "remove|Remove it: no database server on port 3306 (the apps read theirs elsewhere)" \
+                "cancel|Leave it as it is"
+            [[ "$action" == "cancel" ]] && { info "Cancelled — ${label} is as it was"; return 0; }
+        else
+            action=remove
+        fi
+    fi
 
+    # With --json the answer alone is on standard output.
+    if [[ "${ARG_json:-}" == "true" ]]; then exec 3>&1 1>&2; fi
+
+    if [[ "$action" == "switch" ]]; then
+        [[ "${ARG_force:-}" == "true" ]] && ARG_yes=true
+        _db_switch "$other"
+        if [[ "${ARG_json:-}" == "true" ]]; then
+            jq -n --arg engine "$engine" --arg from "$server" --arg to "$(db_mysql_flavor)" \
+                '{engine: $engine, action: (if $from == $to then "unchanged" else "switched" end), from: $from, server: $to, installed: true}' >&3
+        fi
+        return 0
+    fi
+    _db_uninstall_remove "$engine" "$plan"
+}
+
+_db_uninstall_plan_show() {   # <plan json>
+    local p="$1" label n
+    label=$(jq -r '.label' <<< "$p")
+    echo -e "${BOLD}${label}${NC} ${DIM}(engine $(jq -r '.engine' <<< "$p")$(jq -r 'if .default then ", the default" else "" end' <<< "$p"))${NC}"
+    if [[ "$(jq -r '.answers' <<< "$p")" != "true" ]]; then
+        echo -e "  Databases   ${YELLOW}${label} does not answer${NC} — cipi service list"
+    else
+        n=$(jq -r '.databases | length' <<< "$p")
+        if [[ "$n" == "0" ]]; then echo -e "  Databases   none"
+        else echo -e "  Databases   ${n}: $(jq -r '.databases | join(" ")' <<< "$p")"; fi
+    fi
+    [[ "$(jq -r '.apps_local | length' <<< "$p")" != "0" ]] \
+        && echo -e "  ${YELLOW}Apps whose .env reads the database on this server:${NC} $(jq -r '.apps_local | join(" ")' <<< "$p")"
+    [[ "$(jq -r '.apps_elsewhere | length' <<< "$p")" != "0" ]] \
+        && echo -e "  Apps that read theirs elsewhere: $(jq -r '[.apps[] | select(.database != "local") | "\(.app) (\(if .database == "rds" then "RDS" else .database end))"] | join(", ")' <<< "$p")"
+    if [[ "$(jq -r '.switch // empty | .to' <<< "$p")" != "" ]]; then
+        if [[ "$(jq -r '.switch.possible' <<< "$p")" == "true" ]]; then
+            echo -e "  --switch    possible: $(jq -r '.switch.label' <<< "$p") in its place"
+        else
+            echo -e "  --switch    ${DIM}not on this server: $(jq -r '.switch.label' <<< "$p") takes its place only where port 3306 has no databases${NC}"
+        fi
+    fi
+    if [[ "$(jq -r '.remove.default_after // empty' <<< "$p")" == "" ]]; then
+        echo -e "  --remove    no database server left on this machine"
+    else
+        echo -e "  --remove    the default engine afterwards: $(jq -r '.remove.default_after' <<< "$p")"
+    fi
+    echo ""
+}
+
+_db_uninstall_remove() {   # <engine> <plan json>
+    local engine="$1" plan="$2" label server unit ts
+    label=$(db_engine_label "$engine"); server=$(_db_uninstall_server "$engine")
+    unit=$(db_engine_service_name "$engine"); ts=$(date +%Y%m%d%H%M%S)
+    local yes=false force=false
+    [[ "${ARG_force:-}" == "true" ]] && force=true
+    [[ "${ARG_yes:-}" == "true" || "$force" == true ]] && yes=true
+
+    local dbs apps_local answers n_dbs
+    dbs=$(jq -r '.databases[]' <<< "$plan")
+    apps_local=$(jq -r '.apps_local | join(" ")' <<< "$plan")
+    answers=$(jq -r '.answers' <<< "$plan")
+    n_dbs=$(jq -r '.databases | length' <<< "$plan")
+
+    # ── checks: nothing changes when one fails
+    if pgrep -x 'mariadb-dump|mysqldump|mariabackup|mariadb-backup|pg_dump|pg_dumpall|pg_basebackup|pg_restore' >/dev/null 2>&1; then
+        error "A database dump is running (a backup?) — try again when it is over"
+        exit 1
+    fi
+    if [[ -n "$apps_local" && "$force" != true ]]; then
+        if [[ -t 0 && "${ARG_yes:-}" != "true" ]]; then
+            echo ""
+            warn "These apps read their database on this server (DB_HOST in their .env) and stop working without it: ${apps_local}"
+            confirm "Remove ${label} all the same?" || { info "Cancelled — ${label} is as it was"; exit 0; }
+            yes=true
+        else
+            error "Apps still read their database on this server: ${apps_local}"
+            echo -e "  Point them elsewhere first (DB_HOST in their .env: ${CYAN}cipi app env <app>${NC}, or ${CYAN}cipi aws database <app> on${NC}),"
+            echo -e "  or remove ${label} all the same — they stop working: ${CYAN}cipi db uninstall $(_db_engine_shown "$engine") --remove --force${NC}"
+            exit 1
+        fi
+    fi
+    if [[ "$answers" != "true" && "${ARG_no_dump:-}" != "true" ]]; then
+        error "${label} does not answer: its databases cannot be dumped first — nothing changed"
+        echo -e "  Start it (${CYAN}cipi service start ${unit}${NC}), or go without a last dump — the data directory is kept all the same: ${CYAN}--no-dump${NC}"
+        exit 1
+    fi
+    if [[ "$yes" != true ]]; then
+        if [[ -t 0 ]]; then
+            echo ""
+            if [[ "$n_dbs" != "0" ]]; then
+                warn "${label} is removed with its ${n_dbs} database(s). A dump of each$([[ "${ARG_no_dump:-}" == "true" ]] && echo " is NOT made (--no-dump)" || echo " is kept in ${DB_UNINSTALL_DUMPS}"), and the data directory is moved aside."
+            else
+                warn "${label} is removed (packages and configuration). It has no databases."
+            fi
+            confirm "Remove ${label}?" || { info "Cancelled — ${label} is as it was"; exit 0; }
+        else
+            error "Removing a database server is never implicit: cipi db uninstall $(_db_engine_shown "$engine") --remove --yes"
+            exit 1
+        fi
+    fi
+
+    local pkgs sim extra
+    pkgs=$(_db_uninstall_pkgs "$server" | paste -sd' ' -)
+    if [[ -n "$pkgs" ]]; then
+        # Removing the server must take nothing else with it. Simulated first.
+        # shellcheck disable=SC2086
+        sim=$(LC_ALL=C _db_apt -s purge $pkgs 2>/dev/null) || { error "apt cannot plan the removal of ${label} — nothing changed"; exit 1; }
+        # Its own leftovers may go with it; the client may not — it is what
+        # stays — and neither may anything else.
+        extra=$(awk '/^(Purg|Remv) /{ print $2 }' <<< "$sim" | grep -vxF -f <(tr ' ' '\n' <<< "$pkgs") \
+                | awk '$0 ~ /^((mariadb|mysql)-(client|common)|postgresql-client)/ || $0 !~ /^(mariadb-[a-z0-9.-]+|mysql-[a-z0-9.-]+|galera-[0-9a-z.-]+|postgresql[a-z0-9.-]*)$/' \
+                | paste -sd' ' - || true)
+        if [[ -n "$extra" ]]; then
+            error "Removing ${label} would also remove: ${extra} — nothing changed"
+            exit 1
+        fi
+    fi
+
+    # The last dumps, before the server stops.
+    local dump_dir="" db
+    if [[ "$n_dbs" != "0" && "${ARG_no_dump:-}" != "true" ]]; then
+        dump_dir="${DB_UNINSTALL_DUMPS}/${server}-${ts}"
+        step "A last dump of ${n_dbs} database(s) in ${dump_dir}..."
+        ( umask 077; mkdir -p "$dump_dir" ) || { error "Could not make ${dump_dir} — nothing changed"; exit 1; }
+        chmod 700 "$DB_UNINSTALL_DUMPS" "$dump_dir" 2>/dev/null || true
+        while IFS= read -r db; do
+            [[ -n "$db" ]] || continue
+            if ! ( umask 077; _db_final_dump "$engine" "$db" "${dump_dir}/${db}.sql.gz" ); then
+                error "The dump of '${db}' failed — nothing changed, ${label} is as it was"
+                echo -e "  What is there so far: ${dump_dir}. Without the dumps (the data directory is kept all the same): ${CYAN}--no-dump${NC}"
+                exit 1
+            fi
+        done <<< "$dbs"
+        success "Dumps: ${dump_dir} ($(du -sh "$dump_dir" 2>/dev/null | cut -f1))"
+    fi
+
+    # ── from here the server is down
+    log_action "DB ENGINE UNINSTALL: ${engine} (${server}) started${apps_local:+ — apps on it: ${apps_local}}"
+    step "Stopping ${label}..."
+    systemctl stop "$unit" 2>/dev/null || true
+    local data kept="" cnf=""
+    if [[ "$engine" == "pgsql" ]]; then data="${DB_PGSQL_DATA:-/var/lib/postgresql}"
+    else data=$(_db_mysql_data); cnf=$(_db_server_cnf "$server"); fi
+    if [[ -d "$data" ]]; then
+        kept="${data}.${server}-removed-${ts}"
+        mv "$data" "$kept" || { error "Could not move ${data} aside — ${label} is stopped, nothing else changed: systemctl start ${unit}"; exit 1; }
+    fi
+    [[ -n "$cnf" && -f "$cnf" ]] && mv "$cnf" "${cnf}.cipi-${ts}"
+    if [[ -n "$pkgs" ]]; then
+        step "Removing ${label}..."
+        # The client stays, and is not something autoremove may take later.
+        local keep; keep=$(_db_uninstall_client_pkgs "$server" | paste -sd' ' -)
+        # shellcheck disable=SC2086
+        [[ -n "$keep" ]] && apt-mark manual $keep >/dev/null 2>&1 || true
+        # shellcheck disable=SC2086
+        if ! _db_apt purge -y -qq $pkgs >/dev/null 2>&1; then
+            # Back as it was, as far as it goes: the data and the tuning in
+            # their place, the unit started if it is still there.
+            [[ -n "$kept" && -d "$kept" && ! -e "$data" ]] && mv "$kept" "$data"
+            [[ -n "$cnf" && -f "${cnf}.cipi-${ts}" ]] && mv "${cnf}.cipi-${ts}" "$cnf"
+            systemctl start "$unit" 2>/dev/null || true
+            error "apt could not remove ${label} — its data is back in ${data}; check: cipi service list"
+            log_action "DB ENGINE UNINSTALL: ${engine} failed (apt purge)"
+            exit 1
+        fi
+    fi
+
+    # server.json: not installed; the default moves to the engine that is left.
+    local default_after tmp
+    default_after=$(jq -r '.remove.default_after // empty' <<< "$plan")
+    tmp=$(mktemp)
+    if [[ "$engine" == "pgsql" ]]; then
+        vault_read server.json | jq --arg d "$default_after" '
+            .db_engines.pgsql.installed = false
+            | del(.db_engines.pgsql.root_password) | del(.pgsql_root_password)
+            | (if $d != "" then .db_default_engine = $d else . end)' > "$tmp"
+    else
+        vault_read server.json | jq --arg d "$default_after" '
+            .db_engines.mariadb.installed = false
+            | del(.db_root_password)
+            | (if $d != "" then .db_default_engine = $d else . end)' > "$tmp"
+    fi
+    vault_write server.json < "$tmp"
+    rm -f "$tmp"
     vault_read databases.json | jq --arg e "$engine" '.[$e] = {}' | vault_write databases.json
 
-    log_action "DB ENGINE UNINSTALLED: $engine"
+    log_action "DB ENGINE UNINSTALLED: ${engine} (${server})${dump_dir:+ dumps=${dump_dir}}${kept:+ data=${kept}}${default_after:+ default=${default_after}}"
     cipi_notify \
-        "Cipi $(db_engine_label "$engine") uninstalled on $(hostname)" \
-        "$(db_engine_label "$engine") was uninstalled (data destroyed).\n\nServer: $(hostname)\nTime: $(notify_now)" \
+        "Cipi ${label} uninstalled on $(hostname)" \
+        "${label} was removed from this server.\n\nServer: $(hostname)\nDatabases: ${n_dbs}\nDumps: ${dump_dir:-none}\nData directory, kept: ${kept:-none}\nApps that read it here: ${apps_local:-none}\nDefault engine now: ${default_after:-none — no database server on this machine}\nTime: $(notify_now)" \
         db_uninstall
-    success "$(db_engine_label "$engine") uninstalled"
+    success "${label} removed — the command-line client stays"
+    [[ -n "$dump_dir" ]] && info "The last dumps: ${dump_dir}"
+    [[ -n "$kept" ]] && info "The data directory is kept in ${kept} ($(du -sh "$kept" 2>/dev/null | cut -f1)) — remove it when you no longer need it: rm -rf ${kept}"
+    if [[ -n "$default_after" ]]; then
+        [[ "$(jq -r '.default' <<< "$plan")" == "true" ]] && info "The default engine is now $(db_engine_label "$default_after") (${default_after})"
+    else
+        info "No database server on this machine now: a new Laravel app is created without one, its DB_* lines in .env to point elsewhere"
+    fi
+    [[ -n "$apps_local" ]] && warn "Without a database until their .env points elsewhere: ${apps_local}"
+    info "One again, when you want it: cipi db install $(_db_engine_shown "$engine")"
+
+    if [[ "${ARG_json:-}" == "true" ]]; then
+        jq -n --arg engine "$engine" --arg server "$server" --arg dumps "$dump_dir" --arg kept "$kept" \
+            --arg d "$default_after" --argjson plan "$plan" '{
+            engine: $engine, action: "removed", server: $server, installed: false,
+            databases: $plan.databases,
+            dumps: (if $dumps == "" then null else $dumps end),
+            data_kept: (if $kept == "" then null else $kept end),
+            apps_local: $plan.apps_local, apps_elsewhere: $plan.apps_elsewhere,
+            default: (if $d == "" then null else $d end),
+            engines: $plan.remove.engines_after
+        }' >&3
+    fi
 }
 
 _db_set_default() {
@@ -1413,7 +1750,11 @@ _db_engines() {
                 '. + [{engine: $e, status: (if $i then "installed" else "not_installed" end), port: $p,
                        default: ($e == $d), server: $s, label: $l}]' <<< "$rows")
         done
-        jq -n --arg d "$default" --argjson e "$rows" '{default: $d, engines: $e}'
+        # "local": false on a server with no database server of its own
+        # (cipi db uninstall … --remove): "default" then names the engine a
+        # new app's .env is written for, not one that is installed.
+        jq -n --arg d "$default" --argjson e "$rows" \
+            '{default: $d, local: ([$e[] | select(.status == "installed")] | length > 0), engines: $e}'
         return 0
     fi
     echo -e "\n${BOLD}Database engines${NC}"
@@ -1432,8 +1773,14 @@ _db_engines() {
         printf "  %-12s %-14s %-8s %s\n" "$e" "$status" "$port" "$mark"
     done
     echo ""
-    echo -e "  Install:  ${CYAN}cipi db install pgsql${NC}"
+    if ! db_engine_is_installed mariadb && ! db_engine_is_installed pgsql; then
+        echo -e "  ${YELLOW}No database server on this machine${NC} — the apps read theirs elsewhere (DB_HOST in their .env)."
+        echo -e "  Install:  ${CYAN}cipi db install <$(db_mysql_flavor)|pgsql>${NC}"
+    else
+        echo -e "  Install:  ${CYAN}cipi db install pgsql${NC}"
+    fi
     echo -e "  Default:  ${CYAN}cipi db default <engine>${NC}"
+    echo -e "  Remove:   ${CYAN}cipi db uninstall <engine>${NC}  ${DIM}(replace MariaDB ⇄ MySQL, or no server at all: --switch | --remove)${NC}"
     if [[ "$(db_mysql_flavor)" == "mysql" ]]; then
         echo -e "  Port 3306 runs MySQL (engine id: mariadb). Back to MariaDB: ${CYAN}cipi db switch mariadb${NC}"
     else

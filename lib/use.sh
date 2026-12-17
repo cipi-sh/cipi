@@ -82,7 +82,8 @@ use_fill_args() {
     # is there is always the one meant.
     if (( n >= pos )); then
         a="${USE_ARGV[pos-1]}"
-        [[ "$a" == --* ]] || return 0
+        # Deployer's verbosity (cipi deploy -vvv) is an option too.
+        [[ "$a" == --* || "$a" =~ ^-v{1,3}$ ]] || return 0
     fi
     if [[ "${EUID:-$(id -u)}" -eq 0 ]] && ! app_exists "$app" 2>/dev/null; then
         echo -e "${YELLOW}[WARN]${NC} Default app '${app}' no longer exists — clear it: cipi use --clear" >&2

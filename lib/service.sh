@@ -36,6 +36,15 @@ _resolve_services() {
             # Port 3306 runs MariaDB or MySQL (cipi db switch).
             local i
             for i in "${!list[@]}"; do [[ "${list[$i]}" == "mariadb" ]] && list[$i]=$(db_mysql_unit); done
+            # No server on port 3306 by choice (cipi db uninstall … --remove):
+            # not a service of this machine, and not one the monitor may call
+            # down every five minutes.
+            if [[ "$(vault_read server.json 2>/dev/null | jq -r '.db_engines.mariadb.installed == false' 2>/dev/null)" == "true" ]] \
+                    && ! systemd_unit_exists "$(db_mysql_unit)"; then
+                local -a kept=()
+                for i in "${!list[@]}"; do [[ "${list[$i]}" == "$(db_mysql_unit)" ]] || kept+=("${list[$i]}"); done
+                list=("${kept[@]}")
+            fi
             systemd_unit_exists postgresql && list+=("postgresql")
             systemd_unit_exists meilisearch && list+=("meilisearch")
             systemd_unit_exists crowdsec && list+=("crowdsec")

@@ -3,7 +3,7 @@
 # Cipi — the deploy key of an app
 #
 #   cipi app deploy-key <app> [--json] [--raw]       the key to put on the repository
-#   cipi app deploy-key <app> --regenerate [--yes] [--json]
+#   cipi app deploy-key <app> --regenerate [--manual] [--yes] [--json]
 #                                                    a new key in its place
 #   (the same: cipi app <app> deploy-key …, and cipi deploy <app> --key)
 #
@@ -22,6 +22,15 @@
 # token Cipi cannot reach the repository: the new key is made all the same
 # (on a terminal, after a question), and the output says where to add it and
 # which old key to remove; deploys fail until it is there.
+#
+# A token that is saved and cannot manage this repository's keys — a
+# fine-grained one that does not list it, an account that is not an admin of
+# it — must not make a new key impossible (5.34.0 as first written did: the
+# forge's refusal was the end of the command, whatever the reason, and the
+# key someone added by hand could never be replaced). On a terminal the
+# refusal is shown and the question is asked: the new key all the same, to
+# add by hand? --manual does not ask the forge at all. Without a terminal and
+# without --manual a refusal still changes nothing.
 #############################################
 
 declare -f _git_detect_provider >/dev/null 2>&1 || source "${CIPI_LIB}/git.sh"
@@ -200,6 +209,8 @@ _dk_regenerate() {   # <app>
     local app="$1"
     local ssh="/home/${app}/.ssh"
     local repository branch public provider label="" key_id repo_id="" forge_type="ed25519" auto=false
+    local manual=false token=false forge_error=""
+    [[ "${ARG_manual:-}" == "true" ]] && manual=true
     repository=$(app_get "$app" repository)
     branch=$(app_get "$app" branch); branch="${branch:-main}"
     public=$(app_get "$app" git_public)
@@ -208,8 +219,9 @@ _dk_regenerate() {   # <app>
     [[ -n "$provider" ]] && label=$(_git_provider_label "$provider")
     [[ "$provider" == "codecommit" ]] && forge_type="rsa"
     if [[ -n "$provider" ]] && _git_provider_ready "$provider"; then
-        auto=true
+        token=true
         repo_id=$(_git_parse_repo "$provider" "$repository")
+        [[ "$manual" == true ]] || auto=true
     fi
 
     # A deploy that is running reads the repository, and signs in here, with
@@ -222,7 +234,9 @@ _dk_regenerate() {   # <app>
 
     # The repository needs the key, and Cipi cannot put it there.
     if [[ -n "$repository" && "$public" != "true" && "$auto" != true ]]; then
-        if [[ -n "$provider" ]]; then
+        if [[ "$manual" == true && "$token" == true ]]; then
+            warn "--manual: ${label} is not asked — deploys of '${app}' fail until you add the new key to the repository"
+        elif [[ -n "$provider" ]]; then
             warn "No ${label} token is saved: Cipi cannot put the new key on the repository, and deploys of '${app}' fail until you add it"
         else
             warn "Cipi cannot reach this git host: deploys of '${app}' fail until you add the new key to the repository"
@@ -270,13 +284,28 @@ _dk_regenerate() {   # <app>
             new_id=$(tail -1 <<< "$out")
         fi
         if [[ -z "$new_id" || "$new_id" == "null" ]]; then
-            _dk_discard "$app"
-            error "${label} did not take the new key${out:+: $(_git_last_message "$out")}"
-            info "Nothing changed: '${app}' still reads the repository with its key (${old_fp:-none})"
-            info "Check the token ($(_git_token_hint "$provider")), then: cipi app deploy-key ${app} --regenerate"
-            exit 1
+            new_id=""
+            forge_error=$(_git_last_message "$out")
+            error "${label} did not take the new key${forge_error:+: ${forge_error}}"
+            # The token is the forge's business and the key is the app's: a
+            # token that cannot manage this repository is no reason to keep a
+            # key that has to go. Asked, because deploys fail until the new
+            # one is on the repository.
+            if [[ -t 0 && "${ARG_yes:-}" != "true" && "${ARG_force:-}" != "true" ]] \
+                    && { echo ""; warn "Without ${label}, the new key is yours to add to the repository: deploys of '${app}' fail until it is there"; \
+                         confirm "Make the new key all the same?"; }; then
+                auto=false
+                manual=true
+            else
+                _dk_discard "$app"
+                info "Nothing changed: '${app}' still reads the repository with its key (${old_fp:-none})"
+                info "Check the token ($(_git_token_hint "$provider")), then: cipi app deploy-key ${app} --regenerate"
+                info "Or without ${label} — the new key made here, added to the repository by hand: cipi app deploy-key ${app} --regenerate --manual"
+                exit 1
+            fi
+        else
+            registered=true
         fi
-        registered=true
     fi
 
     if ! _dk_install "$app" "${ssh}/id_ed25519.cipi-new" "${ssh}/id_ed25519"; then
@@ -336,7 +365,7 @@ _dk_regenerate() {   # <app>
     fi
 
     local new_fp; new_fp=$(_dk_fingerprint "$new_forge")
-    log_action "DEPLOY KEY REGENERATED: ${app} provider=${provider:-none} registered=${registered} old=${old_fp:-none} new=${new_fp}"
+    log_action "DEPLOY KEY REGENERATED: ${app} provider=${provider:-none} registered=${registered}$([[ "$manual" == true ]] && echo " manual=true") old=${old_fp:-none} new=${new_fp}"
     cipi_notify \
         "Cipi deploy key regenerated: ${app} on $(hostname)" \
         "The deploy key of ${app} was replaced.\n\nServer: $(hostname)\nApp: ${app}\nRepository: ${repository:-none}\nOld key: ${old_fp:-none}\nNew key: ${new_fp}\nOn the repository: $([[ "$registered" == true ]] && echo "added by Cipi (${label})" || echo "to be added by hand")\nTime: $(notify_now)" \
@@ -354,14 +383,21 @@ _dk_regenerate() {   # <app>
         echo -e "  ${YELLOW}Add it to the repository, read access only — deploys fail until it is there:${NC}"
         _dk_where "$provider" | sed 's/^/    /'
         [[ -n "$old_fp" ]] && echo -e "  ${YELLOW}Then remove the old key${NC} (${old_fp}) from it."
+        [[ "$token" == true && -z "$forge_error" ]] \
+            && echo -e "  ${DIM}${label} was not asked (--manual). When the token can manage the repository: cipi git refresh ${app}${NC}"
+        [[ -n "$forge_error" ]] \
+            && echo -e "  ${DIM}When the ${label} token can manage the repository, Cipi takes it over: cipi git refresh ${app}${NC}"
         echo -e "  ${DIM}Then check: cipi git check ${app}${NC}"
     fi
     echo ""
 
     if [[ "${ARG_json:-}" == "true" ]]; then
         _dk_json "$app" | jq --argjson registered "$registered" --arg old "$old_fp" --arg access "$access" \
-            --arg error "$access_error" --argjson removed "$removed" '. + {
+            --arg error "$access_error" --argjson removed "$removed" \
+            --argjson manual "$manual" --arg forge_error "$forge_error" '. + {
             regenerated: true,
+            manual: $manual,
+            forge_error: (if $forge_error == "" then null else $forge_error end),
             previous_fingerprint: (if $old == "" then null else $old end),
             registered: $registered,
             previous_removed: (if $registered then $removed else false end),
@@ -371,15 +407,15 @@ _dk_regenerate() {   # <app>
     fi
 }
 
-# cipi app deploy-key <app> [--regenerate [--yes]] [--json] [--raw]
+# cipi app deploy-key <app> [--regenerate [--manual] [--yes]] [--json] [--raw]
 app_deploy_key_cmd() {
     local app="${1:-}"; shift || true
     if [[ -z "$app" || "$app" == --* ]]; then
-        error "Usage: cipi app deploy-key <app> [--json] [--raw]  ·  cipi app deploy-key <app> --regenerate [--yes] [--json]"
+        error "Usage: cipi app deploy-key <app> [--json] [--raw]  ·  cipi app deploy-key <app> --regenerate [--manual] [--yes] [--json]"
         exit 1
     fi
     app_exists "$app" || { error "App '$app' not found"; exit 1; }
-    unset ARG_json ARG_raw ARG_regenerate ARG_yes ARG_force
+    unset ARG_json ARG_raw ARG_regenerate ARG_yes ARG_force ARG_manual
     parse_args "$@"
     local a
     for a in "$@"; do

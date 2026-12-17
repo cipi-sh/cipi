@@ -201,7 +201,7 @@ _cipi_complete() {
                        limits)  sub="--fpm-max-children= --force --request-timeout= --memory-limit= --octane-workers= --worker-procs= --disk=" ;;
                        jit)     sub="status on off --json" ;;
                        sbom)    sub="--format=table --format=cyclonedx --format=spdx --json --dev --release= --output=" ;;
-                       deploy-key) sub="--regenerate --yes --json --raw" ;;
+                       deploy-key) sub="--regenerate --manual --yes --json --raw" ;;
                    esac ;;
                 4) case "$w1" in
                        jit)     sub="--mode=tracing --mode=function --buffer=" ;;
@@ -278,7 +278,7 @@ _cipi_complete() {
         deploy)
             if [[ $pos -eq 1 ]]; then sub="$(_cipi_apps) --last --history"
             elif [[ $pos -eq 2 && "$w1" == "--history" ]]; then sub="$(_cipi_apps)"
-            else sub="--snapshot --rollback --releases --history --limit= --last --log --status --tail= --key --webhook --unlock --trust-host= --rollback-on-unhealthy --audit --days= --json"; fi ;;
+            else sub="-v -vv -vvv --verbose= --snapshot --rollback --releases --history --limit= --last --log --status --tail= --key --webhook --unlock --trust-host= --rollback-on-unhealthy --audit --days= --json"; fi ;;
 
         use)
             [[ $pos -eq 1 ]] && sub="$(_cipi_apps) --clear" ;;
@@ -311,7 +311,9 @@ _cipi_complete() {
                        create) sub="--name= --engine= --user= --app=" ;;
                        list)   sub="--engine= --json" ;;
                    esac ;;
-                3) case "$w1" in upgrade|switch) sub="--yes" ;; link) sub="$(_cipi_apps)" ;; esac ;;
+                3) case "$w1" in upgrade|switch) sub="--yes" ;; link) sub="$(_cipi_apps)" ;;
+                       uninstall) sub="--switch --remove --yes --force --no-dump --plan --json" ;; esac ;;
+                *) case "$w1" in uninstall) sub="--switch --remove --yes --force --no-dump --plan --json" ;; esac ;;
             esac ;;
 
         server)

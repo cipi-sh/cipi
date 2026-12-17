@@ -166,6 +166,11 @@ _app_create_db_check() {   # <laravel|custom|node|wordpress|symfony> <app> <data
         return 1
     }
     db_ensure_engine_state
+    if ! db_engine_is_installed mariadb && ! db_engine_is_installed pgsql; then
+        error "No database server on this machine: '${name}' cannot be made here."
+        echo "  The app without a database here (it reads one elsewhere): --no-db   ·   a server again: cipi db install <engine>"
+        return 1
+    fi
     # WordPress speaks MySQL only: no menu, and PostgreSQL is refused.
     if [[ "$app_type" == "wordpress" ]]; then
         if [[ -n "$engine" && "$engine" != "true" ]]; then
@@ -252,7 +257,7 @@ app_create() {
     [[ -n "$php_ver" ]] || php_ver=$(php_app_default)
     local env_label="${ARG_env:-production}"
     local is_custom="${ARG_custom:-false}"
-    local db_engine="${ARG_engine:-}"
+    local db_engine="${ARG_engine:-}" db_local=true
     local octane_server="" octane_port="" valkey_port=""
 
     # WordPress and Symfony, deployed in releases (lib/frameworks.sh):
@@ -487,16 +492,26 @@ app_create() {
         db_ensure_engine_state
         local default_engine
         default_engine=$(db_get_default_engine)
+        if ! db_engine_is_installed mariadb && ! db_engine_is_installed pgsql; then
+            # A server with no database server of its own (cipi db uninstall
+            # … --remove): its apps read theirs elsewhere — Amazon RDS, a
+            # managed database. The app is created without one here; the
+            # engine (--engine=, else the server's default) only says which
+            # DB_CONNECTION its .env is written for.
+            db_local=false
+            [[ -z "$db_engine" ]] && db_engine="$default_engine"
+            db_engine=$(db_normalize_engine "$db_engine") || { error "Invalid engine. Use: mariadb pgsql"; exit 1; }
+        else
         if [[ -z "$db_engine" ]]; then
             local -a _eng_choices=()
             db_engine_is_installed mariadb && _eng_choices+=("mariadb|$(db_mysql_label)")
             db_engine_is_installed pgsql   && _eng_choices+=("pgsql|PostgreSQL")
-            [[ ${#_eng_choices[@]} -eq 0 ]] && { error "No database engine installed"; exit 1; }
             [[ ${#_eng_choices[@]} -gt 1 ]] && read_choice "Database engine" "$default_engine" db_engine "${_eng_choices[@]}"
         fi
         [[ -z "$db_engine" ]] && db_engine="$default_engine"
         db_engine=$(db_normalize_engine "$db_engine") || { error "Invalid engine. Use: mariadb pgsql"; exit 1; }
         db_require_engine "$db_engine" >/dev/null || exit 1
+        fi
     else
         db_engine=""
     fi
@@ -912,7 +927,9 @@ BASH
     fi
 
     # 4. Database (Laravel only)
-    if [[ "$app_type" == "laravel" ]]; then
+    if [[ "$app_type" == "laravel" && "$db_local" != true ]]; then
+        info "No database server on this machine: '${app_user}' is created without a database here — point DB_HOST, DB_DATABASE, DB_USERNAME and DB_PASSWORD in its .env at yours (cipi app env ${app_user})"
+    elif [[ "$app_type" == "laravel" ]]; then
         step "Database ($(db_engine_label "$db_engine"))..."
         db_create_database "$db_engine" "$app_user" "$app_user" "$db_pass" \
             || { error "Database create failed"; exit 1; }
@@ -1415,7 +1432,10 @@ SUDO
     if [[ -n "${valkey_port:-}" ]]; then
         echo -e "  ${BOLD}Valkey${NC}      ${CYAN}127.0.0.1:${valkey_port}${NC}  ${DIM}(its own instance — REDIS_* in .env)${NC}"
     fi
-    if [[ "$app_type" == "laravel" ]]; then
+    if [[ "$app_type" == "laravel" && "$db_local" != true ]]; then
+        echo -e "  ${BOLD}Database${NC}    ${DIM}none on this server — DB_* in .env point at yours: cipi app env ${app_user}${NC}"
+        echo ""
+    elif [[ "$app_type" == "laravel" ]]; then
         echo -e "  ${BOLD}Database${NC}    ${CYAN}${app_user}${NC} / ${CYAN}${db_pass}${NC}  ${DIM}($(db_engine_label "$db_engine"))${NC}"
         echo ""
         echo -e "  ${BOLD}$(db_engine_label "$db_engine") URL${NC}"

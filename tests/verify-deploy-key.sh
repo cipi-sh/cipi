@@ -33,7 +33,7 @@ bash -n "${ROOT}/cipi" && pass "cipi parses" || fail "cipi parse"
 
 grep -q '/usr/local/bin/cipi app deploy-key \*, \\' "${LIB}/cipi-api-sudoers.sh" \
     && pass "the panel may run it (sudoers)" || fail "sudoers: no app deploy-key"
-grep -q 'deploy-config deploy-key reset-password' "${LIB}/completion.sh" && grep -q 'deploy-key) sub="--regenerate --yes --json --raw"' "${LIB}/completion.sh" \
+grep -q 'deploy-config deploy-key reset-password' "${LIB}/completion.sh" && grep -q 'deploy-key) sub="--regenerate --manual --yes --json --raw"' "${LIB}/completion.sh" \
     && pass "completion: deploy-key and its flags" || fail "completion"
 grep -q '"cipi app deploy-key <app>"' "${ROOT}/cipi" && grep -q '"cipi app deploy-key <app> --regenerate"' "${ROOT}/cipi" \
     && pass "cipi help app: both forms" || fail "help"
@@ -228,6 +228,52 @@ if command -v python3 >/dev/null 2>&1; then
     [[ $rc -eq 0 && "$(cat /home/tdkblog/.ssh/id_ed25519.pub)" != "$BLOG" ]] && ! grep -q 'Regenerate the deploy key' <<< "$out" \
         && pass "a terminal and --yes: not asked" || fail "tty yes: rc=${rc} ${out}"
 fi
+
+echo "--- regenerate, a token that cannot manage the repository (5.34.0: it was the end of the command)"
+echo '{"github_token":"ghp_x"}' > "${TMP}/server.json"
+H 'app_deploy_key_cmd tdkshop --regenerate' >/dev/null   # on the forge, with its ID saved
+touch "${TMP}/forge.refuse"; : > "${TMP}/forge.calls"
+S0=$(cat /home/tdkshop/.ssh/id_ed25519.pub); ID0=$(id_of tdkshop)
+out=$(H 'app_deploy_key_cmd tdkshop --regenerate'); rc=$?
+[[ $rc -ne 0 && "$(cat /home/tdkshop/.ssh/id_ed25519.pub)" == "$S0" ]] && grep -q -- 'cipi app deploy-key tdkshop --regenerate --manual' <<< "$out" \
+    && pass "no terminal: refused as before, and the way on is named (--manual)" || fail "refuse hint: rc=${rc} ${out}"
+if command -v python3 >/dev/null 2>&1; then
+    out=$(python3 "${TMP}/ptyrun.py" $'n\n' bash -c "source '${TMP}/h.sh'; app_deploy_key_cmd tdkshop --regenerate"); rc=$?
+    [[ $rc -ne 0 && "$(cat /home/tdkshop/.ssh/id_ed25519.pub)" == "$S0" && "$(stray tdkshop)" == 0 && "$(id_of tdkshop)" == "$ID0" ]] \
+        && grep -q 'Make the new key all the same?' <<< "$out" && grep -q 'Nothing changed' <<< "$out" \
+        && pass "a terminal: the refusal shown, then asked; no = nothing changed" || fail "tty refuse no: rc=${rc} ${out}"
+    out=$(python3 "${TMP}/ptyrun.py" $'y\n' bash -c "source '${TMP}/h.sh'; app_deploy_key_cmd tdkshop --regenerate"); rc=$?
+    S1=$(cat /home/tdkshop/.ssh/id_ed25519.pub)
+    [[ $rc -eq 0 && "$S1" != "$S0" && "$(stray tdkshop)" == 0 ]] && grep -q 'HTTP 401 Bad credentials' <<< "$out" \
+        && grep -q 'Add it to the repository' <<< "$out" && grep -q 'Then remove the old key' <<< "$out" && grep -q 'cipi git refresh tdkshop' <<< "$out" \
+        && pass "…yes = the new key made all the same: where to add it, which to remove" || fail "tty refuse yes: rc=${rc} ${out}"
+    grep -qF "$(blob /home/tdkshop/.ssh/id_ed25519.pub)" /home/tdkshop/.ssh/authorized_keys && ! grep -qF "$(awk '{print $2}' <<< "$S0")" /home/tdkshop/.ssh/authorized_keys \
+        && [[ -z "$(id_of tdkshop)" ]] && ! grep -q '^remove' "${TMP}/forge.calls" \
+        && pass "…authorized_keys swapped, the old key's ID dropped, nothing removed from the forge" || fail "tty refuse yes state: id=$(id_of tdkshop) calls=$(cat "${TMP}/forge.calls")"
+fi
+rm -f "${TMP}/forge.refuse"
+# --manual: the forge is not asked, token or not.
+: > "${TMP}/forge.calls"; cp "${TMP}/forge" "${TMP}/forge.before"
+jq '.tdkshop.git_deploy_key_id = 555' "${TMP}/apps.json" > "${TMP}/apps.json.n" && mv "${TMP}/apps.json.n" "${TMP}/apps.json"
+S0=$(cat /home/tdkshop/.ssh/id_ed25519.pub)
+out=$(bash -c "source '${TMP}/h.sh'; app_deploy_key_cmd tdkshop --regenerate --manual --json" 2>"${TMP}/err" < /dev/null); rc=$?
+[[ $rc -eq 0 && "$(cat /home/tdkshop/.ssh/id_ed25519.pub)" != "$S0" ]] && cmp -s "${TMP}/forge" "${TMP}/forge.before" && [[ ! -s "${TMP}/forge.calls" && -z "$(id_of tdkshop)" ]] \
+    && pass "--manual with a token saved: a new key, the forge not asked, the saved ID dropped" || fail "manual: rc=${rc} ${out} $(cat "${TMP}/err")"
+jq -e '.regenerated and .manual and (.registered | not) and .forge_error == null and .token and (.where | length) > 0' <<< "$out" >/dev/null \
+    && grep -q -- '--manual: GitHub is not asked' "${TMP}/err" \
+    && pass "…--json: manual, not registered, where to add it; the warning on standard error" || fail "manual json: ${out} $(cat "${TMP}/err")"
+grep -q 'DEPLOY KEY REGENERATED: tdkshop provider=github registered=false manual=true' "${TMP}/actions.log" \
+    && pass "…logged as manual" || fail "manual log: $(tail -2 "${TMP}/actions.log")"
+# Back on the forge for the checks that follow.
+H 'app_deploy_key_cmd tdkshop --regenerate' >/dev/null; [[ -n "$(id_of tdkshop)" ]] && pass "and with the forge again: registered" || fail "back on the forge"
+echo '{}' > "${TMP}/server.json"
+
+# A 404 for a repository the token reads: the token may not manage its keys.
+out=$(H '_git_repo_visible() { return 0; }; _git_api_fail github "deploy key" acme/shop 404 "{}"')
+grep -q "the saved token reads 'acme/shop' but may not manage its deploy keys" <<< "$out" && grep -q 'Administration: Read and write' <<< "$out" && ! grep -q 'check the repository name' <<< "$out" \
+    && pass "HTTP 404 with the repository visible: the token's permissions, not the repository's name" || fail "404 visible: ${out}"
+out=$(H '_git_repo_visible() { return 1; }; _git_api_fail github "deploy key" acme/shop 404 "{}"')
+grep -q "'acme/shop' is not visible to the saved token" <<< "$out" && pass "HTTP 404 with the repository not visible: as before" || fail "404 hidden: ${out}"
 
 echo "--- regenerate: public repository, no repository, a deploy running"
 PUB=$(cat /home/tdkpub/.ssh/id_ed25519.pub)

@@ -251,6 +251,12 @@ _git_api_fail() {
     label=$(_git_provider_label "$provider")
     msg=$(printf '%s' "$body" | jq -r '.error.message // .message // empty' 2>/dev/null | head -1)
     hint=$("_${provider}_access_hint")
+    # A 404 for a repository the same token can read is not a wrong name: the
+    # token sees the repository and may not manage its keys (or its hooks).
+    if [[ "$code" == "404" ]] && _git_repo_visible "$provider" "$repo" 2>/dev/null; then
+        error "${label} ${what} failed (HTTP 404): the saved token reads '${repo}' but may not manage its ${what}s — ${hint#*, then the token: }"
+        return 0
+    fi
     case "$code" in
         404) error "${label} ${what} failed (HTTP 404): '${repo}' is not visible to the saved token — ${hint}" ;;
         403) error "${label} ${what} failed (HTTP 403): ${msg:-forbidden} — ${hint}" ;;

@@ -18,7 +18,8 @@ ssh_command() {
         rename) _ssh_rename "$@" ;;
         apps)   _ssh_apps "$@" ;;
         hardening) _ssh_hardening "$@" ;;
-        *)      error "Use: list add remove rename apps hardening"; exit 1 ;;
+        port)   source "${CIPI_LIB}/sshport.sh"; ssh_port_command "$@" ;;
+        *)      error "Use: list add remove rename apps hardening port"; exit 1 ;;
     esac
 }
 

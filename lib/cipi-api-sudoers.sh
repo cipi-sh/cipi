@@ -447,6 +447,12 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi ssh list *, \
                                /usr/local/bin/cipi ssh add *, \
                                /usr/local/bin/cipi ssh remove *, \
+                               /usr/local/bin/cipi ssh port --json, \
+                               /usr/local/bin/cipi ssh port 22, \
+                               /usr/local/bin/cipi ssh port [0-9][0-9][0-9][0-9], \
+                               /usr/local/bin/cipi ssh port [0-9][0-9][0-9][0-9][0-9], \
+                               /usr/local/bin/cipi ssh port confirm --force, \
+                               /usr/local/bin/cipi ssh port revert, \
                                /usr/local/bin/cipi service list, \
                                /usr/local/bin/cipi service list *, \
                                /usr/local/bin/cipi service restart *, \

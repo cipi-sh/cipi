@@ -686,8 +686,8 @@ _cipi_complete() {
         sync)      [[ $pos -eq 1 ]] && sub="export import push list pubkey trust" ;;
         ssh)
             case $pos in
-                1) sub="list add remove rename apps hardening" ;;
-                2) case "$w1" in apps) sub="enable disable sync --json" ;; hardening) sub="high --json" ;; esac ;;
+                1) sub="list add remove rename apps hardening port" ;;
+                2) case "$w1" in apps) sub="enable disable sync --json" ;; hardening) sub="high --json" ;; port) sub="confirm revert --json --now --minutes= --force" ;; esac ;;
                 3) case "$w1" in apps) sub="$(_cipi_apps) --all" ;; esac ;;
             esac ;;
 

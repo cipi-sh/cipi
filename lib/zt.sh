@@ -430,8 +430,18 @@ _zt_tunnel_healthy() {
     grep -qE 'tunnel:' "$ZT_CF_CONF" 2>/dev/null
 }
 
+# The ports sshd answers (cipi ssh port moves it): 22 when it cannot be read.
+_zt_ssh_ports() {
+    local p=""
+    if command -v sshd >/dev/null 2>&1; then
+        p=$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }' | sort -un | paste -sd' ' -) || p=""
+    fi
+    echo "${p:-22}"
+}
+_zt_ssh_port() { local p; p=$(_zt_ssh_ports); echo "${p%% *}"; }
+
 _zt_ssh_ingress_present() {
-    [[ -f "$ZT_CF_CONF" ]] && grep -q 'ssh://127.0.0.1:22' "$ZT_CF_CONF" 2>/dev/null
+    [[ -f "$ZT_CF_CONF" ]] && grep -qE 'ssh://127\.0\.0\.1:[0-9]+' "$ZT_CF_CONF" 2>/dev/null
 }
 
 # Rebuild config.yml from zt.json. Catch-all 404 must be last.
@@ -464,7 +474,7 @@ _zt_write_config() {
         fi
         sshh=$(echo "$st" | jq -r '.ssh.hostname // empty')
         if [[ -n "$sshh" ]]; then
-            printf '  - hostname: "%s"\n    service: ssh://127.0.0.1:22\n' "$sshh"
+            printf '  - hostname: "%s"\n    service: ssh://127.0.0.1:%s\n' "$sshh" "$(_zt_ssh_port)"
         fi
         # cipi zt tcp: a database or Valkey on 127.0.0.1, behind Access.
         local th tp
@@ -2038,8 +2048,11 @@ _zt_lock_ssh() {
         confirm "Close port 22? You must already be able to SSH via the tunnel." \
             || { info "Aborted"; return 0; }
     fi
-    command -v ufw >/dev/null 2>&1 && yes | ufw delete allow 22/tcp >/dev/null 2>&1 || true
-    command -v ufw >/dev/null 2>&1 && yes | ufw delete allow 22 >/dev/null 2>&1 || true
+    local _p
+    for _p in $(_zt_ssh_ports); do
+        command -v ufw >/dev/null 2>&1 && yes | ufw delete allow "${_p}/tcp" >/dev/null 2>&1 || true
+        command -v ufw >/dev/null 2>&1 && yes | ufw delete allow "${_p}" >/dev/null 2>&1 || true
+    done
     local st
     st=$(_zt_state)
     st=$(echo "$st" | jq '.lock_ssh = true')
@@ -2067,7 +2080,8 @@ _zt_unlock_http_apply() {
 _zt_unlock_ssh_apply() {
     command -v ufw >/dev/null 2>&1 || return 0
     if _zt_mesh_holds ssh; then return 0; fi
-    ufw allow 22/tcp >/dev/null 2>&1 || true
+    local _p
+    for _p in $(_zt_ssh_ports); do ufw allow "${_p}/tcp" >/dev/null 2>&1 || true; done
 }
 
 _zt_unlock_http() {

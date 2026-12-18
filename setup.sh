@@ -279,6 +279,14 @@ SSH_PUBKEYS=()
 # SSH_HARDENING=high|low in the environment answers it.
 SSH_HARDENING="${SSH_HARDENING:-}"
 
+# The port SSH answers on. 22 unless SSH_PORT=<1024-65535> in the environment
+# says another (later: cipi ssh port <n>, which waits to be confirmed).
+SSH_PORT="${SSH_PORT:-22}"
+if ! [[ "$SSH_PORT" =~ ^[0-9]{2,5}$ ]] || { [[ "$SSH_PORT" != 22 ]] && { (( 10#$SSH_PORT < 1024 )) || (( 10#$SSH_PORT > 65535 )); }; }; then
+    echo "SSH_PORT is 22, or 1024 to 65535: ${SSH_PORT}" >&2
+    exit 1
+fi
+
 # The address this server is reached at. SERVER_IP=<address> in the environment
 # says it (a server behind a NAT gateway or a load balancer); otherwise it is
 # found: the public address, or the server's own on a private network.
@@ -819,7 +827,32 @@ MATCHEOF
         fi
     fi
 
-    # 6. Restart SSH
+    # 5b. The port, when another than 22 was asked for (SSH_PORT=): a file of
+    # Cipi's own — the one `cipi ssh port` keeps — and the Port lines of the
+    # other files marked, since sshd answers every one it reads. A
+    # configuration sshd refuses with it goes back to 22.
+    if [ "$SSH_PORT" != 22 ]; then
+        mkdir -p /etc/ssh/sshd_config.d
+        printf '%s\n' "# Written by Cipi (cipi ssh port). sshd answers every Port line it reads." "Port ${SSH_PORT}" > /etc/ssh/sshd_config.d/00-cipi-port.conf
+        chmod 644 /etc/ssh/sshd_config.d/00-cipi-port.conf
+        for f in "$SSHD" /etc/ssh/sshd_config.d/*.conf; do
+            [ -f "$f" ] && [ "$f" != /etc/ssh/sshd_config.d/00-cipi-port.conf ] || continue
+            sed -i -E 's/^([[:space:]]*[Pp][Oo][Rr][Tt][[:space:]]+[0-9]+.*)$/#cipi-ssh-port# \1/' "$f"
+        done
+        if ! sshd -t >/dev/null 2>&1 && ! /usr/sbin/sshd -t >/dev/null 2>&1; then
+            rm -f /etc/ssh/sshd_config.d/00-cipi-port.conf
+            for f in "$SSHD" /etc/ssh/sshd_config.d/*.conf; do [ -f "$f" ] && sed -i -E 's/^#cipi-ssh-port# //' "$f"; done
+            echo -e "${YELLOW}! sshd refused port ${SSH_PORT} — SSH stays on 22 (later: cipi ssh port ${SSH_PORT})${NC}"
+            SSH_PORT=22
+        else
+            printf '{"port":%s,"changed_at":"%s"}\n' "$SSH_PORT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /etc/cipi/ssh-port.json 2>/dev/null && chmod 600 /etc/cipi/ssh-port.json || true
+        fi
+    fi
+
+    # 6. Restart SSH (with systemd's socket — Ubuntu 24.04 and later — the
+    # socket is made again from sshd's configuration, for the port)
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ "$SSH_PORT" != 22 ] && systemctl is-active --quiet ssh.socket 2>/dev/null; then systemctl restart ssh.socket || true; fi
     systemctl restart ssh || systemctl restart sshd
 
     if [ "$low" = true ]; then
@@ -1097,13 +1130,19 @@ bantime = 604800
 findtime = 86400
 maxretry = 3
 EOF
+    # SSH on another port (SSH_PORT=): the jail watches that one.
+    if [ "${SSH_PORT:-22}" != 22 ]; then
+        mkdir -p /etc/fail2ban/jail.d
+        printf '%s\n' "# Written by Cipi (cipi ssh port): the jail watches the port SSH answers." "[sshd]" "port = ${SSH_PORT}" > /etc/fail2ban/jail.d/cipi-ssh-port.conf
+        chmod 644 /etc/fail2ban/jail.d/cipi-ssh-port.conf
+    fi
 
     systemctl restart fail2ban
     systemctl enable fail2ban
 
     ufw default deny incoming &>/dev/null
     ufw default allow outgoing &>/dev/null
-    ufw allow 22/tcp &>/dev/null
+    ufw allow "${SSH_PORT:-22}/tcp" &>/dev/null
     ufw allow 80/tcp &>/dev/null
     ufw allow 443/tcp &>/dev/null
     ufw --force enable &>/dev/null
@@ -1970,7 +2009,7 @@ final_summary() {
     if [[ "$SSH_HARDENING" == "low" && ${#SSH_PUBKEYS[@]} -eq 0 ]]; then
         echo -e "  Log in:         ${CYAN}as you do now${NC} ${DIM}— the cipi user has no key yet: cipi ssh add${NC}"
     else
-        echo -e "  Log in:         ${CYAN}ssh cipi@${SERVER_IP:-<server-ip>}${NC}"
+        echo -e "  Log in:         ${CYAN}ssh$([ "${SSH_PORT:-22}" != 22 ] && echo " -p ${SSH_PORT}") cipi@${SERVER_IP:-<server-ip>}${NC}"
     fi
     if [[ "$SSH_HARDENING" == "low" ]]; then
         echo -e "  SSH hardening:  ${YELLOW}low${NC} ${DIM}— root and passwords as this server had them. Raise: cipi ssh hardening high${NC}"

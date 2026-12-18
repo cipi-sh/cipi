@@ -1005,7 +1005,7 @@ _shield_harden_cmd() {
     if waf_installed && [[ "$(jq -r '.waf.mode' <<< "$new")" == off ]]; then
         new=$(jq -c '.waf.mode = "detect"' <<< "$new")
         [[ "$kind" == wordpress ]] && new=$(jq -c '.waf.preset = "wordpress"' <<< "$new")
-        did+=("WAF: detecting only$([[ "$kind" == wordpress ]] && echo ", with the exclusions for WordPress")")
+        did+=("WAF: detecting only$([[ "$kind" == wordpress ]] && echo ", with the exclusions for WordPress" || true)")
     fi
     if _shield_is_json "$@" && [[ " $* " == *" --dry-run "* ]]; then jq -n --arg a "$app" --args '{app: $a, would: $ARGS.positional}' "${did[@]}"; return 0; fi
     if (( ${#did[@]} == 0 )); then

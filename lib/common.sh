@@ -1379,6 +1379,12 @@ domain_is_used_by_other_app() {
         select(.value.domain == $d or ((.value.aliases // []) | index($d) != null)) |
         .key
     ' 2>/dev/null | head -1)
+    [[ -n "$DOMAIN_USED_BY_APP" ]] && return 0
+    # A balancer answers its names the way an app does (cipi balancer, lib/balancer.sh).
+    if [[ -f "${CIPI_CONFIG}/balancers.json" ]]; then
+        DOMAIN_USED_BY_APP=$(vault_read balancers.json 2>/dev/null | jq -r --arg d "$dom" '
+            to_entries[] | select(.value.domain == $d or ((.value.aliases // []) | index($d) != null)) | "\(.key) (a balancer)"' 2>/dev/null | head -1)
+    fi
     [[ -n "$DOMAIN_USED_BY_APP" ]]
 }
 

@@ -120,6 +120,8 @@ source "${LIB}/shield.sh"
 eval "\$(declare -f _create_nginx_vhost _create_nginx_vhost_http _nginx_vhost_tls | sed -e 's|/etc/nginx/sites-available/|$S/sites/|g' -e 's|/var/log/cipi-apps/|$S/log/|g')"
 _nginx_custom_dir() { echo "$S/custom"; }
 nginx_wildcard_guard_sync() { :; }; _ensure_suspended_page() { :; }
+# As the cipi binary runs every command.
+set -euo pipefail
 HARNESS
 H="source '$S/h.sh';"
 sh() { bash -c "$H shield_command \"\$@\"" _ "$@" 2>&1; }
@@ -362,9 +364,9 @@ grep -q 'shield)     _maybe_cmd_help shield' "${ROOT}/cipi" && grep -q 'waf)    
 for c in 'cipi shield <app> harden' 'cipi shield <app> rate add' 'cipi shield <app> ip allow' 'cipi shield <app> block add' 'cipi shield <app> bots block' 'cipi shield <app> waf detect' 'cipi shield <app> waf test' 'cipi waf install' 'cipi waf failure'; do
     grep -qF "_help_cmd \"${c}" "${ROOT}/cipi" || fail "help: ${c}"
 done
-grep -q 'crowdsec zt shield scan' "${ROOT}/cipi" || fail "help topic"
+grep -q 'crowdsec zt shield balancer scan' "${ROOT}/cipi" || fail "help topic"
 pass "cipi help shield names every command"
-grep -q ' shield waf scan' "${LIB}/completion.sh" && grep -q 'bots)   sub="ai seo scanners empty"' "${LIB}/completion.sh" && pass "completion" || fail "completion"
+grep -q ' shield waf balancer scan' "${LIB}/completion.sh" && grep -q 'bots)   sub="ai seo scanners empty"' "${LIB}/completion.sh" && pass "completion" || fail "completion"
 SUD="${LIB}/cipi-api-sudoers.sh"
 grep -qF '/usr/local/bin/cipi shield *, \' "$SUD" && grep -qF '/usr/local/bin/cipi waf install, \' "$SUD" && grep -qF '/usr/local/bin/cipi waf failure closed, \' "$SUD" && ! grep -q 'cipi waf uninstall\|cipi waf \*' "$SUD" \
     && pass "the panel may: shield, waf status/install/upgrade/restart/failure — not uninstall, and no option of its own to install" || fail "sudoers"

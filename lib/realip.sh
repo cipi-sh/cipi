@@ -174,6 +174,9 @@ _realip_vhosts() {
     while IFS= read -r a; do
         [[ "$a" =~ ^[a-z][a-z0-9]{2,31}$ && -f "/etc/nginx/sites-available/${a}" ]] && echo "/etc/nginx/sites-available/${a}"
     done < <(vault_read apps.json 2>/dev/null | jq -r 'keys[]?' 2>/dev/null || true)
+    while IFS= read -r a; do
+        [[ "$a" =~ ^[a-z][a-z0-9]{2,31}$ && -f "/etc/nginx/sites-available/lb-${a}" ]] && echo "/etc/nginx/sites-available/lb-${a}"
+    done < <(vault_read balancers.json 2>/dev/null | jq -r 'to_entries[]? | select(.value.mode == "http") | .key' 2>/dev/null || true)
     return 0
 }
 
@@ -188,7 +191,7 @@ _realip_port_free() {   # <port>
 # read. Whatever is refused, everything is back as it was.
 _realip_apply() {   # <source> <header> <file of addresses> <url> <port>
     local source="$1" header="$2" file="$3" url="$4" port="$5" had="" had_state="" bak="" f out n
-    n=$(grep -c . "$file" 2>/dev/null || echo 0)
+    n=$(grep -c . "$file" 2>/dev/null || true); n="${n:-0}"
     (( n >= 1 )) || { error "No address to believe"; return 1; }
     (( n <= REALIP_MAX )) || { error "Too many addresses (${n}) — ${REALIP_MAX} at most; networks cover many"; return 1; }
     if ! nginx -t >/dev/null 2>&1; then error "nginx configuration is already invalid — fix it first (nginx -t)"; return 1; fi
@@ -290,16 +293,16 @@ realip_enable() {   # <source> [args…]
             url="${args[0]:-}"
             _realip_url_ok "$url" || { rm -f "$tmp"; error "Which list? cipi nginx real-ip url https://example.com/proxies.txt  (https, one address or network per line)"; exit 1; }
             step "Reading ${url}..."
-            _realip_fetch url "$url" > "$tmp"
+            _realip_fetch url "$url" > "$tmp" || true
             [[ -s "$tmp" ]] || { rm -f "$tmp"; error "No address could be read from ${url}"; exit 1; } ;;
         fastly|bunny|cloudfront)
             step "Reading the addresses of $(_realip_source_field "$source" 4)..."
-            _realip_fetch "$source" > "$tmp"
+            _realip_fetch "$source" > "$tmp" || true
             [[ -s "$tmp" ]] || { rm -f "$tmp"; error "Could not read the addresses of $(_realip_source_field "$source" 4) — is the server online?"; exit 1; } ;;
         *) rm -f "$tmp"; error "Use: cipi nginx real-ip proxy|tunnel|fastly|bunny|cloudfront|url|proxy-protocol|cloudflare"; exit 1 ;;
     esac
     _realip_apply "$source" "$header" "$tmp" "$url" "$port" || { rm -f "$tmp"; exit 1; }
-    n=$(grep -c . "$tmp"); rm -f "$tmp"
+    n=$(grep -c . "$tmp" || true); rm -f "$tmp"
     log_action "NGINX REAL-IP: ${source} (${header}, ${n} addresses${port:+, port ${port}})"
     if [[ "$source" == proxy-protocol ]]; then
         success "Every app on HTTPS also answers on port ${port}, with the PROXY protocol, to ${n} address(es) — the visitor's address is the one the tunnel hands over"
@@ -348,14 +351,14 @@ realip_refresh() {
     st=$(realip_state); source=$(jq -r '.source // ""' <<< "$st"); header=$(jq -r '.header // ""' <<< "$st"); url=$(jq -r '.url // ""' <<< "$st")
     [[ "$(_realip_source_field "$source" 2)" == cdn && "$source" != cloudflare ]] || { info "The addresses of '${source}' are the ones given: nothing to read again"; return 0; }
     tmp=$(mktemp) || return 1
-    _realip_fetch "$source" "$url" > "$tmp"
+    _realip_fetch "$source" "$url" > "$tmp" || true
     if [[ ! -s "$tmp" ]]; then rm -f "$tmp"; warn "Could not read the addresses of ${source} — the list of before is kept"; return 0; fi
     if [[ "$(jq -r '.addresses[]?' <<< "$st")" == "$(cat "$tmp")" ]]; then
         rm -f "$tmp"; info "The addresses of ${source} have not changed"; return 0
     fi
     _realip_apply "$source" "$header" "$tmp" "$url" "" || { rm -f "$tmp"; return 1; }
-    log_action "NGINX REAL-IP: ${source} refreshed ($(grep -c . "$tmp") addresses)"
-    success "The addresses of ${source} read again: $(grep -c . "$tmp")"
+    log_action "NGINX REAL-IP: ${source} refreshed ($(grep -c . "$tmp" || true) addresses)"
+    success "The addresses of ${source} read again: $(grep -c . "$tmp" || true)"
     rm -f "$tmp"
 }
 

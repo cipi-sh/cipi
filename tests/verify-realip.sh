@@ -115,6 +115,8 @@ require_root() { :; }
 source "${LIB}/zt.sh"
 source "${LIB}/nginx.sh"
 source "${LIB}/realip.sh"
+# As the cipi binary runs every command.
+set -euo pipefail
 HARNESS
 H="source '$S/h.sh';"
 rip() { bash -c "$H nginx_realip_command \"\$@\"" _ "$@" 2>&1; }

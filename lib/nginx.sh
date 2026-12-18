@@ -1430,6 +1430,13 @@ _nginx_app_vhosts() {
         [[ "$a" =~ ^[a-z][a-z0-9]{2,31}$ ]] || continue
         [[ -f "${CIPI_NGINX_SITES}/${a}" ]] && echo "${CIPI_NGINX_SITES}/${a}"
     done < <(vault_read apps.json 2>/dev/null | jq -r 'keys[]?' 2>/dev/null || true)
+    # The balancers' vhosts are Cipi's too (lb-<name>): HTTP/3 and the PROXY
+    # protocol's port are written into them as into an app's.
+    [[ -f "${CIPI_CONFIG}/balancers.json" ]] || return 0
+    while IFS= read -r a; do
+        [[ "$a" =~ ^[a-z][a-z0-9]{2,31}$ ]] || continue
+        [[ -f "${CIPI_NGINX_SITES}/lb-${a}" ]] && echo "${CIPI_NGINX_SITES}/lb-${a}"
+    done < <(vault_read balancers.json 2>/dev/null | jq -r 'to_entries[]? | select(.value.mode == "http") | .key' 2>/dev/null || true)
     return 0
 }
 

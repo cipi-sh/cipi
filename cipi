@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield balancer scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -343,6 +343,36 @@ show_help_topic() {
             _help_note "its keys are copied, .env is switched (REDIS_HOST/PORT/PASSWORD) and its workers restarted."
             _help_note "Options: --no-copy (start empty)  --maxmemory=256mb  --yes"
             _help_note "From the panel too: the server's Valkey tab (cipi/api 1.47, cipi/gui 4.9)."
+            echo ""
+            ;;
+
+        balancer)
+            _help_topic_header "Balancer: one name, several servers behind it"
+            echo ""
+            _help_cmd "cipi balancer [list] [--json]"                 "Every balancer: what it answers, its method, how many backends take traffic"
+            _help_cmd "cipi balancer create <name> --domain=<d> --backends=<host[:port]>,…" "A balancer of HTTP  ${DIM}[--aliases=a,b] [--scheme=http|https] [--method=…] [--health=/up]${NC}"
+            _help_cmd "cipi balancer create <name> --tcp --port=<p> --backends=<host:port>,…" "A balancer of TCP: a database's replicas, a broker, anything  ${DIM}[--method=…] [--proxy-protocol] [--allow=<ip>,…] [--health]${NC}"
+            _help_cmd "cipi balancer show <name> [--json]"            "Its backends, and how each one is doing"
+            _help_cmd "cipi balancer backend <name> add <host[:port]>" "One more server behind it  ${DIM}[--weight=N] [--backup] [--max-conns=N] [--label=web3]${NC}"
+            _help_cmd "cipi balancer backend <name> set <backend>"    "Its weight, backup or not, its label  ${DIM}[--weight=N] [--backup|--no-backup] [--max-conns=N] [--label=…]${NC}"
+            _help_cmd "cipi balancer backend <name> remove <backend>" "Take a server out for good"
+            _help_cmd "cipi balancer drain <name> <backend>"          "Out for a deploy: no new request, the ones under way end  ${DIM}undrain to put it back${NC}"
+            _help_cmd "cipi balancer method <name> <method>"          "round-robin · least-conn · ip-hash · uri-hash · random · sticky (a cookie keeps a visitor on one backend)"
+            _help_cmd "cipi balancer health <name> <path>|on|off"     "Ask every backend, take out the ones that fail  ${DIM}[--interval=10] [--rise=2] [--fall=3] [--timeout=3] [--expect=200-399]${NC}"
+            _help_cmd "cipi balancer canary <name> <backend> <percent>" "A share of the visitors to one backend, the same ones every time  ${DIM}off to end it${NC}"
+            _help_cmd "cipi balancer route <name> add <path> <backends>" "A path to some of the backends  ${DIM}/wp-admin/* web1 · remove <path>${NC}"
+            _help_cmd "cipi balancer set <name> key=value…"           "timeout, connect_timeout, body, buffering, websocket, retries, keepalive, verify, expose, host, max_fails, fail_timeout, sticky_cookie, sticky_ttl"
+            _help_cmd "cipi balancer domain <name> <domain>"          "Another domain  ${DIM}[--aliases=a,b]${NC}"
+            _help_cmd "cipi balancer ssl <name>"                      "Its certificate (Let's Encrypt)  ${DIM}[--force-https=on|off]${NC}"
+            _help_cmd "cipi balancer maintenance <name> on|off"       "A 503 page for everyone, no request to the backends"
+            _help_cmd "cipi balancer stats <name>"                    "Who answered: requests, statuses and time for each backend  ${DIM}[--lines=20000] [--json]${NC}"
+            _help_cmd "cipi balancer check [name]"                    "Run the health checks now (a timer runs them)  ${DIM}[--force]${NC}"
+            _help_cmd "cipi balancer apply <name> '<json>'"           "Several parts at once (what the panel uses)  ${DIM}[--json]${NC}"
+            _help_cmd "cipi balancer delete <name>"                   "Remove it  ${DIM}[--yes]${NC}"
+            echo ""
+            _help_note "A balancer is not an app: no user, no code. It is nginx in front of other servers — Cipi servers with the same app on each (cipi sync push), or anything that answers HTTP or TCP."
+            _help_note "A backend sees the balancer's address, not the visitor's. On every backend: cipi nginx real-ip proxy <the balancer's address> (cipi balancer show says which)."
+            _help_note "Without health checks nginx still leaves alone a backend that fails requests (max_fails). If the checks would take out every backend, none is taken out."
             echo ""
             ;;
 
@@ -1836,6 +1866,7 @@ main() {
         cache)      _maybe_cmd_help cache "$@";      require_root; source "${CIPI_LIB}/cache.sh";       cache_command "$@" ;;
         shield)     _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/app.sh"; source "${CIPI_LIB}/shield.sh"; shield_command "$@" ;;
         waf)        _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/shield.sh";      waf_command "$@" ;;
+        balancer|balancers|lb) _maybe_cmd_help balancer "$@"; require_root; source "${CIPI_LIB}/balancer.sh"; balancer_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;
         alias)      _maybe_cmd_help domains "$@";    require_root; source "${CIPI_LIB}/app.sh";         alias_command "$@" ;;

@@ -80,13 +80,14 @@ _ocache_memory_norm() {   # <size>
 
 # A PHP app Cipi serves from htdocs — the kind of app WordPress is on Cipi —
 # or a WordPress app in releases (cipi app create --wordpress) whose
-# wp-config.php is Cipi's, in shared/. Not Bedrock or Radicle: their
-# configuration is in Git (config/application.php, bedrock/application.php),
-# where Cipi's lines would not outlive a deploy.
+# wp-config.php is Cipi's, in shared/. Not Bedrock or Radicle, whichever way
+# the app was created: their configuration is in Git (config/application.php,
+# bedrock/application.php), where Cipi's lines would not outlive a deploy —
+# and the wp-config.php of a Bedrock repository in htdocs is committed too.
 ocache_supported() {   # <app>
     [[ "$(app_get "$1" custom)" == "true" && "$(app_get "$1" runtime)" != "node" ]] || return 1
     case "$(app_framework "$1")" in
-        "") return 0 ;;
+        "") [[ -z "$(ocache_custom_layout "$1")" ]] ;;
         wordpress)
             # shellcheck source=/dev/null
             declare -f fw_wp_reads_dotenv >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
@@ -95,7 +96,50 @@ ocache_supported() {   # <app>
     esac
 }
 
+# An app whose wp-config.php can hold lines of Cipi's to take back: what
+# ocache_supported says, and a custom app whose repository is Bedrock or
+# Radicle — `object on` took it before 5.35.0, and `object off` still cleans
+# up after it.
+_ocache_cleanable() {   # <app>
+    [[ "$(app_get "$1" custom)" == "true" && "$(app_get "$1" runtime)" != "node" ]] || return 1
+    [[ -z "$(app_framework "$1")" ]] || ocache_supported "$1"
+}
+
 _ocache_home() { printf '/home/%s\n' "$1"; }
+
+# "bedrock" or "radicle" for a custom app (htdocs, no --wordpress) whose
+# repository is one of the two — told by the configuration they keep in Git
+# one folder above the one nginx serves: bedrock/application.php (Radicle),
+# config/application.php that applies Roots\WPConfig (Bedrock). Nothing for
+# any other app.
+ocache_custom_layout() {   # <app>
+    local app="$1" up
+    [[ "$(app_get "$app" custom)" == "true" && -z "$(app_framework "$app")" ]] || return 0
+    up=$(dirname -- "$(_ocache_root "$app")")
+    # The folder served is htdocs itself: WordPress at its root, nothing above it is the app's.
+    [[ "$up" == "$(_ocache_home "$app")/htdocs" || "$up" == "$(_ocache_home "$app")/htdocs/"* ]] || return 0
+    if app_as "$app" test -f "${up}/bedrock/application.php" 2>/dev/null; then
+        echo radicle
+    elif app_as "$app" grep -qs 'Roots.WPConfig' -- "${up}/config/application.php" 2>/dev/null; then
+        echo bedrock
+    fi
+    return 0
+}
+
+# classic, bedrock or radicle: how the WordPress of an app is laid out, for
+# either kind of app. Nothing when the app is not one Cipi reads as WordPress.
+ocache_layout() {   # <app>
+    local l
+    [[ "$(app_get "$1" custom)" == "true" && "$(app_get "$1" runtime)" != "node" ]] || return 0
+    case "$(app_framework "$1")" in
+        wordpress)
+            # shellcheck source=/dev/null
+            declare -f fw_wp_layout >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+            fw_wp_layout "$(app_get "$1" docroot)" ;;
+        "") l=$(ocache_custom_layout "$1"); echo "${l:-classic}" ;;
+    esac
+    return 0
+}
 
 # The folder nginx serves the app from: htdocs, or its docroot inside it —
 # the live release for a WordPress app in releases.
@@ -251,13 +295,16 @@ _ocache_need_wordpress() {   # <app>
             error "'${app}' is a Node app — the object cache is for WordPress"
         elif [[ "$(app_framework "$app")" == "symfony" ]]; then
             error "'${app}' is a Symfony app — the object cache is for WordPress. Symfony's cache on Valkey: REDIS_URL in its .env (cipi app env ${app}) and a cache pool on it"
-        elif [[ "$(app_framework "$app")" == "wordpress" ]]; then
-            # Bedrock, or Radicle — whose configuration is in bedrock/.
-            local layout in_git="config/application.php"
-            layout=$(fw_wp_layout_label "$(app_get "$app" docroot)")
-            [[ "$layout" == "Radicle" ]] && in_git="bedrock/application.php"
+        elif [[ "$(app_framework "$app")" == "wordpress" || -n "$(ocache_custom_layout "$app")" ]]; then
+            # Bedrock, or Radicle — whose configuration is in bedrock/. A
+            # --wordpress app, or a custom one with such a repository in htdocs.
+            local layout="Bedrock" in_git="config/application.php"
+            [[ "$(ocache_layout "$app")" == "radicle" ]] && { layout="Radicle"; in_git="bedrock/application.php"; }
             error "'${app}' is a ${layout} app: its configuration is in Git (${in_git}) — Cipi's lines in it would be gone at the next deploy."
-            echo "  Read WP_REDIS_HOST, WP_REDIS_PORT and WP_REDIS_PASSWORD from .env there (cipi app env ${app}), with the Redis Object Cache plugin." >&2
+            echo "  Cipi has no object cache for ${layout} yet: it would need a Valkey of the app's own and its WP_REDIS_* values in the .env the project reads, and neither is made here." >&2
+            if ocache_enabled "$app" || { valkey_has_instance "$app" && [[ "$(valkey_instance_profile "$app")" == cache ]]; }; then
+                echo "  It was turned on for '${app}' before Cipi refused it: turn it off — sudo cipi cache ${app} object off" >&2
+            fi
         else
             error "'${app}' is a Laravel app: its cache, sessions and queues are on Valkey through its .env already — its own instance: sudo cipi valkey isolate ${app}"
         fi
@@ -313,6 +360,7 @@ _ocache_status_json() {   # <app>
         fi
     fi
     jq -n --arg app "$app" --argjson supported "$supported" --argjson wordpress "$wordpress" \
+        --arg layout "$(ocache_layout "$app")" \
         --argjson enabled "$(ocache_enabled "$app" && echo true || echo false)" \
         --arg memory "$(ocache_memory "$app")" --argjson memory_mb "$(_cache_size_mb "$(ocache_memory "$app")")" \
         --arg cfg "$cfg" --arg state "$state" --arg conflict "$conflict" --arg dropin "$dropin" \
@@ -322,8 +370,8 @@ _ocache_status_json() {   # <app>
         --argjson others_mb "$(cache_memory_committed_mb "$app" object)" --argjson share "$CACHE_MEMORY_SHARE" \
         'def num: if . == "" then null else (tonumber? // null) end;
          ($hits | num) as $h | ($misses | num) as $m |
-         {app: $app, supported: $supported, wordpress: $wordpress, enabled: $enabled,
-          memory: $memory, memory_mb: $memory_mb,
+         {app: $app, supported: $supported, wordpress: $wordpress, layout: (if $layout == "" then null else $layout end),
+          enabled: $enabled, memory: $memory, memory_mb: $memory_mb,
           ready: ($enabled and $instance == "running" and $state == "on" and $dropin == "redis-cache"),
           config: {path: (if $cfg == "" then null else $cfg end), state: $state,
                    conflict: (if $conflict == "" then null else $conflict end)},
@@ -344,7 +392,15 @@ _ocache_status() {   # <app> [--json]
     local j; j=$(_ocache_status_json "$app")
     echo -e "\n${BOLD}Object cache — ${app}${NC}"
     if [[ "$(jq -r .supported <<< "$j")" != true ]]; then
-        echo -e "  ${DIM}For WordPress, in a custom app. A Laravel app keeps its cache on Valkey through its .env: sudo cipi valkey list${NC}\n"
+        case "$(jq -r '.layout // ""' <<< "$j")" in
+            bedrock|radicle)
+                echo -e "  ${DIM}Not for Bedrock or Radicle yet: their configuration is in Git, and Cipi's lines in it would be gone at the next deploy.${NC}"
+                if [[ "$(jq -r .enabled <<< "$j")" == true || "$(jq -r '.instance // ""' <<< "$j")" != "" ]]; then
+                    warn "It was turned on for '${app}' before Cipi refused it — turn it off: sudo cipi cache ${app} object off"
+                fi
+                echo ;;
+            *) echo -e "  ${DIM}For WordPress, in a custom app. A Laravel app keeps its cache on Valkey through its .env: sudo cipi valkey list${NC}\n" ;;
+        esac
         return 0
     fi
     if [[ "$(jq -r .wordpress <<< "$j")" != true ]]; then
@@ -466,7 +522,7 @@ _ocache_off() {   # <app>
     # The app's object cache instance — never a Laravel app's own Valkey.
     if valkey_has_instance "$app" && [[ "$(valkey_instance_profile "$app")" == cache ]]; then own=true; fi
     if ! ocache_enabled "$app" && [[ "$own" != true ]]; then
-        if ocache_supported "$app" && cfg=$(ocache_wp_config "$app" 2>/dev/null); then
+        if _ocache_cleanable "$app" && cfg=$(ocache_wp_config "$app" 2>/dev/null); then
             tmp=$(mktemp -d) || exit 1
             # shellcheck disable=SC2064
             trap "rm -rf '${tmp}'" EXIT
@@ -480,7 +536,7 @@ _ocache_off() {   # <app>
         info "The object cache of '${app}' is off already"
         return 0
     fi
-    if ocache_supported "$app" && cfg=$(ocache_wp_config "$app" 2>/dev/null); then
+    if _ocache_cleanable "$app" && cfg=$(ocache_wp_config "$app" 2>/dev/null); then
         tmp=$(mktemp -d) || exit 1
         # shellcheck disable=SC2064
         trap "rm -rf '${tmp}'" EXIT
@@ -562,14 +618,16 @@ ocache_sync_adopt() {   # <app>
     local app="${1:-}" cfg tmp want port pass mem
     _ocache_app_ok "$app" || return 0
     ocache_enabled "$app" || return 0
-    ocache_supported "$app" || return 0
+    _ocache_cleanable "$app" || return 0
     cfg=$(ocache_wp_config "$app" 2>/dev/null) || return 0
     tmp=$(mktemp -d) || return 1
     app_read "$app" "$cfg" > "${tmp}/cur" 2>/dev/null || { rm -rf "$tmp"; return 1; }
     want=$(_ocache_config_target "${tmp}/cur")
     mem=$(ocache_memory "$app")
     if ! valkey_has_instance "$app"; then
-        if ! valkey_available || ! valkey_instance_create "$app" "${want%% *}" "${want#* }" "$mem" "" cache; then
+        # A custom app whose repository is Bedrock or Radicle (on since before
+        # 5.35.0) gets no instance here: its lines say off, as where none can start.
+        if ! ocache_supported "$app" || ! valkey_available || ! valkey_instance_create "$app" "${want%% *}" "${want#* }" "$mem" "" cache; then
             _ocache_strip "${tmp}/cur" "${tmp}/base"
             OC_BLOCK="$(_ocache_block "$app" disabled)"$'\n' _ocache_insert "${tmp}/base" "${tmp}/new" \
                 && _ocache_config_write "$app" "$cfg" < "${tmp}/new" || true

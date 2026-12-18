@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield balancer scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield balancer encryption scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -343,6 +343,27 @@ show_help_topic() {
             _help_note "its keys are copied, .env is switched (REDIS_HOST/PORT/PASSWORD) and its workers restarted."
             _help_note "Options: --no-copy (start empty)  --maxmemory=256mb  --yes"
             _help_note "From the panel too: the server's Valkey tab (cipi/api 1.47, cipi/gui 4.9)."
+            echo ""
+            ;;
+
+        encryption)
+            _help_topic_header "Encryption at rest: apps, databases and logs on a volume unreadable without its key"
+            echo ""
+            _help_cmd "cipi encryption [status] [--json]"       "On or off, locked or not, what is on the volume, the room left"
+            _help_cmd "cipi encryption check"                   "Can this server do it, how much it would move, how long  ${DIM}[--size=40G | --device=/dev/sdb] [--only=apps,db,logs]${NC}"
+            _help_cmd "cipi encryption enable --size=<N>G"      "A volume in a file on this disk; the data is copied, checked, and served from it  ${DIM}[--key=keyfile|passphrase] [--only=…] [--yes]${NC}"
+            _help_cmd "cipi encryption enable --device=/dev/…"  "The same on an attached, empty disk of its own"
+            _help_cmd "cipi encryption unlock"                  "After a reboot, when the key is a passphrase: the apps and databases wait for it"
+            _help_cmd "cipi encryption lock"                    "Stop what uses the data and close the volume  ${DIM}[--yes]${NC}"
+            _help_cmd "cipi encryption passphrase"              "A passphrase next to the key file: a way in if the file is lost"
+            _help_cmd "cipi encryption grow --size=<N>G"        "A bigger volume, with everything running"
+            _help_cmd "cipi encryption finish"                  "Delete the unencrypted copies kept by enable  ${DIM}[--yes]${NC}"
+            _help_cmd "cipi encryption disable"                 "The data back on the plain disk  ${DIM}[--yes]${NC}"
+            _help_cmd "cipi encryption benchmark"               "How fast this CPU encrypts"
+            echo ""
+            _help_note "LUKS2, AES-XTS with the CPU's own instructions; each place is mounted from the volume over its usual path. Paths, owners, modes, ACLs: all as they were."
+            _help_note "keyfile: the server restarts by itself; it protects the volume, its snapshots and its backups — not a copy of the whole server. passphrase: you unlock it after every reboot."
+            _help_note "The SSH user's home is never on the volume: locked, the server is still reached. enable, unlock, lock, passphrase and disable are for a shell on the server, never the panel."
             echo ""
             ;;
 
@@ -1871,6 +1892,7 @@ main() {
         shield)     _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/app.sh"; source "${CIPI_LIB}/shield.sh"; shield_command "$@" ;;
         waf)        _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/shield.sh";      waf_command "$@" ;;
         balancer|balancers|lb) _maybe_cmd_help balancer "$@"; require_root; source "${CIPI_LIB}/balancer.sh"; balancer_command "$@" ;;
+        encryption) _maybe_cmd_help encryption "$@"; require_root; source "${CIPI_LIB}/encryption.sh"; encryption_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;
         alias)      _maybe_cmd_help domains "$@";    require_root; source "${CIPI_LIB}/app.sh";         alias_command "$@" ;;

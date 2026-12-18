@@ -55,7 +55,7 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf balancer scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf balancer encryption scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
     local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
@@ -546,6 +546,12 @@ _cipi_complete() {
                        generate|dump) sub="--save --force" ;;
                    esac ;;
                 4) [[ "$w1" == auto ]] && sub="--json" ;;
+            esac ;;
+
+        encryption)
+            case $pos in
+                1) sub="status check enable unlock lock passphrase grow finish disable benchmark --json" ;;
+                *) sub="--size= --device= --key=keyfile --key=passphrase --only= --yes --json" ;;
             esac ;;
 
         balancer)

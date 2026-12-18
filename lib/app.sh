@@ -1213,6 +1213,11 @@ JSON
     if [[ -n "$valkey_port" ]]; then
         app_set_json "$app_user" valkey_port "$valkey_port"
     fi
+    # Encryption at rest is on (cipi encryption): the new app's home goes onto
+    # the volume with the others'. It has no code yet — nothing runs in it.
+    if [[ -s "${CIPI_CONFIG}/encryption.json" && -f "${CIPI_LIB}/encryption.sh" ]]; then
+        source "${CIPI_LIB}/encryption.sh"; encryption_adopt_app "$app_user" || true
+    fi
     log_action "APP CREATED: $app_user domain=$domain env=${env_label} php=$php_ver engine=${db_engine:-none}${db_new:+ db=${db_new}/${db_new_engine}} octane=${octane_server:-none}${NODE_OPT_MODE:+ node=${NODE_OPT_MODE}/${NODE_OPT_VERSION}}${node_build:+ build=${node_build}}"
 
     # Email notification
@@ -2690,6 +2695,11 @@ app_delete() {
     # A certificate of the operator's own goes with the app: its key is not left on the server.
     [[ -n "$app" && "$app" != */* && -d "${CIPI_CUSTOM_CERT_DIR}/${app}" ]] && rm -rf "${CIPI_CUSTOM_CERT_DIR:?}/${app}"
     step "User & files..."
+    # Encryption at rest (cipi encryption): the app's home is a mount of the
+    # volume — it leaves the volume first, and its place is a folder again.
+    if [[ -s "${CIPI_CONFIG}/encryption.json" && -f "${CIPI_LIB}/encryption.sh" ]]; then
+        source "${CIPI_LIB}/encryption.sh"; encryption_release_app "$app" || true
+    fi
     # Kill leftover processes, userdel -r with rm -rf /home/<app> fallback (SSH keys included)
     remove_app_linux_user "$app"
     step "Config...";      app_remove "$app"

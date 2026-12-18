@@ -427,6 +427,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi frankenphp restart *, \
                                /usr/local/bin/cipi cache, \
                                /usr/local/bin/cipi cache *, \
+                               /usr/local/bin/cipi encryption status --json, \
                                /usr/local/bin/cipi balancer, \
                                /usr/local/bin/cipi balancer *, \
                                /usr/local/bin/cipi shield, \

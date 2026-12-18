@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield optimizer balancer encryption traffic analytics swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield secscan optimizer balancer encryption traffic analytics swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -355,6 +355,33 @@ show_help_topic() {
             echo ""
             _help_note "Read from the access log nginx already writes for each app, and its rotated copies. Nothing is installed, sent or kept elsewhere. Addresses are counted without query strings."
             _help_note "timing adds two fields at the end of the usual line (rt=, urt=): what reads those logs still finds what it looked for."
+            echo ""
+            ;;
+
+        secscan)
+            _help_topic_header "Security Scanner: each app tested as an attacker would, and as only its host can"
+            echo ""
+            _help_cmd "cipi secscan [list] [--json]"              "Every app: on or off, profile, when it scans, grade, open issues"
+            _help_cmd "cipi secscan <app> on"                     "Turn it on, install the engines  ${DIM}[--profile=standard] [--schedule=weekly|daily|monthly|off] [--at=HH:MM] [--day=] [--notify=issues|always|off] [--min-severity=low] [--engines=all|standard|none]${NC}"
+            _help_cmd "cipi secscan <app> off"                    "No more scans (reports and issues stay)  ${DIM}[--purge]${NC}"
+            _help_cmd "cipi secscan <app> set key=value…"         "profile, schedule, at, day, notify, min_severity, errors (on|off)"
+            _help_cmd "cipi secscan <app> scan"                   "Scan now  ${DIM}[--profile=quick|standard|deep|pentest] [--notify] [--yes] [--json]${NC}"
+            _help_cmd "cipi secscan <app> [status]"               "Last scan, grade, open issues, when the next one runs  ${DIM}[--json]${NC}"
+            _help_cmd "cipi secscan <app> issues"                 "The register  ${DIM}[--status=active|open|ack|fixed|false_positive|all] [--severity=] [--json]${NC}"
+            _help_cmd "cipi secscan <app> issue <code>"           "One issue — then ack, fixed, false-positive, reopen  ${DIM}[--note='…'] [--json]${NC}"
+            _help_cmd "cipi secscan <app> report [<id>]"          "The last report, or one by id  ${DIM}[--format=text|json|md|html]${NC}"
+            _help_cmd "cipi secscan <app> reports"                "Every report kept  ${DIM}[--json]${NC}"
+            _help_cmd "cipi secscan <app> errors"                 "The app's own errors, read from its logs every 5 minutes: one issue per error  ${DIM}[--status=] [--json]${NC}"
+            _help_cmd "cipi secscan tools [install|update]"       "The engines: Trivy, Gitleaks, Nuclei, WPScan, Nikto, Semgrep, ZAP  ${DIM}[--engines=all|standard] [--json]${NC}"
+            _help_cmd "cipi secscan wpscan-token"                 "WPScan's API token, on standard input: with it WPScan lists known vulnerabilities  ${DIM}[--clear]${NC}"
+            echo ""
+            _help_note "Profiles — quick: Cipi's own checks (seconds). standard: + Trivy, Gitleaks, Nuclei, WPScan on WordPress. deep: + Nikto, Semgrep."
+            _help_note "pentest: + OWASP ZAP's active scan. It submits the app's forms on the live app: by hand, with --yes, never scheduled."
+            _help_note "Cipi's own checks follow the type of the app: Laravel, Symfony, WordPress, PHP, Node, Rust, Go."
+            _help_note "A scan reaches this server only: 127.0.0.1 with the app's domain. No option names another target."
+            _help_note "Issues keep their state across scans: what is no longer found becomes fixed; what was fixed and comes back is open again."
+            _help_note "errors=on (the default): Laravel's, Symfony's and WordPress' logs, nginx's error log, a Node, Rust or Go app's process log. A notification when an error is new, or back after a week without it; not part of the grade."
+            _help_note "cipi scan is something else: the nightly malware scan of the uploads and the integrity of the release."
             echo ""
             ;;
 
@@ -1959,6 +1986,7 @@ main() {
         encryption) _maybe_cmd_help encryption "$@"; require_root; source "${CIPI_LIB}/encryption.sh"; encryption_command "$@" ;;
         traffic)    _maybe_cmd_help traffic "$@";    require_root; source "${CIPI_LIB}/traffic.sh";     traffic_command "$@" ;;
         analytics|stats) _maybe_cmd_help analytics "$@"; require_root; source "${CIPI_LIB}/analytics.sh"; analytics_command "$@" ;;
+        secscan)    _maybe_cmd_help secscan "$@";    require_root; source "${CIPI_LIB}/secscan.sh";     secscan_command "$@" ;;
         swap)       _maybe_cmd_help swap "$@";       require_root; source "${CIPI_LIB}/traffic.sh";     swap_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;

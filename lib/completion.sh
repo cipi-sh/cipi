@@ -55,7 +55,7 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf optimizer balancer encryption traffic analytics swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf secscan optimizer balancer encryption traffic analytics swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
     local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
@@ -553,6 +553,13 @@ _cipi_complete() {
                 1) sub="list engine $(_cipi_apps) --json" ;;
                 2) case "$w1" in engine) sub="status install --json" ;; *) sub="status init check apply on off show preview versions rollback tm missing images --json" ;; esac ;;
                 *) sub="--file= --json --lang= --clear --formats=webp --formats=webp,avif --quality= set" ;;
+            esac ;;
+
+        secscan)
+            case $pos in
+                1) sub="list tools wpscan-token $(_cipi_apps) --json" ;;
+                2) case "$w1" in tools) sub="status install update --engines=all --engines=standard --json" ;; wpscan-token) sub="--clear" ;; *) sub="on off set scan status issues issue report reports errors --json" ;; esac ;;
+                *) sub="--profile=quick --profile=standard --profile=deep --profile=pentest --schedule=daily --schedule=weekly --schedule=monthly --schedule=off --at= --day= --notify=issues --notify=always --notify=off --min-severity= --engines=all --engines=standard --engines=none --notify --yes --purge --status=active --status=open --status=ack --status=fixed --status=false_positive --status=all --severity= --format=text --format=json --format=md --format=html --note= --json ack fixed false-positive reopen latest profile= schedule= at= day= notify= min_severity= errors=on errors=off --errors=off --category=" ;;
             esac ;;
 
         analytics)

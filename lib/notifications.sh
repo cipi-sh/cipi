@@ -121,6 +121,9 @@ scan_enable|Security|Nightly malware scan enabled
 scan_hit|Security|Malware scan found infected files
 scan_incomplete|Security|Malware scan did not finish
 scan_integrity|Security|Release files drifted from the deploy manifest
+secscan_issue|Security|Security Scanner found new or reopened issues on an app
+secscan_report|Security|Security Scanner report (a scan that found nothing new)
+secscan_error|Monitor|Error in an app's logs: new, or back after a week without it
 backup_fail|Backup|Backup failed
 backup_stale|Backup|Backup overdue (no successful run in its window)
 backup_config|Security|Backup destinations, settings or encryption key changed
@@ -173,7 +176,7 @@ _notify_trigger_category_id() {   # <trigger> → its category, as an id
 # Failures and security events: what needs someone now. ntfy and Pushover
 # raise these in priority; "urgent" sends a channel these alone.
 _notify_trigger_urgent() {
-    local urgent=" ssh_login sudo su scan_hit scan_integrity scan_incomplete crowdsec_rescue"
+    local urgent=" ssh_login sudo su scan_hit scan_integrity scan_incomplete secscan_issue secscan_error crowdsec_rescue"
     urgent+=" backup_fail backup_stale deploy_fail deploy_health_fail deploy_snapshot_fail health_fail serverless_deploy_fail"
     urgent+=" monitor_services monitor_workers monitor_fs monitor_disk monitor_app_disk monitor_http_5xx monitor_tunnel monitor_mesh"
     urgent+=" cron_fail yml_fail yml_post_fail security_upgrade_fail "

@@ -55,7 +55,7 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf optimizer balancer encryption traffic swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf optimizer balancer encryption traffic analytics swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
     local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
@@ -553,6 +553,13 @@ _cipi_complete() {
                 1) sub="list engine $(_cipi_apps) --json" ;;
                 2) case "$w1" in engine) sub="status install --json" ;; *) sub="status init check apply on off show preview versions rollback tm missing images --json" ;; esac ;;
                 *) sub="--file= --json --lang= --clear --formats=webp --formats=webp,avif --quality= set" ;;
+            esac ;;
+
+        analytics)
+            case $pos in
+                1) sub="list collect geo $(_cipi_apps) --json" ;;
+                2) case "$w1" in geo) sub="status update --file= --json" ;; collect) sub="$(_cipi_apps)" ;; *) sub="on off show set purge --range=today --range=7d --range=30d --range=90d --range=12m --range=24m --from= --to= --top= --json" ;; esac ;;
+                *) sub="--retention= --ip-days= --returning-days= --anonymize --purge --before= --yes --json retention= ip_days= returning_days= anonymize=on" ;;
             esac ;;
 
         traffic)

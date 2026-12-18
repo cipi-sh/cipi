@@ -430,6 +430,8 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi optimizer, \
                                /usr/local/bin/cipi optimizer *, \
                                /usr/local/bin/cipi encryption status --json, \
+                               /usr/local/bin/cipi analytics, \
+                               /usr/local/bin/cipi analytics *, \
                                /usr/local/bin/cipi traffic, \
                                /usr/local/bin/cipi traffic *, \
                                /usr/local/bin/cipi swap status --json, \

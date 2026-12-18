@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield optimizer balancer encryption traffic swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield optimizer balancer encryption traffic analytics swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -355,6 +355,24 @@ show_help_topic() {
             echo ""
             _help_note "Read from the access log nginx already writes for each app, and its rotated copies. Nothing is installed, sent or kept elsewhere. Addresses are counted without query strings."
             _help_note "timing adds two fields at the end of the usual line (rt=, urt=): what reads those logs still finds what it looked for."
+            echo ""
+            ;;
+
+        analytics)
+            _help_topic_header "Analytics: each app's visits over time, kept on this server"
+            echo ""
+            _help_cmd "cipi analytics [list] [--json]"         "Every app: on or off, since when, how long it is kept, how big"
+            _help_cmd "cipi analytics <app> on"                "Count from now  ${DIM}[--retention=24] [--ip-days=30] [--returning-days=90] [--anonymize]${NC}"
+            _help_cmd "cipi analytics <app> off"               "Stop counting (what was counted stays)  ${DIM}[--purge]${NC}"
+            _help_cmd "cipi analytics <app>"                   "Requests, visitors (new, returning), bandwidth, statuses, countries, addresses, referrers, browsers  ${DIM}[--range=today|yesterday|24h|7d|30d|90d|12m|24m] [--from= --to=] [--top=10] [--json]${NC}"
+            _help_cmd "cipi analytics <app> set key=value…"    "retention (months, 1–24), ip_days (0–730), returning_days, anonymize (on|off)"
+            _help_cmd "cipi analytics <app> purge"             "Delete what was counted  ${DIM}[--before=YYYY-MM-DD] [--yes]${NC}"
+            _help_cmd "cipi analytics geo update"              "The countries of the addresses: DB-IP's free list, read again every month  ${DIM}[status] [--file=…] [--json]${NC}"
+            _help_cmd "cipi analytics collect [<app>]"         "Read what nginx logged since last time (a cron runs it every minute)"
+            echo ""
+            _help_note "No request writes to a database: nginx logs as it always did, a collector adds the new lines to counts once a minute, in a file of the app's own (/var/lib/cipi-analytics). Nothing shared with the apps' databases."
+            _help_note "No cookie, no script. A visitor is a keyed hash of address and user agent; client addresses are kept only in the daily top lists, for --ip-days (0: never), whole or cut to their network (--anonymize)."
+            _help_note "Shorter and with nothing to turn on: cipi traffic <app>, read straight from the log."
             echo ""
             ;;
 
@@ -1940,6 +1958,7 @@ main() {
         optimizer)  _maybe_cmd_help optimizer "$@";  require_root; source "${CIPI_LIB}/app.sh"; source "${CIPI_LIB}/optimizer.sh"; optimizer_command "$@" ;;
         encryption) _maybe_cmd_help encryption "$@"; require_root; source "${CIPI_LIB}/encryption.sh"; encryption_command "$@" ;;
         traffic)    _maybe_cmd_help traffic "$@";    require_root; source "${CIPI_LIB}/traffic.sh";     traffic_command "$@" ;;
+        analytics|stats) _maybe_cmd_help analytics "$@"; require_root; source "${CIPI_LIB}/analytics.sh"; analytics_command "$@" ;;
         swap)       _maybe_cmd_help swap "$@";       require_root; source "${CIPI_LIB}/traffic.sh";     swap_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;

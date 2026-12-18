@@ -418,6 +418,15 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi frankenphp restart *, \
                                /usr/local/bin/cipi cache, \
                                /usr/local/bin/cipi cache *, \
+                               /usr/local/bin/cipi shield, \
+                               /usr/local/bin/cipi shield *, \
+                               /usr/local/bin/cipi waf status, \
+                               /usr/local/bin/cipi waf status --json, \
+                               /usr/local/bin/cipi waf install, \
+                               /usr/local/bin/cipi waf upgrade, \
+                               /usr/local/bin/cipi waf restart, \
+                               /usr/local/bin/cipi waf failure open, \
+                               /usr/local/bin/cipi waf failure closed, \
                                /usr/local/bin/cipi valkey list --json, \
                                /usr/local/bin/cipi valkey isolate *, \
                                /usr/local/bin/cipi valkey share *, \

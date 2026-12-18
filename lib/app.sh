@@ -2625,7 +2625,7 @@ app_delete() {
     # reload: a zone nothing uses is harmless, a vhost that names a zone that
     # is gone would stop every reload of nginx.
     declare -f cache_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/cache.sh" 2>/dev/null || true
-    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}" "/etc/nginx/cipi-webhooks/${app}.conf"; nginx_octane_upstream_remove "$app"; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
+    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}" "/etc/nginx/cipi-webhooks/${app}.conf"; nginx_octane_upstream_remove "$app"; if [[ -f "${CIPI_LIB}/shield.sh" ]]; then declare -f shield_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/shield.sh" 2>/dev/null || true; declare -f shield_remove_app >/dev/null 2>&1 && shield_remove_app "$app"; fi; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
     step "PHP-FPM...";     rm -f "/etc/php/${p}/fpm/pool.d/${app}.conf"; jit_fpm_global_sync "$p" "" "$app" >/dev/null 2>&1 || true; reload_php_fpm "$p" 2>/dev/null||true
     if [[ -n "$(app_get "$app" octane)" ]]; then
         rm -rf "${OCTANE_APP_INI_ROOT:?}/${app}"
@@ -4498,6 +4498,10 @@ nginx_custom_render() {
 _create_nginx_vhost() {
     local rc=0
     _create_nginx_vhost_http "$@" || rc=$?
+    # An app with a shield (lib/shield.sh): the maps of its rules go at the
+    # top of the vhost just written. One file, written whole — nginx never
+    # has the rules without the maps, whichever way the writer returned.
+    declare -f shield_vhost_finish >/dev/null 2>&1 && shield_vhost_finish "$1"
     [[ $rc -eq 0 ]] || return $rc
     _nginx_vhost_tls "$1"
     # This vhost's names may have just gained or lost HTTPS under another
@@ -4632,6 +4636,18 @@ EOF
     local custom_include=""
     declare -f nginx_custom_render >/dev/null 2>&1 && custom_include=$(nginx_custom_render "$app" || true)
     [[ -n "$custom_include" ]] && route_blocks+="${custom_include}"$'\n'
+
+    # The app's shield (cipi shield <app>): rate limits, IP rules, blocked
+    # paths, refused user agents, the WAF. First in the server block — what is
+    # refused is refused before a redirect or a proxy is looked at. Only for
+    # an app that has one: lib/shield.sh is not even read for the others.
+    if vault_read apps.json 2>/dev/null | jq -e --arg a "$app" '.[$a].shield != null' >/dev/null 2>&1; then
+        # shellcheck source=/dev/null
+        declare -f shield_render >/dev/null 2>&1 || source "${CIPI_LIB}/shield.sh"
+        local shield_blocks
+        shield_blocks=$(shield_render "$app" || true)
+        [[ -n "$shield_blocks" ]] && route_blocks="${shield_blocks}"$'\n'"${route_blocks}"
+    fi
 
     # client_max_body_size: the 256M of every vhost, unless the app's own
     # directives set it for the server block — the directive twice there is

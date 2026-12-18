@@ -55,8 +55,8 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
-    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
     local start=1 j
@@ -546,6 +546,33 @@ _cipi_complete() {
                        generate|dump) sub="--save --force" ;;
                    esac ;;
                 4) [[ "$w1" == auto ]] && sub="--json" ;;
+            esac ;;
+
+        shield)
+            case $pos in
+                1) sub="list $(_cipi_apps) --json" ;;
+                2) sub="harden rate ip block bots waf off status --json" ;;
+                3) case "$w2" in
+                       rate)   sub="add remove --all --json" ;;
+                       ip)     sub="allow deny remove --all --json" ;;
+                       block)  sub="add remove --all --json" ;;
+                       bots)   sub="block allow add remove --all --json" ;;
+                       waf)    sub="detect block off on set events top test exclude skip --json" ;;
+                       harden) sub="--dry-run" ;;
+                       off)    sub="--yes" ;;
+                   esac ;;
+                *) case "$w2" in
+                       rate)   sub="10r/m 30r/m 5r/s --method=POST --burst=" ;;
+                       ip)     sub="--except= --path=" ;;
+                       bots)   sub="ai seo scanners empty" ;;
+                       waf)    sub="add remove --all --paranoia= --threshold= --preset=wordpress --preset=none --body-limit= --upload-limit= --oversize=pass --oversize=block --limit= --action=blocked --action=would-block --range=24h --range=7d --path= --param= --method=POST --data= --json" ;;
+                   esac ;;
+            esac ;;
+
+        waf)
+            case $pos in
+                1) sub="status install upgrade restart failure uninstall --json" ;;
+                2) case "$w1" in failure) sub="open closed" ;; install|upgrade) sub="--binary= --force" ;; uninstall) sub="--force --yes" ;; status) sub="--json" ;; esac ;;
             esac ;;
 
         cache)

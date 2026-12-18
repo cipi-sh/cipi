@@ -1513,6 +1513,13 @@ install_cipi() {
     if [ -d "cipi-install/lib/deployer" ]; then
         cp -r cipi-install/lib/deployer /opt/cipi/lib/
     fi
+    # The WAF's source: `cipi waf install` builds the engine from it.
+    if [ -d "cipi-install/lib/waf" ]; then
+        rm -rf /opt/cipi/lib/waf
+        cp -r cipi-install/lib/waf /opt/cipi/lib/
+        chown -R root:root /opt/cipi/lib/waf
+        chmod -R go-w /opt/cipi/lib/waf
+    fi
 
     # Cipi API package (for cipi api)
     if [ -d "cipi-install/cipi-api" ]; then

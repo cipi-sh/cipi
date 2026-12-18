@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -343,6 +343,47 @@ show_help_topic() {
             _help_note "its keys are copied, .env is switched (REDIS_HOST/PORT/PASSWORD) and its workers restarted."
             _help_note "Options: --no-copy (start empty)  --maxmemory=256mb  --yes"
             _help_note "From the panel too: the server's Valkey tab (cipi/api 1.47, cipi/gui 4.9)."
+            echo ""
+            ;;
+
+        shield|waf)
+            _help_topic_header "Shield: what an app refuses before PHP runs"
+            echo ""
+            _help_cmd "cipi shield [list] [--json]"                  "Every app: rate limits, IP rules, blocked paths, bots, WAF"
+            _help_cmd "cipi shield <app> [--json]"                   "One app"
+            _help_cmd "cipi shield <app> harden"                     "A start that locks nobody out: limits on the login forms, scanners refused, the WAF detecting  ${DIM}[--dry-run]${NC}"
+            _help_cmd "cipi shield <app> rate add <path> <rate>"     "Requests from one address, on a path: 10r/m, 5r/s  ${DIM}[--method=POST] [--burst=5] · rate remove <path>|--all${NC}"
+            _help_cmd "cipi shield <app> ip allow <path> <ip>…"      "Only these addresses reach the path  ${DIM}'/wp-admin/*' 203.0.113.7 --except=/wp-admin/admin-ajax.php${NC}"
+            _help_cmd "cipi shield <app> ip deny <ip>…"              "These addresses are refused  ${DIM}[--path=/api/*] · ip remove <path|ip>|--all${NC}"
+            _help_cmd "cipi shield <app> block add <path>…"          "A path nobody reaches: /xmlrpc.php, /private/*  ${DIM}block remove <path>|--all${NC}"
+            _help_cmd "cipi shield <app> bots block <list>…"         "User agents refused: ai, seo, scanners, empty  ${DIM}bots allow <list> · bots add|remove <user agent>${NC}"
+            _help_cmd "cipi shield <app> waf detect"                 "The WAF writes down what it would block, and blocks nothing  ${DIM}[--paranoia=1..4] [--threshold=5] [--preset=wordpress|none]${NC}"
+            _help_cmd "cipi shield <app> waf block"                  "The WAF answers 403 to what the OWASP Core Rule Set reads as an attack"
+            _help_cmd "cipi shield <app> waf off"                    "Its settings and exclusions are kept"
+            _help_cmd "cipi shield <app> waf set"                    "Change its settings  ${DIM}--paranoia= --threshold= --preset= --body-limit=128k --upload-limit=32m --oversize=pass|block${NC}"
+            _help_cmd "cipi shield <app> waf events"                 "What it found, newest first  ${DIM}[--limit=30] [--action=blocked|would-block|flagged] [--json]${NC}"
+            _help_cmd "cipi shield <app> waf top"                    "The rules, addresses and paths found most  ${DIM}[--range=24h|7d] [--json]${NC}"
+            _help_cmd "cipi shield <app> waf test <path?query>"      "Ask the engine about a request without sending it to the app  ${DIM}[--method=POST --data='a=b'] [--json]${NC}"
+            _help_cmd "cipi shield <app> waf exclude add <rule>"     "A rule that fires on what is not an attack  ${DIM}[--path=/admin/*] [--param=content] · exclude remove <rule>|--all${NC}"
+            _help_cmd "cipi shield <app> waf skip add <path>…"       "A path the WAF is not asked about  ${DIM}skip remove <path>|--all${NC}"
+            _help_cmd "cipi shield <app> apply '<json>'"             "The whole of it at once: {rate, ip, block, bots, waf} — a part that is given replaces that part  ${DIM}[--json]${NC}"
+            _help_cmd "cipi shield <app> off"                        "None of it  ${DIM}[--yes]${NC}"
+            _help_cmd "cipi waf install"                             "The WAF's engine, once for the server: built here from Cipi's source  ${DIM}[--binary=<file>]${NC}"
+            _help_cmd "cipi waf status [--json]"                     "Running? versions, the apps it protects, requests and time per app"
+            _help_cmd "cipi waf upgrade"                             "Build the engine this Cipi ships"
+            _help_cmd "cipi waf restart"                             "Restart the daemon"
+            _help_cmd "cipi waf failure open|closed"                 "When the daemon does not answer: nginx goes on without it (open), or refuses"
+            _help_cmd "cipi waf uninstall"                           "Remove the engine  ${DIM}[--force] turns it off for every app first${NC}"
+            _help_note "Rate limits, IP rules, blocked paths and bots are nginx's own: maps written for the app."
+            _help_note "The WAF is OWASP Coraza with the OWASP Core Rule Set, in a daemon of Cipi's (cipi-waf): nginx"
+            _help_note "sends it the request, body included, and gets a verdict. It is never between nginx and the app."
+            _help_note "Start with detect, read the events after some days of real traffic, exclude what is not an"
+            _help_note "attack, then block. A WordPress app gets the Core Rule Set's exclusions for WordPress."
+            _help_note "Read of a body: a form's first 128 KB, a JSON or XML up to 128 KB, an upload's fields and"
+            _help_note "file names up to 32 MB (not the files). A body that is none of these — a file sent as it"
+            _help_note "is, plain text — is not read: its URI and headers are judged like any request's."
+            _help_note "Never touched: /.well-known/acme-challenge/, and for the WAF the routes of cipi/agent."
+            _help_note "An address to refuse on the whole server, for a while: cipi ban <ip>."
             echo ""
             ;;
 
@@ -1787,6 +1828,8 @@ main() {
         autoupdate|autoupdates) _maybe_cmd_help updates "$@"; require_root; source "${CIPI_LIB}/autoupdate.sh"; autoupdate_command "$@" ;;
         valkey)     _maybe_cmd_help valkey "$@";     require_root; source "${CIPI_LIB}/valkey.sh";      valkey_command "$@" ;;
         cache)      _maybe_cmd_help cache "$@";      require_root; source "${CIPI_LIB}/cache.sh";       cache_command "$@" ;;
+        shield)     _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/app.sh"; source "${CIPI_LIB}/shield.sh"; shield_command "$@" ;;
+        waf)        _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/shield.sh";      waf_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;
         alias)      _maybe_cmd_help domains "$@";    require_root; source "${CIPI_LIB}/app.sh";         alias_command "$@" ;;

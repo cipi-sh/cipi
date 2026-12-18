@@ -5,6 +5,12 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 5.35.0 adds the PHP settings (`ini list`, `ini keys --json`, `ini set`,
+# `ini unset`): the server's and each app's, for the panel's PHP pages. What
+# may be written is the catalog of lib/ini.sh and nothing else — open_basedir,
+# auto_prepend_file, extension and the like are refused by the command, for
+# root too. `ini reset` and `ini disable remove` stay the server's: not here.
+#
 # 5.34.0 also adds `db uninstall` (a database server replaced, MariaDB ⇄
 # MySQL, or removed: `--plan --json` says what it would find; the panel asks
 # first and passes --yes, and --force only when the person was shown the apps
@@ -250,6 +256,11 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi serverless eject *, \
                                /usr/local/bin/cipi ini disable list *, \
                                /usr/local/bin/cipi ini disable add *, \
+                               /usr/local/bin/cipi ini list, \
+                               /usr/local/bin/cipi ini list *, \
+                               /usr/local/bin/cipi ini keys --json, \
+                               /usr/local/bin/cipi ini set *, \
+                               /usr/local/bin/cipi ini unset *, \
                                /usr/local/bin/cipi app logs read *, \
                                /usr/local/bin/cipi app env *, \
                                /usr/local/bin/cipi app artisan *, \

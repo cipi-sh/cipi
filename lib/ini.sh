@@ -14,6 +14,18 @@
 # set here applies to web requests, queue workers, artisan and cron alike —
 # previously only FPM was configured and the CLI silently kept package
 # defaults.
+#
+#   cipi ini list  [--app=<app>] [--json]
+#   cipi ini get   <key> [--app=<app>]
+#   cipi ini set   <key>=<value> [<key>=<value>…] [--app=<app>]
+#   cipi ini unset <key> [<key>…] [--app=<app>]
+#   cipi ini reset [--app=<app>]
+#   cipi ini keys  [--json]
+#   cipi ini disable list|add|remove …   (functions disabled for one app)
+#
+# The panel (API, GUI, SDK, CLI client) reads `list --json` and `keys --json`
+# and runs `set` and `unset`: the same catalog below decides what it may
+# write. `reset` and `disable remove` stay the server's shell.
 #############################################
 
 # The time of a notification is common.sh's (and follows `cipi notification
@@ -28,7 +40,7 @@ ini_command() {
         set)          _ini_set "$@" ;;
         unset|clear)  _ini_unset "$@" ;;
         reset)        _ini_reset "$@" ;;
-        keys)         _ini_keys ;;
+        keys)         _ini_keys "$@" ;;
         disable)      _ini_disable "$@" ;;
         *) error "Use: list get set unset reset keys disable"; exit 1 ;;
     esac
@@ -97,7 +109,18 @@ _ini_key_desc() { _ini_key_catalog | awk -F'|' -v k="$1" '$1 == k { print $3; ex
 _ini_key_known() { _ini_key_catalog | cut -d'|' -f1 | grep -qx "$1"; }
 _ini_key_deny_reason() { _ini_key_denied | awk -F'|' -v k="$1" '$1 == k { print $2; exit }'; }
 
+# {"settable": [{key, type, description}], "denied": [{key, reason}]}
+_ini_keys_json() {
+    jq -cn --arg c "$(_ini_key_catalog)" --arg d "$(_ini_key_denied)" '
+        def rows: split("\n") | map(select(. != "") | split("|"));
+        {settable: ($c | rows | map({key: .[0], type: .[1], description: (.[2:] | join("|"))})),
+         denied:   ($d | rows | map({key: .[0], reason: (.[1:] | join("|"))}))}'
+}
+
 _ini_keys() {
+    unset ARG_json 2>/dev/null || true
+    parse_args "$@"
+    if [[ "${ARG_json:-}" == "true" ]]; then _ini_keys_json; return 0; fi
     echo -e "\n${BOLD}Settable PHP settings${NC}"
     local k t d
     tbl_start
@@ -272,7 +295,61 @@ _ini_effective() {
     fi
 }
 
+# Whether an app's pages are answered by a PHP-FPM pool of its own: a Node,
+# Laravel Rust or Laravel Go app is not PHP, an Octane app is served by
+# FrankenPHP — a per-app value is written to a pool that does not run them.
+_ini_app_fpm() {   # <app>
+    local kind=""
+    declare -f shared_kind_of_app >/dev/null 2>&1 && kind=$(shared_kind_of_app "$1" 2>/dev/null || true)
+    [[ "$kind" == node || "$kind" == rust || "$kind" == go || "$(app_get "$1" runtime)" == "node" ]] && return 1
+    [[ -z "$(app_get "$1" octane)" ]]
+}
+
+# Where a value comes from, as one word for a program: app (cipi ini set
+# --app), limit (cipi app limits), server (cipi ini set), cipi (what Cipi
+# writes for the server's RAM), default (PHP's own) or unset.
+_ini_source_word() {   # <_INI_SOURCE>
+    case "${1:-}" in
+        app:*)         echo app ;;
+        app-limit:*)   echo limit ;;
+        global)        echo server ;;
+        cipi*)         echo cipi ;;
+        "php default") echo default ;;
+        *)             echo unset ;;
+    esac
+}
+
+# The settings as one JSON object, for the panel:
+#   {scope: "server"|"app", app, php, versions: […], fpm: true|false,
+#    settings: [{key, type, description, value, source, set, server_value}]}
+# `set` says whether the value is written at this scope — what `unset` would
+# take back; `server_value` (an app's list only) is what the app follows
+# without a value of its own.
+_ini_list_json() {   # <app or ""> <php version>
+    local app="$1" ver="$2" k t d val src is_set sval rows="" fpm=true versions
+    if [[ -n "$app" ]] && ! _ini_app_fpm "$app"; then fpm=false; fi
+    while IFS='|' read -r k t d; do
+        [[ -n "$k" ]] || continue
+        _ini_effective "$k" "$app" "$ver"
+        val="$_INI_VALUE"; src=$(_ini_source_word "$_INI_SOURCE"); is_set=false; sval=""
+        if [[ -n "$app" ]]; then
+            [[ "$src" == app ]] && is_set=true
+            _ini_effective "$k" "" "$ver"; sval="$_INI_VALUE"
+        else
+            [[ "$src" == server ]] && is_set=true
+        fi
+        rows+=$(jq -cn --arg k "$k" --arg t "$t" --arg d "$d" --arg v "$val" --arg s "$src" --argjson set "$is_set" --arg sv "$sval" --arg app "$app" \
+            '{key: $k, type: $t, description: $d, value: (if $v == "" then null else $v end), source: $s, set: $set}
+             + (if $app == "" then {} else {server_value: (if $sv == "" then null else $sv end)} end)')$'\n'
+    done < <(_ini_key_catalog)
+    versions=$(_ini_installed_versions | jq -Rcn '[inputs | select(. != "")]')
+    jq -cs --arg app "$app" --arg ver "$ver" --argjson versions "${versions:-[]}" --argjson fpm "$fpm" \
+        '{scope: (if $app == "" then "server" else "app" end), app: (if $app == "" then null else $app end),
+          php: $ver, versions: $versions, fpm: $fpm, settings: .}' <<< "$rows"
+}
+
 _ini_list() {
+    unset ARG_json 2>/dev/null || true
     parse_args "$@"
     local app="${ARG_app:-}" ver="${ARG_php:-}"
     if [[ -n "$app" ]]; then
@@ -281,6 +358,7 @@ _ini_list() {
     fi
     [[ -z "$ver" ]] && ver=$(_ini_installed_versions | tail -1)
     [[ -z "$ver" ]] && { error "No PHP installation found under /etc/php"; exit 1; }
+    if [[ "${ARG_json:-}" == "true" ]]; then _ini_list_json "$app" "$ver"; return 0; fi
 
     echo -e "\n${BOLD}PHP settings${NC} ${DIM}— PHP ${ver}${app:+, app '${app}'}${NC}"
     tbl_start
@@ -467,90 +545,130 @@ _ini_apply() {
     fi
 }
 
+# One word of `cipi ini set` or `unset` as it was typed: the panel API quotes
+# each (escapeshellarg), and a shell that did not take the quotes off leaves
+# them around the word.
+_ini_word() {   # <word>
+    local w="$1"
+    if [[ "$w" == \'*\' && ${#w} -ge 2 ]]; then w="${w:1:${#w}-2}"; fi
+    if [[ "$w" == \"*\" && ${#w} -ge 2 ]]; then w="${w:1:${#w}-2}"; fi
+    w="${w# }"; w="${w% }"
+    printf '%s\n' "$w"
+}
+
+# cipi ini set <key>=<value> [<key>=<value>…] [--app=<app>]
+# Every pair is checked before any is written — one that is refused changes
+# nothing — and PHP-FPM is restarted once for all of them.
 _ini_set() {
-    local pair="${1:-}"; shift||true
-    [[ -z "$pair" ]] && { error "Usage: cipi ini set <key>=<value> [--app=<app>]"; exit 1; }
+    local usage="Usage: cipi ini set <key>=<value> [<key>=<value>…] [--app=<app>]"
+    local -a pairs=() keys=() vals=()
+    local a pair key val deny i
+    for a in "$@"; do [[ "$a" == --* ]] || pairs+=("$(_ini_word "$a")"); done
+    (( ${#pairs[@]} > 0 )) || { error "$usage"; exit 1; }
+    unset ARG_app ARG_php 2>/dev/null || true
     parse_args "$@"
+    # `cipi ini set <key> <value>`: the two words of one setting.
+    if (( ${#pairs[@]} == 2 )) && [[ "${pairs[0]}" != *=* && "${pairs[1]}" != *=* ]]; then
+        pairs=("${pairs[0]}=${pairs[1]}")
+    fi
 
-    local key val
-    if [[ "$pair" == *=* ]]; then
+    for pair in "${pairs[@]}"; do
+        [[ "$pair" == *=* ]] || { error "$usage"; exit 1; }
         key="${pair%%=*}"; val="${pair#*=}"
-    else
-        key="$pair"; val="${1:-}"
-        [[ -z "$val" ]] && { error "Usage: cipi ini set <key>=<value> [--app=<app>]"; exit 1; }
-    fi
-    key="${key# }"; key="${key% }"
-    val="${val# }"; val="${val% }"
-
-    local deny; deny=$(_ini_key_deny_reason "$key")
-    if [[ -n "$deny" ]]; then
-        error "'${key}' cannot be set with cipi ini — ${deny}."
-        exit 1
-    fi
-    _ini_key_known "$key" || {
-        error "Unknown or non-settable key: ${key}"
-        echo "Settable keys: cipi ini keys"
-        exit 1
-    }
-    _ini_validate_value "$key" "$val" || exit 1
-    val=$(_ini_normalize_value "$key" "$val")
+        key="${key# }"; key="${key% }"
+        val="${val# }"; val="${val% }"
+        [[ -n "$val" ]] || { error "No value for ${key} — to take a value back: cipi ini unset ${key}"; exit 1; }
+        deny=$(_ini_key_deny_reason "$key")
+        if [[ -n "$deny" ]]; then
+            error "'${key}' cannot be set with cipi ini — ${deny}."
+            exit 1
+        fi
+        _ini_key_known "$key" || {
+            error "Unknown or non-settable key: ${key}"
+            echo "Settable keys: cipi ini keys"
+            exit 1
+        }
+        _ini_validate_value "$key" "$val" || exit 1
+        for a in "${keys[@]:-}"; do
+            [[ "$a" != "$key" ]] || { error "${key} is given twice"; exit 1; }
+        done
+        keys+=("$key"); vals+=("$(_ini_normalize_value "$key" "$val")")
+    done
 
     local app="${ARG_app:-}" ver="${ARG_php:-}"
     if [[ -n "$app" ]]; then
         app_exists "$app" || { error "App '${app}' not found"; exit 1; }
         [[ "$(app_get "$app" octane)" == "frankenphp" ]] \
             && warn "'${app}' runs on Octane/FrankenPHP — FPM pool settings do not apply to it."
-        case "$key" in
-            opcache.jit)
-                warn "For one app, JIT is: cipi app jit ${app} on|off — it also makes JIT startable on that PHP-FPM, which a pool line alone cannot (PHP 8.4+ starts with opcache.jit=disable)." ;;
-            opcache.jit_buffer_size)
-                warn "opcache.jit_buffer_size is sized by the PHP-FPM master for every pool: a per-app value is not written to the pool. Use cipi app jit ${app} on --buffer=<size>, or set it server-wide." ;;
-        esac
+        for key in "${keys[@]}"; do
+            case "$key" in
+                opcache.jit)
+                    warn "For one app, JIT is: cipi app jit ${app} on|off — it also makes JIT startable on that PHP-FPM, which a pool line alone cannot (PHP 8.4+ starts with opcache.jit=disable)." ;;
+                opcache.jit_buffer_size)
+                    warn "opcache.jit_buffer_size is sized by the PHP-FPM master for every pool: a per-app value is not written to the pool. Use cipi app jit ${app} on --buffer=<size>, or set it server-wide." ;;
+            esac
+        done
         [[ -z "$ver" ]] && ver=$(app_get "$app" php)
     else
         [[ -z "$ver" ]] && ver=$(_ini_installed_versions | tail -1)
     fi
     [[ -z "$ver" ]] && { error "No PHP installation found under /etc/php"; exit 1; }
 
-    _ini_apply "$key" "$val" "$app" "$ver"
-    _ini_cascade "$key" "$val" "$app" "$ver"
-    _ini_related_warnings "$key" "$val" "$app" "$ver"
+    # What was asked first, then what it needs raised with it: a companion
+    # given in the same command below the value it must hold is raised too.
+    for i in "${!keys[@]}"; do _ini_apply "${keys[$i]}" "${vals[$i]}" "$app" "$ver"; done
+    for i in "${!keys[@]}"; do _ini_cascade "${keys[$i]}" "${vals[$i]}" "$app" "$ver"; done
+    for i in "${!keys[@]}"; do _ini_related_warnings "${keys[$i]}" "${vals[$i]}" "$app" "$ver"; done
     _ini_reload "$app" "$ver"
 
-    log_action "INI SET: ${key}=${val}${app:+ app=$app}"
+    local changed=""
+    for i in "${!keys[@]}"; do
+        log_action "INI SET: ${keys[$i]}=${vals[$i]}${app:+ app=$app}"
+        changed+="${changed:+, }${keys[$i]} = ${vals[$i]}"
+    done
+    local subject="${keys[0]}"; (( ${#keys[@]} > 1 )) && subject="${#keys[@]} settings"
     cipi_notify \
-        "Cipi PHP setting changed: ${key} on $(hostname)" \
-        "PHP configuration changed.\n\nServer: $(hostname)\nScope: ${app:-server-wide}\nSetting: ${key} = ${val}\nTime: $(notify_now)" \
+        "Cipi PHP setting changed: ${subject} on $(hostname)" \
+        "PHP configuration changed.\n\nServer: $(hostname)\nScope: ${app:-server-wide}\nSetting: ${changed}\nTime: $(notify_now)" \
         ini_set
 }
 
+# cipi ini unset <key> [<key>…] [--app=<app>]
 _ini_unset() {
-    local key="${1:-}"; shift||true
-    [[ -z "$key" ]] && { error "Usage: cipi ini unset <key> [--app=<app>]"; exit 1; }
+    local -a keys=()
+    local a key
+    for a in "$@"; do [[ "$a" == --* ]] || keys+=("$(_ini_word "$a")"); done
+    (( ${#keys[@]} > 0 )) || { error "Usage: cipi ini unset <key> [<key>…] [--app=<app>]"; exit 1; }
+    unset ARG_app ARG_php 2>/dev/null || true
     parse_args "$@"
-    _ini_key_known "$key" || { error "Unknown key: ${key}"; exit 1; }
+    for key in "${keys[@]}"; do
+        _ini_key_known "$key" || { error "Unknown key: ${key}"; exit 1; }
+    done
 
     local app="${ARG_app:-}" ver="${ARG_php:-}"
     if [[ -n "$app" ]]; then
         app_exists "$app" || { error "App '${app}' not found"; exit 1; }
         [[ -z "$ver" ]] && ver=$(app_get "$app" php)
         local cur; cur=$(vault_read apps.json | jq --arg a "$app" '.[$a].ini // {}')
-        app_set_json "$app" ini "$(echo "$cur" | jq --arg k "$key" 'del(.[$k])')"
+        for key in "${keys[@]}"; do cur=$(jq --arg k "$key" 'del(.[$k])' <<< "$cur"); done
+        app_set_json "$app" ini "$cur"
         # app.sh may already be loaded (cipi yml apply sources it first);
         # sourcing it twice would re-run its readonly declarations.
         declare -f _create_fpm_pool >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
         _create_fpm_pool "$app" "$ver"
-        success "${key} removed for '${app}' — it now follows the server-wide value"
+        for key in "${keys[@]}"; do success "${key} removed for '${app}' — it now follows the server-wide value"; done
     else
         local v
         for v in $(_ini_installed_versions); do
-            _ini_remove_from_file "$(_ini_global_file "$v" fpm)" "$key"
-            _ini_remove_from_file "$(_ini_global_file "$v" cli)" "$key"
+            for key in "${keys[@]}"; do
+                _ini_remove_from_file "$(_ini_global_file "$v" fpm)" "$key"
+                _ini_remove_from_file "$(_ini_global_file "$v" cli)" "$key"
+            done
         done
-        success "${key} removed server-wide — it now follows the PHP default"
+        for key in "${keys[@]}"; do success "${key} removed server-wide — it now follows the PHP default"; done
     fi
     _ini_reload "$app" "$ver"
-    log_action "INI UNSET: ${key}${app:+ app=$app}"
+    for key in "${keys[@]}"; do log_action "INI UNSET: ${key}${app:+ app=$app}"; done
 }
 
 _ini_reset() {

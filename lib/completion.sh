@@ -533,7 +533,8 @@ _cipi_complete() {
             esac ;;
 
         ini) [[ $pos -eq 1 ]] && sub="list get set unset reset keys disable"
-             [[ $pos -eq 2 && "$w1" == "disable" ]] && sub="list add remove" ;;
+             [[ $pos -eq 2 && "$w1" == "disable" ]] && sub="list add remove"
+             [[ $pos -ge 2 && ( "$w1" == "list" || "$w1" == "keys" ) ]] && sub="--json" ;;
 
         yml|yaml)
             case $pos in

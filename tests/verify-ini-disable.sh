@@ -129,7 +129,7 @@ echo "--- the panel API, help, completion"
 S=$(sed -n "/<<'SUDOEOF'/,/^SUDOEOF/p" "${LIB}/cipi-api-sudoers.sh")
 grep -qF '/usr/local/bin/cipi ini disable list *' <<< "$S" && grep -qF '/usr/local/bin/cipi ini disable add *' <<< "$S" \
     && pass "sudoers: www-data may list and add" || fail "sudoers: no ini disable list/add"
-! grep -qE 'cipi ini disable remove|cipi ini \*|cipi ini set|cipi ini reset' <<< "$S" && pass "sudoers: not remove, nor any other cipi ini" || fail "sudoers: too much"
+! grep -qE 'cipi ini disable remove|cipi ini \*|cipi ini reset' <<< "$S" && pass "sudoers: not remove, nor reset, nor every cipi ini (list, keys, set and unset are the panel's since 5.35.0)" || fail "sudoers: too much"
 if command -v visudo >/dev/null 2>&1; then
     sed '1d;$d' <<< "$S" > "${TMP}/sudoers" && visudo -cqf "${TMP}/sudoers" >/dev/null 2>&1 && pass "sudoers: visudo accepts it" || fail "visudo: $(visudo -cf "${TMP}/sudoers" 2>&1 | head -2)"
 fi

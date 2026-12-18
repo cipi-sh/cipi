@@ -40,8 +40,9 @@
 #     sbjs_session: WooCommerce's order attribution sets it in JavaScript for
 #     every visitor — analytics, not a session;
 #   - a request with an Authorization header (API tokens, basic auth);
-#   - /wp-admin, wp-login.php, xmlrpc.php, wp-cron.php, /wp-json and the
-#     routes of cipi/agent;
+#   - /wp-admin, wp-login.php, xmlrpc.php, wp-cron.php, wp-comments-post.php
+#     (at the root, or in /wp/: Bedrock, Radicle), /wp-json and the routes of
+#     cipi/agent;
 #   - a URL with a query string, unless it only carries tracking parameters
 #     (utm_*, fbclid, gclid… — CACHE_TRACKING_PARAMS): searches, filters and
 #     previews stay live. The links of a campaign are cached, and as one page:
@@ -256,10 +257,12 @@ map $http_cookie $cipi_cache_skip_cookie {
     "~*(^|;\s*)(?!sbjs_session=)(PHPSESSID|remember_web_[a-z0-9]*|[a-z0-9_-]*[_-]session)=" 1;
 }
 
-# Back offices, and what must reach PHP every time.
+# Back offices, and what must reach PHP every time. WordPress's own files are
+# at the root, or in /wp/ where Bedrock and Radicle keep WordPress (the REST
+# API, /wp-json, stays at the root there too).
 map $request_uri $cipi_cache_skip_uri {
     default 0;
-    "~*^/(wp-admin(/|$)|wp-login\.php|wp-cron\.php|xmlrpc\.php|wp-comments-post\.php|wp-json(/|$)|cipi/)" 1;
+    "~*^/((wp/)?(wp-admin(/|$)|wp-login\.php|wp-cron\.php|xmlrpc\.php|wp-comments-post\.php)|wp-json(/|$)|cipi/)" 1;
 }
 
 # A query string — unless it is made of tracking parameters only, with
@@ -1332,7 +1335,7 @@ _cache_exclude_show() {   # <app>
     echo -e "\n${BOLD}Never cached — ${app}${NC}"
     echo -e "  ${DIM}Always, for every app:${NC} signed-in visitors and carts (cookies), anything but GET and HEAD, an Authorization header,"
     echo -e "  query strings (tracking parameters apart), what the app marks private or answers with a cookie, and"
-    echo -e "  /wp-admin  /wp-login.php  /wp-cron.php  /xmlrpc.php  /wp-comments-post.php  /wp-json  /cipi/"
+    echo -e "  /wp-admin  /wp-login.php  /wp-cron.php  /xmlrpc.php  /wp-comments-post.php  ${DIM}(and in /wp/: Bedrock, Radicle)${NC}  /wp-json  /cipi/"
     own=$(cache_excludes "$app")
     if [[ -z "$own" ]]; then
         echo -e "  ${DIM}Of its own:${NC} none  ${DIM}— cipi cache ${app} exclude add '/cart*' '/checkout*'${NC}\n"

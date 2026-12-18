@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp docker swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -382,6 +382,27 @@ show_help_topic() {
             _help_note "Issues keep their state across scans: what is no longer found becomes fixed; what was fixed and comes back is open again."
             _help_note "errors=on (the default): Laravel's, Symfony's and WordPress' logs, nginx's error log, a Node, Rust or Go app's process log. A notification when an error is new, or back after a week without it; not part of the grade."
             _help_note "cipi scan is something else: the nightly malware scan of the uploads and the integrity of the release."
+            echo ""
+            ;;
+
+        docker)
+            _help_topic_header "Docker: auxiliary services beside the apps"
+            echo ""
+            _help_cmd "cipi docker [list] [--json]"             "Docker installed? every service, its state, its ports"
+            _help_cmd "cipi docker install"                     "Docker from Ubuntu's own packages, set to publish on 127.0.0.1"
+            _help_cmd "cipi docker presets"                     "Services ready to add: mailpit, gotenberg, rabbitmq, mongodb  ${DIM}[--json]${NC}"
+            _help_cmd "cipi docker add <name> --preset=<p>"     "Add one and start it  ${DIM}[--tag=] [--env=K=V]… [--memory=512m] [--cpus=1] [--app=<app>] [--command=]${NC}"
+            _help_cmd "cipi docker add <name> --image=<i:tag>"  "Any image  ${DIM}--port=8080[,…] [--volume=/data] and the options above${NC}"
+            _help_cmd "cipi docker show <name>"                 "Its ports, limits, data, and the lines for the app's .env  ${DIM}[--secrets] [--json]${NC}"
+            _help_cmd "cipi docker start|stop|restart <name>"   "Its container"
+            _help_cmd "cipi docker logs <name>"                 "What it wrote  ${DIM}[--lines=100]${NC}"
+            _help_cmd "cipi docker pull <name>"                 "Pull its image again and restart on it"
+            _help_cmd "cipi docker remove <name>"               "Remove it (its data stays)  ${DIM}[--purge] [--yes]${NC}"
+            echo ""
+            _help_note "Ports are published on 127.0.0.1 only: Docker's own firewall rules are read before ufw's, so a port on every address would be open to the world."
+            _help_note "Every service: a memory, CPU and process limit, no-new-privileges; never privileged, never the host's network or Docker's socket, no folder of the host but its own data."
+            _help_note "The apps stay as they are — PHP-FPM, Node, binaries, under nginx. Docker is for what runs beside them."
+            _help_note "The panel adds presets; any other image is root's, at the shell."
             echo ""
             ;;
 
@@ -2026,6 +2047,7 @@ main() {
         secscan)    _maybe_cmd_help secscan "$@";    require_root; source "${CIPI_LIB}/secscan.sh";     secscan_command "$@" ;;
         logs)       _maybe_cmd_help logs "$@";       require_root; source "${CIPI_LIB}/logforward.sh";  logs_command "$@" ;;
         wp|wordpress) _maybe_cmd_help wp "$@";       require_root; source "${CIPI_LIB}/wp.sh";          wp_command "$@" ;;
+        docker)     _maybe_cmd_help docker "$@";     require_root; source "${CIPI_LIB}/docker.sh";      docker_command "$@" ;;
         swap)       _maybe_cmd_help swap "$@";       require_root; source "${CIPI_LIB}/traffic.sh";     swap_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;

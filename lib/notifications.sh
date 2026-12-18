@@ -148,6 +148,7 @@ git_configure|Git|Git provider token configured
 sync_export|Sync|Apps exported
 sync_import|Sync|Apps imported
 sync_push|Sync|Apps pushed to remote
+docker_service|Services|Docker service added or removed
 service_restart|Services|Service restarted
 service_start|Services|Service started
 service_stop|Services|Service stopped

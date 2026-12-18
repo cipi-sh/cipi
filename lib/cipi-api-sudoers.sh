@@ -432,6 +432,23 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi optimizer, \
                                /usr/local/bin/cipi optimizer *, \
                                /usr/local/bin/cipi encryption status --json, \
+                               /usr/local/bin/cipi docker, \
+                               /usr/local/bin/cipi docker --json, \
+                               /usr/local/bin/cipi docker status, \
+                               /usr/local/bin/cipi docker status --json, \
+                               /usr/local/bin/cipi docker list, \
+                               /usr/local/bin/cipi docker list --json, \
+                               /usr/local/bin/cipi docker presets, \
+                               /usr/local/bin/cipi docker presets --json, \
+                               /usr/local/bin/cipi docker install, \
+                               /usr/local/bin/cipi docker add * --preset=*, \
+                               /usr/local/bin/cipi docker show *, \
+                               /usr/local/bin/cipi docker start *, \
+                               /usr/local/bin/cipi docker stop *, \
+                               /usr/local/bin/cipi docker restart *, \
+                               /usr/local/bin/cipi docker logs *, \
+                               /usr/local/bin/cipi docker pull *, \
+                               /usr/local/bin/cipi docker remove *, \
                                /usr/local/bin/cipi wp, \
                                /usr/local/bin/cipi wp *, \
                                /usr/local/bin/cipi logs forward, \

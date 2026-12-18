@@ -207,6 +207,10 @@ grep -q '/usr/local/bin/cipi analytics \*, ' "${LIB}/cipi-api-sudoers.sh" && pas
 grep -q '_help_cmd "cipi analytics <app> on"' "${ROOT}/cipi" && grep -q 'analytics)' "${LIB}/completion.sh" && pass "help and completion" || fail "help"
 grep -q 'cipi-analytics.py' "${LIB}/self-update.sh" && grep -q 'cipi-analytics.py' "${ROOT}/setup.sh" && pass "cipi-analytics.py is installed with the other helpers" || fail "helper"
 
+echo "--- the panel"
+o=$(SUDO_USER=www-data bash -c "$H analytics_command geo update --file=/etc/hostname" 2>&1 < /dev/null) || true
+[[ "$o" == *"--file reads a file of this server"* ]] && pass "geo update --file= from the panel: refused — a file of the server is read at the shell" || fail "panel --file: $o"
+
 echo ""
 echo "Result: ${PASS} passed, ${FAIL} failed"
 [[ "$FAIL" -eq 0 ]]

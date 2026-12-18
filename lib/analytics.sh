@@ -255,6 +255,8 @@ _an_geo() {
         update)
             unset ARG_file 2>/dev/null || true; parse_args "$@"
             local src="${ARG_file:-}" tmp="" m out
+            # A file of the server, read as root: at the shell, not from the panel.
+            if [[ -n "$src" && "${SUDO_USER:-}" == "www-data" ]]; then error "--file reads a file of this server: run it at the server's shell (the panel downloads the list: cipi analytics geo update)"; exit 1; fi
             mkdir -p "$ANALYTICS_DIR" && chmod 700 "$ANALYTICS_DIR" || true
             if [[ -z "$src" ]]; then
                 tmp=$(mktemp --suffix=.csv.gz) || { error "mktemp failed"; exit 1; }

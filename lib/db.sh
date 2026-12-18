@@ -31,7 +31,8 @@ db_command() {
         backup)    _db_backup "$@" ;;
         restore)   _db_restore "$@" ;;
         password)  _db_password "$@" ;;
-        *) error "Use: install uninstall [--switch|--remove] default engines switch create list delete link unlink backup restore password upgrade"; exit 1 ;;
+        slowlog|slow) source "${CIPI_LIB}/slowlog.sh"; slowlog_command "$@" ;;
+        *) error "Use: install uninstall [--switch|--remove] default engines switch create list delete link unlink backup restore password upgrade slowlog"; exit 1 ;;
     esac
 }
 

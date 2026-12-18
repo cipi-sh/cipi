@@ -304,8 +304,9 @@ _cipi_complete() {
 
         db)
             case $pos in
-                1) sub="engines install uninstall default switch create list delete link unlink backup restore password upgrade" ;;
+                1) sub="engines install uninstall default switch create list delete link unlink backup restore password upgrade slowlog" ;;
                 2) case "$w1" in
+                       slowlog) sub="status on off digest clear --seconds= --no-index --range=24h --range=7d --top= --db= --json $(_cipi_apps)" ;;
                        install|uninstall|default|upgrade) sub="mariadb mysql pgsql" ;;
                        switch) sub="mysql mariadb" ;;
                        create) sub="--name= --engine= --user= --app=" ;;

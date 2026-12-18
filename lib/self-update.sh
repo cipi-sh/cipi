@@ -419,7 +419,7 @@ selfupdate_command() {
     # with python3 -I: root's, readable by root alone. The proxy of Lambda
     # routes runs a copy of its own: refreshed here, and restarted if it runs.
     local pyf
-    for pyf in cipi-serverless.py cipi-lambda-proxy.py cipi-balancer.py cipi-traffic.py cipi-optimizer.py cipi-analytics.py cipi-secscan.py; do
+    for pyf in cipi-serverless.py cipi-lambda-proxy.py cipi-balancer.py cipi-traffic.py cipi-optimizer.py cipi-analytics.py cipi-secscan.py cipi-slowlog.py; do
         [[ -f "${tmp}/lib/${pyf}" ]] && install -o root -g root -m 600 "${tmp}/lib/${pyf}" "/opt/cipi/lib/${pyf}"
     done
     if [[ -f /usr/local/lib/cipi-lambda/proxy.py && -f /opt/cipi/lib/cipi-lambda-proxy.py ]] \

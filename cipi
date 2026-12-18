@@ -959,6 +959,8 @@ show_help_topic() {
             _help_cmd "cipi db backup <name>"          "Backup database  ${DIM}[--engine=]${NC}"
             _help_cmd "cipi db restore <name> <file>"  "Restore database  ${DIM}[--engine=]${NC}"
             _help_cmd "cipi db password <name>"        "Reset DB user password  ${DIM}[--engine=]${NC}"
+            _help_cmd "cipi db slowlog on"             "Write down the queries that take too long (MariaDB, MySQL)  ${DIM}[--seconds=1] [--no-index] · off · status · clear${NC}"
+            _help_cmd "cipi db slowlog digest [<app>]" "Which queries cost the time, by database and app — their shape, never their values  ${DIM}[--range=1h|24h|7d|all] [--top=10] [--db=] [--json]${NC}"
             _help_note "MariaDB is native (3306). Optional: cipi db install pgsql (5432)"
             _help_note "app create: --engine=mariadb|pgsql (default from cipi db default)"
             echo ""

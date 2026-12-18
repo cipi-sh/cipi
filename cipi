@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield balancer encryption traffic swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield optimizer balancer encryption traffic swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -386,6 +386,29 @@ show_help_topic() {
             _help_note "LUKS2, AES-XTS with the CPU's own instructions; each place is mounted from the volume over its usual path. Paths, owners, modes, ACLs: all as they were."
             _help_note "keyfile: the server restarts by itself; it protects the volume, its snapshots and its backups — not a copy of the whole server. passphrase: you unlock it after every reboot."
             _help_note "The SSH user's home is never on the volume: locked, the server is still reached. enable, unlock, lock, passphrase and disable are for a shell on the server, never the panel."
+            echo ""
+            ;;
+
+        optimizer)
+            _help_topic_header "Optimizer: change what an app answers, without touching the app"
+            echo ""
+            _help_cmd "cipi optimizer [list] [--json]"              "Every app: on or off, what its rules do"
+            _help_cmd "cipi optimizer engine [install]"              "nginx's JavaScript module, which rewrites pages  ${DIM}[status] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> [status]"                "On or off, when it was applied, where the rules are  ${DIM}[--json]${NC}"
+            _help_cmd "cipi optimizer <app> init"                    "A first optimizer.json in the app's home"
+            _help_cmd "cipi optimizer <app> check"                   "Are the rules well written? What would they do?  ${DIM}[--file=…] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> apply"                   "Compile the rules and give them to nginx  ${DIM}['<json>'] [--file=…] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> on | off"                "Turn it on (with the app's rules) or off (the rules stay)"
+            _help_cmd "cipi optimizer <app> preview <path>"          "The app's page and what a visitor gets, as a diff — also for rules not applied yet  ${DIM}['<json>'] [--file=…] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> show"                    "The rules as they are applied"
+            _help_cmd "cipi optimizer <app> versions"                "What was applied, and when  ${DIM}[--json] · rollback [<n>]${NC}"
+            _help_cmd "cipi optimizer <app> tm <lang>"               "A language's translation memory  ${DIM}[--json] · set '<json>'${NC}"
+            _help_cmd "cipi optimizer <app> missing"                 "Texts a visitor saw that had no translation  ${DIM}[--lang=en] [--clear] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> images"                  "Make the .webp / .avif copies nginx serves  ${DIM}[--formats=webp,avif] [--quality=80]${NC}"
+            echo ""
+            _help_note "The rules are /home/<app>/optimizer.json (translations: /home/<app>/optimizer/tm/<lang>.json): data, never code. Nothing changes until apply; what the compiler or nginx refuses changes nothing."
+            _help_note "A rule: \"match\" (an address, * for anything), then set (title, meta.description, og:…), canonical, headers, select + attr/text/html/remove/before/after, replace, head — or \"rules\" of its own, which narrow the address."
+            _help_note "Redirects and image formats are nginx's own. Pages, translations and performance are rewritten inside nginx by its JavaScript module: cipi optimizer engine install."
             echo ""
             ;;
 
@@ -1914,6 +1937,7 @@ main() {
         shield)     _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/app.sh"; source "${CIPI_LIB}/shield.sh"; shield_command "$@" ;;
         waf)        _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/shield.sh";      waf_command "$@" ;;
         balancer|balancers|lb) _maybe_cmd_help balancer "$@"; require_root; source "${CIPI_LIB}/balancer.sh"; balancer_command "$@" ;;
+        optimizer)  _maybe_cmd_help optimizer "$@";  require_root; source "${CIPI_LIB}/app.sh"; source "${CIPI_LIB}/optimizer.sh"; optimizer_command "$@" ;;
         encryption) _maybe_cmd_help encryption "$@"; require_root; source "${CIPI_LIB}/encryption.sh"; encryption_command "$@" ;;
         traffic)    _maybe_cmd_help traffic "$@";    require_root; source "${CIPI_LIB}/traffic.sh";     traffic_command "$@" ;;
         swap)       _maybe_cmd_help swap "$@";       require_root; source "${CIPI_LIB}/traffic.sh";     swap_command "$@" ;;

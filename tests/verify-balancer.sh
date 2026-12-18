@@ -495,7 +495,7 @@ fi
 echo "--- the command, the panel, the help"
 grep -q 'balancer|balancers|lb) _maybe_cmd_help balancer' "${ROOT}/cipi" && pass "cipi balancer is a command (balancers, lb)" || fail "dispatcher"
 grep -q '/usr/local/bin/cipi balancer, ' "${LIB}/cipi-api-sudoers.sh" && grep -q '/usr/local/bin/cipi balancer \*, ' "${LIB}/cipi-api-sudoers.sh" && pass "the panel may run it" || fail "sudoers"
-grep -q 'shield balancer encryption traffic swap scan' "${ROOT}/cipi" && grep -q '_help_cmd "cipi balancer create <name> --tcp' "${ROOT}/cipi" && grep -q '_help_cmd "cipi balancer canary' "${ROOT}/cipi" && pass "cipi help balancer" || fail "help"
+grep -q 'optimizer balancer encryption traffic swap scan' "${ROOT}/cipi" && grep -q '_help_cmd "cipi balancer create <name> --tcp' "${ROOT}/cipi" && grep -q '_help_cmd "cipi balancer canary' "${ROOT}/cipi" && pass "cipi help balancer" || fail "help"
 grep -q 'balancer)' "${LIB}/completion.sh" && grep -q 'sub="round-robin least-conn ip-hash uri-hash random sticky"' "${LIB}/completion.sh" && pass "completion" || fail "completion"
 grep -q 'cipi-lambda-proxy.py cipi-balancer.py' "${LIB}/self-update.sh" && grep -q 'cipi-lambda-proxy.py cipi-balancer.py' "${ROOT}/setup.sh" && pass "cipi-balancer.py is installed with the other helpers" || fail "helper not installed"
 

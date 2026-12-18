@@ -2630,7 +2630,7 @@ app_delete() {
     # reload: a zone nothing uses is harmless, a vhost that names a zone that
     # is gone would stop every reload of nginx.
     declare -f cache_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/cache.sh" 2>/dev/null || true
-    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}" "/etc/nginx/cipi-webhooks/${app}.conf"; nginx_octane_upstream_remove "$app"; if [[ -f "${CIPI_LIB}/shield.sh" ]]; then declare -f shield_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/shield.sh" 2>/dev/null || true; declare -f shield_remove_app >/dev/null 2>&1 && shield_remove_app "$app"; fi; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
+    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}" "/etc/nginx/cipi-webhooks/${app}.conf"; nginx_octane_upstream_remove "$app"; if [[ -f "${CIPI_LIB}/shield.sh" ]]; then declare -f shield_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/shield.sh" 2>/dev/null || true; declare -f shield_remove_app >/dev/null 2>&1 && shield_remove_app "$app"; fi; if [[ -f "${CIPI_LIB}/optimizer.sh" ]]; then declare -f optimizer_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/optimizer.sh" 2>/dev/null || true; declare -f optimizer_remove_app >/dev/null 2>&1 && optimizer_remove_app "$app"; fi; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
     step "PHP-FPM...";     rm -f "/etc/php/${p}/fpm/pool.d/${app}.conf"; jit_fpm_global_sync "$p" "" "$app" >/dev/null 2>&1 || true; reload_php_fpm "$p" 2>/dev/null||true
     if [[ -n "$(app_get "$app" octane)" ]]; then
         rm -rf "${OCTANE_APP_INI_ROOT:?}/${app}"
@@ -4513,6 +4513,13 @@ _create_nginx_vhost() {
     # has the rules without the maps, whichever way the writer returned.
     declare -f shield_vhost_finish >/dev/null 2>&1 && shield_vhost_finish "$1"
     [[ $rc -eq 0 ]] || return $rc
+    # An app with the Optimizer on (lib/optimizer.sh): its lines go into the
+    # vhost just written — who the app is, its redirects and languages, the
+    # engine in each location that answers.
+    if [[ -f "${CIPI_LIB}/optimizer.sh" ]] && vault_read apps.json 2>/dev/null | jq -e --arg a "$1" '.[$a].optimizer.enabled == true' >/dev/null 2>&1; then
+        declare -f optimizer_vhost_finish >/dev/null 2>&1 || source "${CIPI_LIB}/optimizer.sh"
+        optimizer_vhost_finish "$1" || warn "Could not add the Optimizer's lines to the vhost of '${1}' — its pages are the app's own"
+    fi
     _nginx_vhost_tls "$1"
     # Request times in the access logs (cipi traffic timing on): the vhost
     # just written logs them like the others.

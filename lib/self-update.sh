@@ -419,7 +419,7 @@ selfupdate_command() {
     # with python3 -I: root's, readable by root alone. The proxy of Lambda
     # routes runs a copy of its own: refreshed here, and restarted if it runs.
     local pyf
-    for pyf in cipi-serverless.py cipi-lambda-proxy.py cipi-balancer.py cipi-traffic.py; do
+    for pyf in cipi-serverless.py cipi-lambda-proxy.py cipi-balancer.py cipi-traffic.py cipi-optimizer.py; do
         [[ -f "${tmp}/lib/${pyf}" ]] && install -o root -g root -m 600 "${tmp}/lib/${pyf}" "/opt/cipi/lib/${pyf}"
     done
     if [[ -f /usr/local/lib/cipi-lambda/proxy.py && -f /opt/cipi/lib/cipi-lambda-proxy.py ]] \
@@ -428,6 +428,10 @@ selfupdate_command() {
             && { systemctl try-restart cipi-lambda-proxy.service >/dev/null 2>&1 || true; }
     fi
     [[ -d "${tmp}/lib/deployer" ]] && cp -r "${tmp}/lib/deployer" /opt/cipi/lib/
+    # The Optimizer's engine (nginx reads it with its configuration): root's, readable.
+    if [[ -d "${tmp}/lib/optimizer" ]]; then
+        rm -rf /opt/cipi/lib/optimizer && cp -r "${tmp}/lib/optimizer" /opt/cipi/lib/ && chown -R root:root /opt/cipi/lib/optimizer && chmod 755 /opt/cipi/lib/optimizer && chmod 644 /opt/cipi/lib/optimizer/*.js
+    fi
     # The WAF's source (cipi waf install builds it): replaced whole, root's only.
     if [[ -d "${tmp}/lib/waf" ]]; then
         rm -rf /opt/cipi/lib/waf && cp -r "${tmp}/lib/waf" /opt/cipi/lib/ && chown -R root:root /opt/cipi/lib/waf && chmod -R go-w /opt/cipi/lib/waf

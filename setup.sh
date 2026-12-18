@@ -1544,7 +1544,7 @@ install_cipi() {
     chmod 644 /opt/cipi/lib/gui-reset-admin.php 2>/dev/null || true
     # The Python helpers of lib/serverless.sh (cipi serverless), run by root
     # with python3 -I: root's, readable by root alone.
-    for f in cipi-serverless.py cipi-lambda-proxy.py cipi-balancer.py cipi-traffic.py; do
+    for f in cipi-serverless.py cipi-lambda-proxy.py cipi-balancer.py cipi-traffic.py cipi-optimizer.py; do
         [[ -f "cipi-install/lib/${f}" ]] && install -o root -g root -m 600 "cipi-install/lib/${f}" "/opt/cipi/lib/${f}"
     done
 
@@ -1553,6 +1553,12 @@ install_cipi() {
         cp -r cipi-install/lib/deployer /opt/cipi/lib/
     fi
     # The WAF's source: `cipi waf install` builds the engine from it.
+    if [ -d "cipi-install/lib/optimizer" ]; then
+        rm -rf /opt/cipi/lib/optimizer
+        cp -r cipi-install/lib/optimizer /opt/cipi/lib/
+        chown -R root:root /opt/cipi/lib/optimizer
+        chmod 755 /opt/cipi/lib/optimizer && chmod 644 /opt/cipi/lib/optimizer/*.js
+    fi
     if [ -d "cipi-install/lib/waf" ]; then
         rm -rf /opt/cipi/lib/waf
         cp -r cipi-install/lib/waf /opt/cipi/lib/

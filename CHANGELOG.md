@@ -4,6 +4,49 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [5.35.0] — 2026-12-18
+
+**The PHP settings in the panel: the server's and each app's.** `cipi ini` could be read and written from the server's shell only — the panel had the functions disabled for an app and nothing else, so an upload limit meant a terminal. `cipi ini list --json` and `cipi ini keys --json` are what the panel shows, `cipi ini set` takes several settings at once (one restart of PHP-FPM), and the panel API may run them. What may be written is the same catalog as before, for the panel and for root alike.
+
+**The page cache: an app names the cookies that change its pages** (#647, its first part) — a currency or a language chosen through a cookie — with `cipi cache <app> cookies add <name>`. **WordPress in `/wp/`** (Bedrock, Radicle) is kept out of the cache by rule, as at the root (#646).
+
+**The object cache: a Bedrock or Radicle repository in a custom app is refused**, as an app made with `--wordpress --docroot=web|public` already was — its lines went into a committed `wp-config.php` and were gone at the next deploy — and neither message asks any more for values Cipi has no way to give (#645).
+
+### Added
+
+- **`cipi ini list [--app=<app>] --json`** (lib/ini.sh) — the settings of the catalog as one object: `scope` (`server` or `app`), `app`, `php`, `versions` (every PHP installed: a server-wide value is written for each), `fpm`, and `settings`, each with `key`, `type`, `description`, `value`, `source` and `set`.
+  - `source`: `app` (`cipi ini set --app`), `limit` (`cipi app limits`: memory_limit), `server` (`cipi ini set`), `cipi` (OPcache's sizes for the server's RAM), `default` (PHP's own) or `unset`.
+  - `set`: whether the value is written at this scope — what `unset` would take back. An app's list has `server_value` too: what the app follows without a value of its own.
+  - `fpm: false` for an app PHP-FPM does not serve — Octane, Node, Laravel Rust, Laravel Go: a value in its pool would not reach it.
+- **`cipi ini keys --json`** — `settable` (`key`, `type`, `description`) and `denied` (`key`, `reason`): `open_basedir`, `disable_functions`, `auto_prepend_file`, `extension` and the others the command refuses, each with why.
+- **`cipi ini set <key>=<value> [<key>=<value>…] [--app=<app>]`** — several settings in one command. **Every pair is checked before any is written**: a denied key, an unknown one, a value that is not one, a key given twice — and nothing changes. PHP-FPM restarts once for all of them; each is logged, one notification names them all. What an upload size needs raised with it (`post_max_size`, `memory_limit`) is raised after every pair is written: a companion given in the same command below the value it must hold is raised too, and said. `cipi ini set <key>=` with no value names `cipi ini unset`.
+- **`cipi ini unset <key> [<key>…] [--app=<app>]`** — several keys, one restart.
+- **The panel** (`www-data` sudoers): `cipi ini list`, `cipi ini list *`, `cipi ini keys --json`, `cipi ini set *`, `cipi ini unset *`. **Not `cipi ini reset`, not `cipi ini disable remove`**: those stay the server's shell. The catalog is the only thing that can be written, whoever asks.
+- **`cipi cache <app> cookies [add|remove|set <name>…] [--json]`** (lib/cache.sh, #647) — the cookies of its own that keep a request out of the app's page cache. Cipi knows the cookies of a login and of a session; it cannot know every plugin's. A currency or a language switcher that works through a cookie (`wmc_current_currency`, `pll_language`) makes another page: without this, the page made for one visitor's currency was kept and given to the others. A visitor who sends one of the app's cookies reaches PHP, and what PHP answers is not kept; the others keep the cached page.
+  - A name is letters, digits, `_` and `-`, 64 at most, with a `*` at its end for every name that starts so (`pll_*`); `*` alone — every cookie — is refused. 20 for an app. `remove --all` for none.
+  - A map of the app's own (`$cipi_cache_own_cookie_<app>`, in its zone, next to the one of its paths): **it only adds reasons to skip**, Cipi's own rules always stay. With the cache on, the vhost is written again and nginx reloaded — `nginx -t` first, and everything back as it was when it refuses; with the cache off, the list is kept for when it is on.
+  - In `cipi cache <app> --json` and in what the app's own user reads (`sudo /usr/local/bin/cipi-cache-clear <app> --status`): `cookies`, `cookies_max`. `cipi cache <app>` says them.
+  - Not in this release: an app's own tracking parameters (they need key maps of the app's own), and the same lists changed by the app's own user (the second part of #647).
+- **`cipi cache <app> object --json`**: `layout` — `classic`, `bedrock` or `radicle`.
+- **`cipi help ini`**, **`cipi help cache`**, completion: `--json` for `ini list` and `ini keys`; `cookies add|remove|set`.
+
+### Changed
+
+- **The object cache refuses a custom app whose repository is Bedrock or Radicle** (lib/object-cache.sh, #645), as it refuses one made with `--wordpress --docroot=web|public`. Told by what the two keep in Git above the folder nginx serves: `bedrock/application.php` (Radicle), `config/application.php` that applies `Roots\WPConfig` (Bedrock) — a `config/application.php` of another project is not one, and classic WordPress in a folder of htdocs is as before. Until now `object on` took such an app: its lines went into `web/wp-config.php` or `public/wp-config.php`, which is committed — the next deploy removed them, `object status` said to turn it on again, and the next deploy undid that too.
+  - **An app it was turned on for before**: `cipi cache <app> object off` still takes Cipi's lines back — or leaves `WP_REDIS_DISABLED` while the plugin's drop-in is in the content folder — and removes its Valkey. `object on` and the status say to turn it off. `cipi sync` turns it off on the server such an app arrives on, instead of leaving it pointed at a Valkey that is not there.
+  - The full answer — a Valkey of the app's own and `WP_REDIS_*` between two marker lines of the `.env` the project reads — is not in this release.
+
+### Fixed
+
+- **The page cache: WordPress's back office in `/wp/` is never cached by rule** (#646). The map of the paths that are never cached named `/wp-admin`, `/wp-login.php`, `/wp-cron.php`, `/xmlrpc.php` and `/wp-comments-post.php` at the root only. Bedrock and Radicle keep WordPress in `/wp/`: `/wp/wp-admin/`, `/wp/wp-login.php` and the others matched nothing. Nothing was found cached by mistake — WordPress's own headers and its login cookie kept those answers out — but it was those headers that did it, not the rule written for it. The rule takes them at the root and in `/wp/`; a page under `/wp/` is a page like any other; `/wp-json` is at the root in both. `cipi cache <app> exclude` says so. **Migration 5.35.0** writes the maps again where they are (an app had its page cache on) and only when they differ: `nginx -t` before anything is written and before the reload, the maps put back when it refuses.
+- **`cipi cache <app> object on` for a Bedrock or Radicle app no longer says to read `WP_REDIS_HOST`, `WP_REDIS_PORT` and `WP_REDIS_PASSWORD` from the `.env`** (#645): the command stops before a Valkey is made, and `cipi valkey isolate` refuses the app too — there was no instance, port or password to put there. It says Cipi has no object cache for them yet.
+
+### Tests
+
+- `tests/verify-ini-panel.sh` (45), `tests/verify-cache-cookies.sh` (49: the two maps read as nginx reads them, the commands, migration 5.35.0 run as self-update runs it; with an nginx installed, `nginx -t` on what is written), `tests/verify-object-cache-bedrock.sh` (28). The maps and an app's zone were also run in a real nginx 1.24: MISS then HIT for a page, BYPASS with a named cookie (the name, a family, any case) and HIT with any other; BYPASS for `/wp/wp-admin/` and `/wp/wp-login.php`, MISS then HIT for `/wp/hello-world/`.
+
+---
+
 ## [5.34.0] — 2026-12-17
 
 **The PHP security release of 17 December: 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1.** Announced the day before with *critical* as its highest severity, for issues that "require either non-default configuration or uncommon setups". The update installs them and restarts PHP-FPM; from this release on anything older is reported as vulnerable.

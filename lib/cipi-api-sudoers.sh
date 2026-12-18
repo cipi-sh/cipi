@@ -367,6 +367,17 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi ssl dns *, \
                                /usr/local/bin/cipi ssl trust *, \
                                /usr/local/bin/cipi ssl acme *, \
+                               /usr/local/bin/cipi db pitr, \
+                               /usr/local/bin/cipi db pitr --json, \
+                               /usr/local/bin/cipi db pitr status, \
+                               /usr/local/bin/cipi db pitr status --json, \
+                               /usr/local/bin/cipi db pitr on *, \
+                               /usr/local/bin/cipi db pitr off, \
+                               /usr/local/bin/cipi db pitr off --restart, \
+                               /usr/local/bin/cipi db pitr base, \
+                               /usr/local/bin/cipi db pitr base *, \
+                               /usr/local/bin/cipi db pitr points *, \
+                               /usr/local/bin/cipi db pitr recover *, \
                                /usr/local/bin/cipi db slowlog, \
                                /usr/local/bin/cipi db slowlog *, \
                                /usr/local/bin/cipi db list, \

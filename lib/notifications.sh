@@ -90,6 +90,9 @@ package_install|Packages|Optional package installed
 package_remove|Packages|Optional package removed
 db_create|Database|Database created
 db_delete|Database|Database deleted
+pitr_config|Database|Point-in-time recovery turned on or off
+pitr_recover|Database|Database recovered to a point in time
+pitr_fail|Backup|A base for point-in-time recovery could not be made
 db_switch|Database|Server on port 3306 replaced (MariaDB ⇄ MySQL)
 db_uninstall|Database|Database server removed from this machine
 search_install|Search|Meilisearch installed
@@ -184,7 +187,7 @@ _notify_trigger_urgent() {
     local urgent=" ssh_login sudo su scan_hit scan_integrity scan_incomplete secscan_issue secscan_error crowdsec_rescue"
     urgent+=" backup_fail backup_stale deploy_fail deploy_health_fail deploy_snapshot_fail health_fail serverless_deploy_fail"
     urgent+=" monitor_services monitor_workers monitor_fs monitor_disk monitor_app_disk monitor_http_5xx monitor_tunnel monitor_mesh"
-    urgent+=" cron_fail yml_fail yml_post_fail security_upgrade_fail wp_update_fail "
+    urgent+=" cron_fail yml_fail yml_post_fail security_upgrade_fail wp_update_fail pitr_fail "
     [[ -n "${1:-}" && "$urgent" == *" ${1} "* ]]
 }
 

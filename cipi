@@ -600,7 +600,7 @@ show_help_topic() {
             _help_cmd "cipi shield <app> waf block"                  "The WAF answers 403 to what the OWASP Core Rule Set reads as an attack"
             _help_cmd "cipi shield <app> waf off"                    "Its settings and exclusions are kept"
             _help_cmd "cipi shield <app> waf set"                    "Change its settings  ${DIM}--paranoia= --threshold= --preset= --body-limit=128k --upload-limit=32m --oversize=pass|block${NC}"
-            _help_cmd "cipi shield <app> waf events"                 "What it found, newest first  ${DIM}[--limit=30] [--action=blocked|would-block|flagged] [--json]${NC}"
+            _help_cmd "cipi shield <app> waf events"                 "What it found, newest first  ${DIM}[--limit=30] [--action=blocked|would-block|flagged] [--path=/admin/*] [--json]${NC}"
             _help_cmd "cipi shield <app> waf top"                    "The rules, addresses and paths found most  ${DIM}[--range=24h|7d] [--json]${NC}"
             _help_cmd "cipi shield <app> waf test <path?query>"      "Ask the engine about a request without sending it to the app  ${DIM}[--method=POST --data='a=b'] [--json]${NC}"
             _help_cmd "cipi shield <app> waf exclude add <rule>"     "A rule that fires on what is not an attack  ${DIM}[--path=/admin/*] [--param=content] · exclude remove <rule>|--all${NC}"

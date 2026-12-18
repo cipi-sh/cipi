@@ -427,6 +427,31 @@ nginx_vhost_apply_tls() {   # <vhost> <cert> <key> <redirect|plain> [log dir]
     return 0
 }
 
+# ── Request times in the apps' access logs (cipi traffic timing, lib/traffic.sh) ──
+# One setting for the server: a log format that is nginx's usual line with
+# rt= and urt= at its end, named on the access_log line of every app's
+# vhost. One function writes it, at the command and at every rewrite of a
+# vhost; the line is touched only when it is the one Cipi writes.
+[[ -z "${CIPI_NGINX_TIMING_CONF:-}" ]] && readonly CIPI_NGINX_TIMING_CONF="${TRAFFIC_CONF:-/etc/nginx/conf.d/cipi-traffic.conf}"
+nginx_timing_enabled() { [[ -f "$CIPI_NGINX_TIMING_CONF" ]]; }
+nginx_vhost_timing() {   # <vhost> on|off — 0 = the file is as asked, 1 = not read or not written
+    local f="$1" want="$2" tmp
+    [[ -f "$f" ]] || return 1
+    [[ "$want" == "on" || "$want" == "off" ]] || return 1
+    tmp="${f}.cipi-timing"
+    # Off first, so that "on" twice is "on" once.
+    if [[ "$want" == on ]]; then
+        sed -E -e 's#^([[:space:]]*access_log [^ ;]+/nginx-access\.log) cipi_timed;$#\1;#' \
+               -e 's#^([[:space:]]*access_log [^ ;]+/nginx-access\.log);$#\1 cipi_timed;#' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    else
+        sed -E -e 's#^([[:space:]]*access_log [^ ;]+/nginx-access\.log) cipi_timed;$#\1;#' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    fi
+    [[ -s "$tmp" ]] || { rm -f "$tmp"; return 1; }
+    if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 0; fi
+    chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$f"
+}
+
 # ── The PROXY protocol's port (cipi nginx real-ip proxy-protocol, lib/realip.sh) ──
 # A tunnel or a balancer that forwards the TCP connection as it is says who
 # the visitor is in the PROXY protocol's first bytes. A listener that expects

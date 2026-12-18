@@ -4514,6 +4514,9 @@ _create_nginx_vhost() {
     declare -f shield_vhost_finish >/dev/null 2>&1 && shield_vhost_finish "$1"
     [[ $rc -eq 0 ]] || return $rc
     _nginx_vhost_tls "$1"
+    # Request times in the access logs (cipi traffic timing on): the vhost
+    # just written logs them like the others.
+    if declare -f nginx_timing_enabled >/dev/null 2>&1 && nginx_timing_enabled; then nginx_vhost_timing "/etc/nginx/sites-available/${1}" on || true; fi
     # This vhost's names may have just gained or lost HTTPS under another
     # app's wildcard, or its wildcard come or go (lib/common.sh).
     declare -f nginx_wildcard_guard_sync >/dev/null 2>&1 && nginx_wildcard_guard_sync

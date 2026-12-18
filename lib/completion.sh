@@ -55,7 +55,7 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf balancer encryption scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf balancer encryption traffic swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
     local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
@@ -546,6 +546,17 @@ _cipi_complete() {
                        generate|dump) sub="--save --force" ;;
                    esac ;;
                 4) [[ "$w1" == auto ]] && sub="--json" ;;
+            esac ;;
+
+        traffic)
+            case $pos in
+                1) sub="list timing $(_cipi_apps) --range= --json" ;;
+                2) case "$w1" in timing) sub="status on off --json" ;; *) sub="--range=1h --range=24h --range=7d --range=30d --top= --json" ;; esac ;;
+            esac ;;
+
+        swap)
+            case $pos in
+                1) sub="status resize on off swappiness --json" ;;
             esac ;;
 
         encryption)

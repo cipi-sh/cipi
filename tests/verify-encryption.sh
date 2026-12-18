@@ -218,7 +218,7 @@ fi
 echo "--- the command, the panel, the help"
 grep -q 'encryption) _maybe_cmd_help encryption' "${ROOT}/cipi" && pass "cipi encryption is a command" || fail "dispatcher"
 [[ "$(grep -c '/usr/local/bin/cipi encryption' "${LIB}/cipi-api-sudoers.sh")" == 1 ]] && grep -q '/usr/local/bin/cipi encryption status --json, ' "${LIB}/cipi-api-sudoers.sh" && pass "the panel may read its status, and nothing else" || fail "sudoers"
-grep -q '_help_cmd "cipi encryption enable --size=<N>G"' "${ROOT}/cipi" && grep -q 'shield balancer encryption scan' "${ROOT}/cipi" && grep -q 'sub="status check enable unlock lock passphrase grow finish disable benchmark --json"' "${LIB}/completion.sh" && pass "help and completion" || fail "help"
+grep -q '_help_cmd "cipi encryption enable --size=<N>G"' "${ROOT}/cipi" && grep -q 'shield balancer encryption traffic swap scan' "${ROOT}/cipi" && grep -q 'sub="status check enable unlock lock passphrase grow finish disable benchmark --json"' "${LIB}/completion.sh" && pass "help and completion" || fail "help"
 o=$(enc nope); [[ "$o" == *"Use: cipi encryption status|check|enable"* ]] && pass "an unknown subcommand: the list" || fail "unknown: $o"
 
 echo ""

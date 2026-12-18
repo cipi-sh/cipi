@@ -428,6 +428,13 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi cache, \
                                /usr/local/bin/cipi cache *, \
                                /usr/local/bin/cipi encryption status --json, \
+                               /usr/local/bin/cipi traffic, \
+                               /usr/local/bin/cipi traffic *, \
+                               /usr/local/bin/cipi swap status --json, \
+                               /usr/local/bin/cipi swap resize *, \
+                               /usr/local/bin/cipi swap on, \
+                               /usr/local/bin/cipi swap off, \
+                               /usr/local/bin/cipi swap swappiness *, \
                                /usr/local/bin/cipi balancer, \
                                /usr/local/bin/cipi balancer *, \
                                /usr/local/bin/cipi shield, \

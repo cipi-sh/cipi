@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cipi 5.35.0 — the object cache and a Bedrock or Radicle repository (#645).
+# Cipi 6.0.0 — the object cache of a Bedrock or Radicle app, through its .env (#645).
 #  A custom app (htdocs, no --wordpress) whose repository is Bedrock or
 #  Radicle was taken by `cipi cache <app> object on`: Cipi's lines went into
 #  web/wp-config.php or public/wp-config.php, which is committed — the next
@@ -105,24 +105,46 @@ echo "--- which layout"
 [[ "$(OC 'for a in clas pubc bedc radc bedw lara; do ocache_supported $a && printf "%s " $a; done; echo')" == "clas pubc " ]] \
     && pass "the object cache: classic WordPress, at the root or in a folder; not Bedrock, not Radicle — whichever way the app was made" || fail "supported: $(OC 'for a in clas pubc bedc radc bedw lara; do ocache_supported $a && printf "%s " $a; done; echo')"
 
-echo "--- object on: refused, nothing touched"
-for pair in "bedc:Bedrock:config/application.php:web" "radc:Radicle:bedrock/application.php:public"; do
-    IFS=: read -r a label in_git doc <<< "$pair"
-    cp "$CG/home/$a/htdocs/$doc/wp-config.php" "$CG/before.$a"; cp "$CG/apps.json" "$CG/apps.before"; : > "$CG/valkey.log"
-    rc=0; out=$(oc "$a" on) || rc=$?
-    [[ $rc -ne 0 ]] && grep -q "'$a' is a ${label} app: its configuration is in Git (${in_git})" <<< "$out" \
-        && pass "${label} in a custom app: refused, with where its configuration is" || fail "$a on rc=${rc}: ${out}"
-    cmp -s "$CG/home/$a/htdocs/$doc/wp-config.php" "$CG/before.$a" && cmp -s "$CG/apps.json" "$CG/apps.before" && [[ ! -s "$CG/valkey.log" ]] \
-        && pass "… its committed wp-config.php is not written, no Valkey is started, nothing saved" || fail "$a touched: $(cat "$CG/valkey.log")"
-    grep -q "Cipi has no object cache for ${label} yet" <<< "$out" && ! grep -q 'Read WP_REDIS_HOST' <<< "$out" && ! grep -q 'turned on for' <<< "$out" \
-        && pass "… and it says Cipi has none for it yet — not to read values nobody wrote" || fail "$a hint: ${out}"
-done
+echo "--- Bedrock and Radicle: the .env, never wp-config.php"
+[[ "$(OC 'for a in clas pubc bedc radc bedw lara; do ocache_dotenv $a && printf "%s " $a; done; echo')" == "bedc radc bedw " ]] && pass "the apps whose object cache goes through their .env: Bedrock and Radicle, whichever way the app was made" || fail "dotenv"
+printf 'WP_ENV=production\nDB_NAME=x\n' > "$CG/home/bedc/htdocs/.env"; printf 'WP_ENV=production' > "$CG/home/radc/htdocs/.env"
+printf 'WP_ENV=production\nWP_REDIS_HOST=10.0.0.5\n' > "$CG/home/bedw/shared/.env"; mkdir -p "$CG/home/bedw/current/config"; printf '%s' "$APPCONF" > "$CG/home/bedw/current/config/application.php"
+cp "$CG/home/bedc/htdocs/.env" "$CG/env.bedc"; : > "$CG/valkey.log"
 rc=0; out=$(oc bedw on) || rc=$?
-[[ $rc -ne 0 ]] && grep -q "'bedw' is a Bedrock app: its configuration is in Git (config/application.php)" <<< "$out" && grep -q 'Cipi has no object cache for Bedrock yet' <<< "$out" && ! grep -q 'Read WP_REDIS_HOST' <<< "$out" \
-    && pass "an app made with --wordpress --docroot=web: refused as before, without the hint to values Cipi cannot give" || fail "bedw rc=${rc}: ${out}"
-jq -e '.supported == false and .wordpress == false and .layout == "bedrock" and .enabled == false and .instance == null' <<< "$(ocj bedc --json)" >/dev/null \
-    && pass "object --json: supported false, layout bedrock" || fail "json: $(ocj bedc --json | jq -c '{supported, wordpress, layout, enabled, instance}')"
-grep -q 'Not for Bedrock or Radicle yet' <<< "$(oc radc)" && ! grep -q 'turned on' <<< "$(oc radc)" && pass "object: says so" || fail "status: $(oc radc)"
+[[ $rc -ne 0 ]] && grep -q "shared/.env sets WP_REDIS_HOST itself" <<< "$out" && [[ ! -s "$CG/valkey.log" ]] && pass "a WP_REDIS_HOST of the project's own in the .env: refused with its name, no Valkey started" || fail "conflict rc=${rc}: ${out}"
+printf 'WP_ENV=production\n' > "$CG/home/bedw/shared/.env"
+for pair in "bedc:Bedrock:config/application.php:htdocs/.env:htdocs/web/wp-config.php" "radc:Radicle:bedrock/application.php:htdocs/.env:htdocs/public/wp-config.php" "bedw:Bedrock:config/application.php:shared/.env:"; do
+    IFS=: read -r a label in_git envf wpc <<< "$pair"
+    [[ -n "$wpc" ]] && cp "$CG/home/$a/$wpc" "$CG/before.$a"
+    : > "$CG/valkey.log"; rc=0; out=$(oc "$a" on) || rc=$?
+    E="$CG/home/$a/$envf"
+    [[ $rc -eq 0 ]] && grep -qx "WP_REDIS_HOST='127.0.0.1'" "$E" && grep -qE '^WP_REDIS_PORT=[0-9]+$' "$E" && grep -qE "^WP_REDIS_PASSWORD='[A-Za-z0-9]{40}'\$" "$E" && grep -q '^# BEGIN Cipi object cache — managed by `sudo cipi cache '"$a"' object`' "$E" && grep -qx '# END Cipi object cache' "$E" \
+        && grep -q "^create $a .* cache 64mb" "$CG/valkey.log" && [[ "$(jq -r ".$a.object_cache.enabled" "$CG/apps.json")" == true ]] \
+        && pass "${label} (${envf}): object on starts its Valkey and writes host, port and password between two lines of its .env" || fail "$a on rc=${rc}: ${out} / $(cat "$E")"
+    if [[ -n "$wpc" ]]; then cmp -s "$CG/home/$a/$wpc" "$CG/before.$a" && pass "… its committed wp-config.php is not touched" || fail "$a wp-config touched"; fi
+    grep -q "Once, in the repository.* — in ${in_git}" <<< "$out" && grep -q "Config::define('WP_REDIS_HOST', env('WP_REDIS_HOST'));" <<< "$out" && grep -q "Config::define('WP_REDIS_DISABLED', env('WP_REDIS_DISABLED') ?? false);" <<< "$out" \
+        && pass "… and it prints the lines to add once to ${in_git}" || fail "$a howto: ${out}"
+done
+grep -qx 'WP_ENV=production' "$CG/home/radc/htdocs/.env" && [[ "$(sed -n 2p "$CG/home/radc/htdocs/.env")" == "# BEGIN Cipi object cache"* ]] && pass "a .env without a last newline: its last line is left whole, Cipi's start on their own" || fail "newline: $(head -3 "$CG/home/radc/htdocs/.env")"
+! grep -rq "$(grep -o "WP_REDIS_PASSWORD='[A-Za-z0-9]*'" "$CG/home/bedc/htdocs/.env" | cut -d"'" -f2)" "$CG/actions.log" "$CG/notify.log" 2>/dev/null && pass "the password is in the .env and nowhere else: not in the log, not in the notification" || fail "password leaked"
+j=$(ocj bedc --json); jq -e '.supported and .wordpress and .layout == "bedrock" and .enabled and .instance == "running" and .config.target == ".env" and .config.state == "on" and .config.wired == false and .ready == false and (.config.path | endswith("/htdocs/.env")) and (.config.project_file | endswith("/config/application.php"))' <<< "$j" >/dev/null \
+    && grep -q 'The project: does not read them yet' <<< "$(oc bedc)" && pass "object --json and the status: on, written in the .env, not read by the project yet — so not ready" || fail "json: $(jq -c '{supported, wordpress, layout, enabled, instance, config, ready}' <<< "$j")"
+printf "Config::define('WP_REDIS_HOST', env('WP_REDIS_HOST'));\n" >> "$CG/home/bedc/htdocs/config/application.php"
+jq -e '.config.wired == true' <<< "$(ocj bedc --json)" >/dev/null && grep -q 'The project: reads them' <<< "$(oc bedc)" && pass "once the repository has the lines: the project reads them" || fail "wired: $(oc bedc)"
+grep -q 'on already' <<< "$(oc bedc on)" && pass "on again: on already" || fail "on again: $(oc bedc on)"
+out=$(OC 'valkey_instance_set_maxmemory() { echo "maxmemory $1 $2" >> "'"$CG/valkey.log"'"; }; ocache_command bedc memory 128mb'); grep -q "may take 128mb" <<< "$out" && grep -qx 'maxmemory bedc 128mb' "$CG/valkey.log" && pass "object memory works for it too" || fail "memory: $out"
+mv "$CG/home/radc/htdocs/.env" "$CG/radc.env"; oc radc off >/dev/null 2>&1; rc=0; out=$(oc radc on) || rc=$?; mv "$CG/radc.env" "$CG/home/radc/htdocs/.env"
+[[ $rc -ne 0 ]] && grep -q "reads its settings from .*/htdocs/.env: that file is not there" <<< "$out" && pass "no .env where the project reads it: refused, and says which file" || fail "no env rc=${rc}: ${out}"
+: > "$CG/valkey.log"; rc=0; out=$(oc bedc off) || rc=$?
+[[ $rc -eq 0 ]] && cmp -s "$CG/home/bedc/htdocs/.env" "$CG/env.bedc" && grep -qx 'remove bedc' "$CG/valkey.log" && [[ "$(jq -c '.bedc | has("object_cache") or has("valkey_port")' "$CG/apps.json")" == false ]] \
+    && pass "object off: the .env is byte for byte what it was, its Valkey removed, nothing left in apps.json" || fail "off rc=${rc}: ${out} / $(diff "$CG/env.bedc" "$CG/home/bedc/htdocs/.env")"
+grep -q 'off already' <<< "$(oc bedc off)" && pass "off again: off already" || fail "off again"
+printf 'WP_ENV=production\n' > "$CG/home/radc/htdocs/.env"; oc radc on >/dev/null 2>&1
+printf '<?php\n/* Plugin Name: Redis Object Cache Drop-In */\n' > "$CG/home/radc/htdocs/public/content/object-cache.php"
+rc=0; out=$(oc radc off) || rc=$?
+[[ $rc -eq 0 ]] && grep -qx 'WP_REDIS_DISABLED=true' "$CG/home/radc/htdocs/.env" && ! grep -q 'WP_REDIS_PORT' "$CG/home/radc/htdocs/.env" \
+    && pass "object off with the plugin's drop-in still there (Radicle's content folder): the .env says WP_REDIS_DISABLED=true" || fail "radc off rc=${rc}: ${out} / $(cat "$CG/home/radc/htdocs/.env")"
+rm -f "$CG/home/radc/htdocs/public/content/object-cache.php"; out=$(oc radc off); grep -q "Cipi's lines removed" <<< "$out" && [[ "$(cat "$CG/home/radc/htdocs/.env")" == "WP_ENV=production" ]] && pass "the drop-in gone since: off takes that line back too" || fail "radc cleanup: $out"
 
 echo "--- classic WordPress: as before"
 : > "$CG/valkey.log"
@@ -133,37 +155,28 @@ rc=0; out=$(oc pubc on) || rc=$?
 [[ $rc -eq 0 ]] && grep -q "define( 'WP_REDIS_PORT'" "$CG/home/pubc/htdocs/public/wp-config.php" && pass "in htdocs/public, beside another project's config/: the same" || fail "pubc rc=${rc}: ${out}"
 jq -e '.supported and .wordpress and .layout == "classic" and .enabled and .config.state == "on"' <<< "$(ocj clas --json)" >/dev/null && pass "object --json: supported, layout classic, on" || fail "clas json: $(ocj clas --json | jq -c .)"
 
-echo "--- an app it was turned on for before"
-# As 5.34 left a Bedrock repository in htdocs: Cipi's lines in web/wp-config.php, a Valkey, object_cache in apps.json.
+echo "--- an app it was turned on for before 6.0: Cipi's lines in a committed wp-config.php"
 cp "$CG/home/bedc/htdocs/web/wp-config.php" "$CG/bedc.orig"
 OC 'OC_BLOCK="$(_ocache_block bedc on 6477 AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd)"$'"'"'\n'"'"' _ocache_insert "'"$CG/bedc.orig"'" "'"$CG/home/bedc/htdocs/web/wp-config.php"'"; valkey_instance_create bedc 6477 AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd 64mb "" cache' >/dev/null
 jq '.bedc.object_cache = {enabled: true, memory: "64mb"} | .bedc.valkey_port = 6477' "$CG/apps.json" > "$CG/apps.n" && mv "$CG/apps.n" "$CG/apps.json"
-grep -q "'WP_REDIS_PORT', 6477" "$CG/home/bedc/htdocs/web/wp-config.php" && [[ -f "$CG/vk/bedc.conf" || -n "$(ls "$CG/vk" | grep bedc)" ]] && pass "made for the test: on, as 5.34 left it" || fail "setup: $(ls "$CG/vk")"
-rc=0; out=$(oc bedc on) || rc=$?
-[[ $rc -ne 0 ]] && grep -q "turned on for 'bedc' before Cipi refused it: turn it off — sudo cipi cache bedc object off" <<< "$out" && pass "object on: refused, and says to turn it off" || fail "on again rc=${rc}: ${out}"
-jq -e '.supported == false and .layout == "bedrock" and .enabled == true and .instance == "running"' <<< "$(ocj bedc --json)" >/dev/null && grep -q 'turn it off: sudo cipi cache bedc object off' <<< "$(oc bedc)" \
-    && pass "the status says it is on where Cipi no longer gives it, and how to turn it off" || fail "status: $(oc bedc) / $(ocj bedc --json | jq -c '{supported, layout, enabled, instance}')"
-: > "$CG/valkey.log"
-rc=0; out=$(oc bedc off) || rc=$?
-[[ $rc -eq 0 ]] && cmp -s "$CG/home/bedc/htdocs/web/wp-config.php" "$CG/bedc.orig" && pass "object off: Cipi's lines taken back, wp-config.php as the repository has it" || fail "off rc=${rc}: ${out} / $(diff "$CG/bedc.orig" "$CG/home/bedc/htdocs/web/wp-config.php")"
-grep -qx 'remove bedc' "$CG/valkey.log" && [[ "$(jq -c '.bedc | has("object_cache") or has("valkey_port")' "$CG/apps.json")" == false ]] && pass "… its Valkey removed, nothing left in apps.json" || fail "off: $(cat "$CG/valkey.log") $(jq -c .bedc "$CG/apps.json")"
-grep -q 'off already' <<< "$(oc bedc off)" && pass "off again: off already" || fail "off again: $(oc bedc off)"
-
-# The same with the drop-in of Redis Object Cache in the content folder: the lines say WP_REDIS_DISABLED.
-OC 'OC_BLOCK="$(_ocache_block radc on 6478 AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd)"$'"'"'\n'"'"' _ocache_insert "'"$CG/before.radc"'" "'"$CG/home/radc/htdocs/public/wp-config.php"'"; valkey_instance_create radc 6478 AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd 64mb "" cache' >/dev/null
-jq '.radc.object_cache = {enabled: true, memory: "64mb"} | .radc.valkey_port = 6478' "$CG/apps.json" > "$CG/apps.n" && mv "$CG/apps.n" "$CG/apps.json"
-printf '<?php\n/* Plugin Name: Redis Object Cache Drop-In */\n' > "$CG/home/radc/htdocs/public/content/object-cache.php"
-rc=0; out=$(oc radc off) || rc=$?
-[[ $rc -eq 0 ]] && grep -q "define( 'WP_REDIS_DISABLED', true )" "$CG/home/radc/htdocs/public/wp-config.php" && ! grep -q 'WP_REDIS_PORT' "$CG/home/radc/htdocs/public/wp-config.php" \
-    && pass "object off with the plugin's drop-in still there (Radicle's content folder): WP_REDIS_DISABLED, so WordPress does not knock at a Valkey that is gone" || fail "radc off rc=${rc}: ${out}"
+grep -q "'WP_REDIS_PORT', 6477" "$CG/home/bedc/htdocs/web/wp-config.php" && pass "made for the test: on, as 5.34 left it" || fail "setup"
+: > "$CG/valkey.log"; rc=0; out=$(oc bedc on) || rc=$?
+[[ $rc -eq 0 ]] && cmp -s "$CG/home/bedc/htdocs/web/wp-config.php" "$CG/bedc.orig" && grep -qx 'WP_REDIS_PORT=6477' "$CG/home/bedc/htdocs/.env" && ! grep -q '^create bedc' "$CG/valkey.log" \
+    && pass "object on moves it: the lines leave wp-config.php (as the repository has it), the same Valkey is named in the .env" || fail "migrate rc=${rc}: ${out}"
+oc bedc off >/dev/null
 
 echo "--- cipi sync: the app arrives on another server"
-OC 'OC_BLOCK="$(_ocache_block bedc on 6477 AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd)"$'"'"'\n'"'"' _ocache_insert "'"$CG/bedc.orig"'" "'"$CG/home/bedc/htdocs/web/wp-config.php"'"' >/dev/null
+printf 'WP_ENV=production\nDB_NAME=x\n' > "$CG/home/bedc/htdocs/.env"
+OC '{ cat "'"$CG/home/bedc/htdocs/.env"'"; _ocache_env_block bedc on 6477 AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd; } > "'"$CG/e.n"'" && mv "'"$CG/e.n"'" "'"$CG/home/bedc/htdocs/.env"'"' >/dev/null
 jq '.bedc.object_cache = {enabled: true, memory: "64mb"} | .bedc.valkey_port = 6477' "$CG/apps.json" > "$CG/apps.n" && mv "$CG/apps.n" "$CG/apps.json"
-: > "$CG/valkey.log"
-out=$(OC 'ocache_sync_adopt bedc; echo "rc=$?"')
-! grep -q '^create bedc' "$CG/valkey.log" && grep -q "define( 'WP_REDIS_DISABLED', true )" "$CG/home/bedc/htdocs/web/wp-config.php" && [[ "$(jq -c '.bedc | has("object_cache")' "$CG/apps.json")" == false ]] \
-    && pass "a Bedrock repository that had it on: no Valkey started here, its lines say off, off in apps.json" || fail "adopt: ${out} / $(cat "$CG/valkey.log")"
+cp "$CG/home/bedc/htdocs/.env" "$CG/env.sync"; : > "$CG/valkey.log"
+OC 'ocache_sync_adopt bedc' >/dev/null
+grep -q '^create bedc 6477 cache' "$CG/valkey.log" && cmp -s "$CG/home/bedc/htdocs/.env" "$CG/env.sync" && pass "a Bedrock app that had it on: its Valkey is started here on the port and with the password its .env names — the file stays as it came" || fail "adopt: $(cat "$CG/valkey.log")"
+oc bedc off >/dev/null; cp "$CG/env.sync" "$CG/home/bedc/htdocs/.env"
+jq '.bedc.object_cache = {enabled: true, memory: "64mb"} | .bedc.valkey_port = 6477' "$CG/apps.json" > "$CG/apps.n" && mv "$CG/apps.n" "$CG/apps.json"
+OC 'valkey_available() { return 1; }; ocache_sync_adopt bedc' >/dev/null
+grep -qx 'WP_REDIS_DISABLED=true' "$CG/home/bedc/htdocs/.env" && ! grep -q 'WP_REDIS_PORT' "$CG/home/bedc/htdocs/.env" && [[ "$(jq -c '.bedc | has("object_cache")' "$CG/apps.json")" == false ]] \
+    && pass "where no Valkey can be started: its .env says off, off in apps.json" || fail "adopt no valkey: $(cat "$CG/home/bedc/htdocs/.env")"
 rm -f "$CG/vk/"*clas* 2>/dev/null; : > "$CG/valkey.log"
 OC 'ocache_sync_adopt clas' >/dev/null
 grep -q '^create clas ' "$CG/valkey.log" && grep -q "define( 'WP_REDIS_PORT'" "$CG/home/clas/htdocs/wp-config.php" && pass "classic WordPress that had it on: its Valkey is started here, as before" || fail "adopt clas: $(cat "$CG/valkey.log")"

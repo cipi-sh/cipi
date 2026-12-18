@@ -541,6 +541,8 @@ show_help_topic() {
             _help_cmd "cipi cache <app> purge <path|url>…"   "Delete some pages: /blog/post/, /blog/* (every page under it), https://host/page/  ${DIM}[--json]${NC}"
             _help_cmd "cipi cache <app> exclude"             "Paths of its own never cached  ${DIM}add '/cart*' · remove <path> · remove --all · set a,b${NC}"
             _help_cmd "cipi cache <app> cookies"             "Cookies of its own that skip the cache  ${DIM}add wmc_current_currency · add 'pll_*' · remove <name> · remove --all · set a,b${NC}"
+            _help_cmd "cipi cache <app> params"              "Tracking parameters of its own: a link with them only is cached as the page  ${DIM}add aff_id · remove <name> · remove --all · set a,b${NC}"
+            _help_cmd "cipi cache <app> warm on"             "After the cache is emptied, ask for its pages again in the background  ${DIM}[--max=30] · off · now${NC}"
             _help_cmd "cipi cache <app> [status] [--json]"   "On or off, time kept, where, pages and bytes now"
             _help_cmd "cipi cache <app> object on"           "WordPress: an object cache on a Valkey of its own  ${DIM}[--memory=64mb]${NC}"
             _help_cmd "cipi cache <app> object off|flush"    "Turn it off (its Valkey goes), or empty it"

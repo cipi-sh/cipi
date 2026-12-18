@@ -1,11 +1,11 @@
 #!/bin/bash
-# Cipi 5.35.0 — the page cache: WordPress in /wp/ (#646), and an app's own
+# Cipi 6.0.0 — the page cache: WordPress in /wp/ (#646), and an app's own
 # cookies (#647).
 #  #646. The map of the paths never cached named WordPress's back office at
 #   the root only. Bedrock and Radicle keep WordPress in /wp/: /wp/wp-admin/,
 #   /wp/wp-login.php, /wp/wp-cron.php, /wp/xmlrpc.php and
 #   /wp/wp-comments-post.php matched nothing. They do now; /wp/<a page> is a
-#   page like any other. Migration 5.35.0 writes the maps again.
+#   page like any other. Migration 6.0.0 writes the maps again.
 #  #647. A cookie that changes the page — a currency or a language chosen
 #   through one — could not be told to the cache: the page made for one
 #   visitor's currency was kept and given to the others. `cipi cache <app>
@@ -21,7 +21,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB="${ROOT}/lib"
-M="${LIB}/migrations/5.35.0.sh"
+M="${LIB}/migrations/6.0.0.sh"
 PASS=0; FAIL=0
 pass() { echo "  OK: $*"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
@@ -32,7 +32,7 @@ command -v perl >/dev/null 2>&1 || { echo "  (perl not installed)"; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "  (jq not installed)"; exit 1; }
 REAL_NGINX=$(command -v nginx 2>/dev/null || true)
 for f in cache.sh app.sh common.sh completion.sh; do bash -n "${LIB}/${f}" && pass "${f} parses" || fail "${f} parse"; done
-bash -n "$M" && pass "migration 5.35.0 parses" || fail "migration 5.35.0 parse"
+bash -n "$M" && pass "migration 6.0.0 parses" || fail "migration 6.0.0 parse"
 
 echo "--- #646: the paths never cached"
 MAPS=$(bash -c 'source "$1/cache.sh" 2>/dev/null; _cache_maps_text' _ "$LIB")
@@ -174,7 +174,7 @@ rc=0; cache fast on >/dev/null; out=$(cache fast cookies add currency) || rc=$?
 [[ $rc -eq 0 ]] && grep -q 'proxy_cache_bypass .*\$cipi_cache_own_cookie_fast \$http_upgrade;' "$CG/sites/fast" && pass "an Octane app: the same, in its proxy cache" || fail "octane rc=${rc}: $(grep -n proxy_cache_bypass "$CG/sites/fast")"
 grep -q 'cookies \[add|remove|set <name>…\]' "${LIB}/cache.sh" && pass "the usage of cipi cache names cookies" || fail "usage"
 
-echo "--- migration 5.35.0: the maps"
+echo "--- migration 6.0.0: the maps"
 MG="${TMP}/mig"
 mkdir -p "$MG/bin" "$MG/cfg" "$MG/log" "$MG/confd" "$MG/root"
 cat > "$MG/bin/nginx" <<EOF
@@ -210,13 +210,13 @@ calls() { grep -c "$1" "$MG/calls.log" 2>/dev/null || true; }
 
 setup
 out=$(migrate); rc=$?
-[[ $rc -eq 0 ]] && grep -q 'Migration 5.35.0 complete' <<< "$out" && pass "runs to the end, exit 0" || fail "rc=${rc}: ${out}"
+[[ $rc -eq 0 ]] && grep -q 'Migration 6.0.0 complete' <<< "$out" && pass "runs to the end, exit 0" || fail "rc=${rc}: ${out}"
 cmp -s "$MG/new" "$F" && pass "the maps written again: what cache.sh writes, byte for byte" || fail "maps: $(diff "$MG/new" "$F")"
 cmp -s "$MG/before/cipi-cache-blog.conf" "$MG/confd/cipi-cache-blog.conf" && pass "an app's zone: not touched" || fail "zone changed"
 [[ "$(calls 'nginx -t')" == 2 && "$(calls 'systemctl reload nginx')" == 1 && "$(tail -n 1 "$MG/calls.log")" == 'systemctl reload nginx' ]] \
     && pass "nginx -t before and after, then one reload" || fail "calls: $(cat "$MG/calls.log")"
 grep -q '/wp/wp-admin/' <<< "$out" && pass "says what changed" || fail "output: ${out}"
-grep -q 'MIGRATION 5.35.0: page cache maps' "$MG/log/cipi.log" 2>/dev/null && pass "the log says it" || fail "log: $(cat "$MG/log/cipi.log" 2>/dev/null)"
+grep -q 'MIGRATION 6.0.0: page cache maps' "$MG/log/cipi.log" 2>/dev/null && pass "the log says it" || fail "log: $(cat "$MG/log/cipi.log" 2>/dev/null)"
 : > "$MG/calls.log"
 out=$(migrate); rc=$?
 [[ $rc -eq 0 ]] && grep -q 'the maps are current' <<< "$out" && [[ ! -s "$MG/calls.log" ]] && pass "run again: the maps are current, nginx not asked, no reload" || fail "again rc=${rc}: ${out} / $(cat "$MG/calls.log")"

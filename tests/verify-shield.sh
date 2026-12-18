@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cipi 5.35.0 — Shield: what an app refuses before PHP runs.
+# Cipi 6.0.0 — Shield: what an app refuses before PHP runs.
 #   cipi shield <app> rate|ip|block|bots|waf|harden|off, cipi waf …
 # Rate limits, IP rules, blocked paths and refused user agents are nginx's
 # own, from maps written for the app; the WAF is OWASP Coraza with the OWASP

@@ -5,7 +5,7 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
-# 5.35.0 adds the PHP settings (`ini list`, `ini keys --json`, `ini set`,
+# 6.0.0 adds the PHP settings (`ini list`, `ini keys --json`, `ini set`,
 # `ini unset`): the server's and each app's, for the panel's PHP pages. What
 # may be written is the catalog of lib/ini.sh and nothing else — open_basedir,
 # auto_prepend_file, extension and the like are refused by the command, for

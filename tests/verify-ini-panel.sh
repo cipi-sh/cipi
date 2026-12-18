@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cipi 5.35.0 — the PHP settings, for the panel.
+# Cipi 6.0.0 — the PHP settings, for the panel.
 #  `cipi ini` could be read and written from the server's shell only: the
 #  panel had the functions disabled for an app and nothing else, so an upload
 #  limit meant a terminal. Now:

@@ -102,7 +102,7 @@ ocache_supported() {   # <app>
 
 # An app whose wp-config.php can hold lines of Cipi's to take back: what
 # ocache_supported says, and a custom app whose repository is Bedrock or
-# Radicle — `object on` took it before 5.35.0, and `object off` still cleans
+# Radicle — `object on` took it before 6.0.0, and `object off` still cleans
 # up after it.
 _ocache_cleanable() {   # <app>
     [[ "$(app_get "$1" custom)" == "true" && "$(app_get "$1" runtime)" != "node" ]] || return 1
@@ -909,7 +909,7 @@ ocache_sync_adopt() {   # <app>
     mem=$(ocache_memory "$app")
     if ! valkey_has_instance "$app"; then
         # A custom app whose repository is Bedrock or Radicle (on since before
-        # 5.35.0) gets no instance here: its lines say off, as where none can start.
+        # 6.0.0) gets no instance here: its lines say off, as where none can start.
         if ! ocache_supported "$app" || ! valkey_available || ! valkey_instance_create "$app" "${want%% *}" "${want#* }" "$mem" "" cache; then
             _ocache_strip "${tmp}/cur" "${tmp}/base"
             OC_BLOCK="$(_ocache_block "$app" disabled)"$'\n' _ocache_insert "${tmp}/base" "${tmp}/new" \

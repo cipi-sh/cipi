@@ -4,15 +4,89 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
-## [5.35.0] — 2026-12-18
+## [6.0.0] — 2026-12-18
 
-**The PHP settings in the panel: the server's and each app's.** `cipi ini` could be read and written from the server's shell only — the panel had the functions disabled for an app and nothing else, so an upload limit meant a terminal. `cipi ini list --json` and `cipi ini keys --json` are what the panel shows, `cipi ini set` takes several settings at once (one restart of PHP-FPM), and the panel API may run them. What may be written is the same catalog as before, for the panel and for root alike.
+**Cipi 6.** What a server in front of the public needs, and until now took another product beside Cipi: a firewall for each app with a WAF, a balancer across servers, encryption at rest, a security scanner with a register of issues, analytics, point-in-time recovery of a database, a layer that changes what an app answers. Each is a command, each is off until asked, each is in the panel API's whitelist only as far as a panel should reach. Nothing an app does today changes by updating: **every new feature is opt-in**, and the only thing the migration writes is the page cache's map for WordPress in `/wp/`.
 
-**The page cache: an app names the cookies that change its pages** (#647, its first part) — a currency or a language chosen through a cookie — with `cipi cache <app> cookies add <name>`. **WordPress in `/wp/`** (Bedrock, Radicle) is kept out of the cache by rule, as at the root (#646).
+**Security.** `cipi shield` — rate limits, IP rules, blocked paths, refused bots and a WAF (OWASP Coraza with the Core Rule Set) for each app, before PHP runs. `cipi secscan` — a Security Scanner for each app: Cipi's own checks for the kind of app (Laravel, WordPress, Symfony, PHP, Node, Rust, Go) and, when asked, Trivy, Gitleaks, Nuclei, WPScan, Nikto, Semgrep and ZAP, with reports, a register of issues and notifications. `cipi encryption` — the apps, the databases and the logs on a LUKS2 volume. `cipi ssh port` — SSH moved in two steps, so nobody is locked out. `cipi nginx real-ip` — the visitor's address behind any proxy, CDN or tunnel, not Cloudflare's alone.
 
-**The object cache: a Bedrock or Radicle repository in a custom app is refused**, as an app made with `--wordpress --docroot=web|public` already was — its lines went into a committed `wp-config.php` and were gone at the next deploy — and neither message asks any more for values Cipi has no way to give (#645).
+**Traffic.** `cipi balancer` — one name, several servers behind it, HTTP and TCP: methods, sticky sessions, health checks, drain, canary, routes by path. `cipi optimizer` — redirects, SEO tags, any element of a page, translations and performance rules, applied by nginx from a JSON file in the app's home. `cipi traffic` and `cipi analytics` — what nginx served for each app, now and for up to 24 months.
+
+**Data.** `cipi db pitr` — a database as it was at any minute of the last days, into a new one beside it. `cipi db slowlog` — the slow queries, by app. `cipi wp` — WordPress' updates with a snapshot and a way back, and a link into wp-admin. `cipi docker` — auxiliary services beside the apps, on 127.0.0.1 only. `cipi logs forward` — the logs copied to a syslog server.
+
+**The panel's PHP settings, the caches** (#645, #646, #647): `cipi ini` for the panel; an app's own cookies and tracking parameters for the page cache; the cache warmed after a purge or a deploy; the object cache for Bedrock and Radicle.
 
 ### Added
+
+#### Shield and the WAF (lib/shield.sh, lib/waf)
+
+- **`cipi shield [<app>] [--json]`**, **`cipi shield <app> harden`** (a start for its kind of app), **`rate`** (requests per second or minute from one address, on a path, by method), **`ip`** (a path only some addresses reach; addresses refused), **`block`** (paths nobody reaches), **`bots`** (AI crawlers, SEO crawlers, scanners, an empty user agent, the app's own list), **`apply '<json>'`** (the whole of it at once, as the panel sends it), **`off`**.
+- **`cipi shield <app> waf on|detect|block|off|set|events|top|test|exclude|skip`** and **`cipi waf install|upgrade|status|restart|failure open|closed|uninstall`** — OWASP Coraza with the OWASP Core Rule Set, in a daemon of Cipi's own. nginx asks it for a verdict on a request and serves the request itself: the daemon is never between nginx and the app, and when it does not answer nginx goes on without it (`failure closed` to refuse instead). `detect` writes down what it would refuse, without refusing.
+- Kept in `apps.json` under `shield`, written into the app's vhost whole — the maps before its server block, the rules inside it. `nginx -t` before every reload; refused, the settings and the vhost go back. Never touched by any rule: `/.well-known/acme-challenge/`, and for the WAF the routes of cipi/agent.
+- The panel: everything but `cipi waf uninstall`.
+
+#### Security Scanner (lib/secscan.sh, lib/cipi-secscan.py)
+
+- **`cipi secscan [list]`**, **`cipi secscan <app> on|off|set|scan|status|issues|issue <code> [ack|fixed|false-positive|reopen]|report [id] [--format=text|json|md|html]|reports|errors`**, **`cipi secscan tools [status|install|update]`**, **`cipi secscan wpscan-token`**. For one app at a time: `on` is that app's.
+- **Checks written for the kind of app**: Laravel (debug, `.env`, `APP_KEY`, storage, Telescope and Horizon in the open, the framework's and PHP's end of security fixes), WordPress (core, plugins and themes behind, `xmlrpc.php`, users listed, debug log, file editing), Symfony (profiler, `APP_ENV`, `APP_SECRET`), PHP, Node, Rust and Go apps — and for every app TLS, headers, cookies, what answers that should not (`.git`, backups, dumps), permissions, and what Cipi itself protects (Shield, the WAF, backups).
+- **Engines, installed by `on`** (`--engines=all|standard|none`; the packages Cipi already pins and checks): Trivy and Gitleaks on the code, Nuclei and WPScan on the site (`standard`), Nikto and Semgrep (`deep`), ZAP's active scan (`pentest`). **Four profiles**: `quick` (Cipi's own checks, read-only), `standard`, `deep`, `pentest` — the last one submits forms: by hand only, with `--yes`, never by schedule.
+- **A scan can only reach this server's own apps**: the engines run as an unprivileged user in a mount namespace whose `/etc/hosts` names the app's domains as 127.0.0.1, with the app's own Host and SNI. There is no target to give.
+- **A register of issues** for each app (`<APP>-N`): `open`, `ack`, `fixed`, `false_positive`, with a note and a history; found again after `fixed`, it is open again; no longer found, it is closed by the scan. A grade A–F. Dependency vulnerabilities are one issue for each package, with the version to update to.
+- **The app's errors, from its logs** (`errors=on`, the default): Laravel's and Symfony's logs, WordPress' debug log and nginx's error log with PHP's fatal errors are read every five minutes; the same error is one issue with a count, in the same register (category `errors`, not in the grade), closed after seven days of silence. A notification for an error never seen, or one that came back.
+- **Reports** are JSON, always; `--format=md|html` for people (the HTML prints to PDF). **Schedules** (`daily|weekly|monthly`), **notifications** (`secscan_issue` and `secscan_error` urgent, `secscan_report`).
+
+#### Encryption at rest (lib/encryption.sh)
+
+- **`cipi encryption [status] | check | enable --size=<N>G|--device=… [--key=keyfile|passphrase] [--only=apps,db,logs] | unlock | lock | mount | passphrase | grow | finish | disable | benchmark`** — one LUKS2 volume (AES-XTS), and each place that holds data mounted from it over the path it always had: the same paths, owners, modes and ACLs. `enable` copies, checks the copy and only then puts the volume in place; the plain copies are kept until `finish`.
+- The key is a file on the server's own disk (the server restarts by itself; it protects a detached volume, a snapshot, a backup) or a passphrase (after a reboot the apps wait for `unlock`; SSH, the panel and nginx are up). `/home/cipi` is never on the volume.
+- The panel reads `cipi encryption status --json` and nothing else: a disk's key does not go through a panel.
+
+#### SSH port (lib/sshport.sh)
+
+- **`cipi ssh port [--json] | <n> [--minutes=10] | confirm | revert | <n> --now`**, and **`SSH_PORT=<n>`** for the installer. 22 stays the default. sshd answers the old port and the new one until the change is confirmed from a session that came in through the new one; unconfirmed, it goes back by itself. At the confirmation the old port is closed in sshd, the firewall, fail2ban and the Cloudflare tunnel's SSH hostname.
+- The panel: the two steps only — never `--now`.
+
+#### The visitor's address behind anything (lib/realip.sh)
+
+- **`cipi nginx real-ip sources | cloudflare | proxy <ip|cidr>… | tunnel | fastly | bunny | cloudfront | url <https://…> | proxy-protocol <ip|cidr>… [--port=8443] | status | refresh | off`** — a load balancer or reverse proxy, a Cipi balancer, an agent on this server (ngrok, Tailscale Funnel, frp…), a CDN whose addresses are published (read every night), a list of your own, or the PROXY protocol on a port of its own. A request from anyone else keeps the address of its connection. The addresses that are believed are never banned by fail2ban or CrowdSec.
+
+#### Balancer (lib/balancer.sh, lib/cipi-balancer.py)
+
+- **`cipi balancer create <name> --domain=… --backends=…`** (HTTP) or **`--tcp --port=…`** (TCP, with `--proxy-protocol` and `--allow=`), **`show`**, **`backend add|set|remove`** (weight, backup, max connections), **`drain|undrain`**, **`method round-robin|least-conn|ip-hash|uri-hash|random|sticky`**, **`health`** (a request to every backend; if it would take out every one, none is), **`canary <backend> <percent>`**, **`route add|remove <path>`**, **`set`** (timeouts, body, buffering, WebSocket, retries, keepalive, TLS verification), **`domain`**, **`ssl`**, **`maintenance`**, **`stats`**, **`apply '<json>'`**, **`delete`**.
+- A balancer is not an app: no user, no code, no PHP — nginx in front of other servers, with its certificate. Cipi servers with the same app on each, or anything that answers HTTP or TCP. On each backend, `cipi nginx real-ip proxy <the balancer's address>`.
+
+#### Optimizer (lib/optimizer.sh, lib/cipi-optimizer.py, lib/optimizer)
+
+- **`cipi optimizer <app> init|check|apply|on|off|show|preview <path>|versions|rollback|tm <lang>|missing|images`**, **`cipi optimizer engine [status|install]`**. The rules are `/home/<app>/optimizer.json`: data, never code. `apply` checks them, compiles them into a file of root's and reloads nginx; a rule nginx or the compiler refuses changes nothing.
+- Four things, each on its own: **redirects** (nginx's own); **pages** (title, description, canonical, any element by a CSS selector, texts replaced, headers — rules by address, and rules inside rules); **translations** (a language is a folder in front of the address; texts are looked up in a translation memory, links follow; the texts that had none are listed); **performance** (lazy images, deferred scripts, preconnect, a critical CSS of yours inlined, `.webp`/`.avif` copies).
+- Pages are rewritten inside nginx by its JavaScript module: no process more, no hop more. An answer that is not an HTML page in UTF-8, or is bigger than 3 MB, goes through byte for byte. `preview` shows a page as the app makes it and as a visitor would get it, before anything is applied.
+
+#### Traffic, analytics, swap (lib/traffic.sh, lib/analytics.sh)
+
+- **`cipi traffic [<app>] [--range=1h|6h|24h|7d|30d]`** — requests, bandwidth, visitors, statuses, bots, the most asked and the heaviest addresses, 404s, 5xx, a timeline, read from the access log nginx already writes; **`cipi traffic timing on|off`** adds how long each request took.
+- **`cipi analytics <app> on [--retention=24] [--ip-days=30] [--anonymize] | off [--purge] | show [--range=today|…|24m | --from --to] | set | purge`**, **`cipi analytics geo update`** — for one app at a time: requests, bandwidth, statuses, unique, new and returning visitors, countries, addresses, paths, referrers, browsers, systems and devices, by hour and by day, kept up to 24 months in a database of the app's own (SQLite: one writer, the collector, once a minute). No cookie is set and no script is added: a visitor is a keyed hash of address and user agent (the key is the app's own and never leaves the server), “returning” is that hash seen again within `--returning-days`; client addresses are kept only in the daily top lists, for `--ip-days` (0: never), whole or cut to their network with `--anonymize`. Countries need DB-IP's free database (CC BY 4.0), downloaded by `geo update`.
+- **`cipi swap [status] | resize <size> | off | on | swappiness <n>`**.
+
+#### Databases (lib/pitr.sh, lib/slowlog.sh)
+
+- **`cipi db pitr on [--days=7] | off [--restart] [--purge] | status | base [<db>] | points <db> | recover <db> --to='YYYY-MM-DD HH:MM:SS' | --ago=15m [--as=<name>] [--skip-refused]`** (MariaDB, MySQL) — the server's binary log and a base of every database each night; `recover` loads the newest base before the moment asked and replays the log on it, **always into a new database** with a user of its own. The one in use is never touched; a database that was dropped comes back the same way.
+  - The replay runs as a user made for it, who can write the new database alone: a statement of the log that names a database outright (`ALTER TABLE shop.orders …`, `DROP TABLE other.t`) would be run on the one in use — it is refused and the recovery stops there, exact up to that moment (`--skip-refused` goes past such statements and lists them). The copy is not written to the binary log again; its scheduled events are disabled.
+  - `on` restarts MariaDB once (MySQL writes its binary log already). The log is kept `--days` + 2 days, the bases `--days`. The panel reads, turns on and off, takes bases and recovers; `off --purge` is root's.
+- **`cipi db slowlog on [--seconds=1] [--no-index] | off | status | digest [<app>] [--range=] [--top=] | clear`** — the slow query log turned on without a restart, and a digest by database and app: the shape of each query, never its values.
+
+#### WordPress (lib/wp.sh)
+
+- **`cipi wp [list] | <app> [status] | update [core|plugins|themes|all] [--only=] | update --db | snapshots | rollback [<id>] | login [--user=]`** — what is installed and behind; an update takes a snapshot of the database and the files first, checks that the site still answers, and goes back by itself when it does not; `login` is a link into wp-admin, good once, for a minute. Code kept in Git (Bedrock, Radicle, a custom app with a repository) is not updated here: a deploy would undo it.
+
+#### Docker services (lib/docker.sh)
+
+- **`cipi docker install | presets | add <name> --preset=<p> | --image=… --port=… | list | show | start|stop|restart | logs | pull | remove [--purge]`** — what runs beside the apps: Mailpit, Gotenberg, RabbitMQ, MongoDB, or any image. **Ports are published on 127.0.0.1 only** (Docker's firewall rules are read before ufw's); a memory, CPU and process limit and `no-new-privileges` on every service; never privileged, the host's network or Docker's socket. Its environment is in a file root alone reads. The apps stay as they are, under nginx. The panel adds presets; any other image is root's.
+
+#### Logs to a syslog server (lib/logforward.sh)
+
+- **`cipi logs forward syslog <host> [--port=] [--protocol=tcp|udp] [--tls] [--apps=] [--system=on|off] | status | test | off`** — rsyslog, RFC 5424, a queue on disk while the collector is away. The panel reads the status and sends a test line; where the logs go is root's.
+
+#### The panel's PHP settings, the caches
 
 - **`cipi ini list [--app=<app>] --json`** (lib/ini.sh) — the settings of the catalog as one object: `scope` (`server` or `app`), `app`, `php`, `versions` (every PHP installed: a server-wide value is written for each), `fpm`, and `settings`, each with `key`, `type`, `description`, `value`, `source` and `set`.
   - `source`: `app` (`cipi ini set --app`), `limit` (`cipi app limits`: memory_limit), `server` (`cipi ini set`), `cipi` (OPcache's sizes for the server's RAM), `default` (PHP's own) or `unset`.
@@ -26,24 +100,34 @@ All notable changes to Cipi are documented in this file.
   - A name is letters, digits, `_` and `-`, 64 at most, with a `*` at its end for every name that starts so (`pll_*`); `*` alone — every cookie — is refused. 20 for an app. `remove --all` for none.
   - A map of the app's own (`$cipi_cache_own_cookie_<app>`, in its zone, next to the one of its paths): **it only adds reasons to skip**, Cipi's own rules always stay. With the cache on, the vhost is written again and nginx reloaded — `nginx -t` first, and everything back as it was when it refuses; with the cache off, the list is kept for when it is on.
   - In `cipi cache <app> --json` and in what the app's own user reads (`sudo /usr/local/bin/cipi-cache-clear <app> --status`): `cookies`, `cookies_max`. `cipi cache <app>` says them.
-  - Not in this release: an app's own tracking parameters (they need key maps of the app's own), and the same lists changed by the app's own user (the second part of #647).
-- **`cipi cache <app> object --json`**: `layout` — `classic`, `bedrock` or `radicle`.
-- **`cipi help ini`**, **`cipi help cache`**, completion: `--json` for `ini list` and `ini keys`; `cookies add|remove|set`.
+  - Not in this release: the same lists changed by the app's own user (the second part of #647).
+- **`cipi cache <app> params [add|remove|set <name>…] [--json]`** (#647) — the app's own tracking parameters: query parameters that do not change the page (a campaign's, a newsletter's) and must not make a copy of it for each value. Maps of the app's own, beside Cipi's list; 20 for an app.
+- **`cipi cache <app> warm on [--max=30] | off | now`** (cache-wp #26) — after a purge or a deploy the home page and the pages of the site's sitemap are asked for again, slowly, from this server; a page counts when the second request finds it in the cache.
+- **The object cache for Bedrock and Radicle** (#645): `cipi cache <app> object on` makes the app's Valkey and writes `WP_REDIS_*` between two marker lines of the `.env` the project reads — never into a committed file. It says the four `Config::define` lines the repository needs once, and is `ready` when they are there. `--json`: `layout`, `config.target`, `config.project_file`, `config.wired`.
+- **`cipi help`** and completion for every command above; the notification catalog: `secscan_issue`, `secscan_report`, `secscan_error`, `wp_update`, `wp_update_fail`, `wp_login_link`, `log_forward`, `docker_service`, `pitr_config`, `pitr_recover`, `pitr_fail` and the ones of Shield, the balancer, encryption and the SSH port.
 
 ### Changed
 
-- **The object cache refuses a custom app whose repository is Bedrock or Radicle** (lib/object-cache.sh, #645), as it refuses one made with `--wordpress --docroot=web|public`. Told by what the two keep in Git above the folder nginx serves: `bedrock/application.php` (Radicle), `config/application.php` that applies `Roots\WPConfig` (Bedrock) — a `config/application.php` of another project is not one, and classic WordPress in a folder of htdocs is as before. Until now `object on` took such an app: its lines went into `web/wp-config.php` or `public/wp-config.php`, which is committed — the next deploy removed them, `object status` said to turn it on again, and the next deploy undid that too.
-  - **An app it was turned on for before**: `cipi cache <app> object off` still takes Cipi's lines back — or leaves `WP_REDIS_DISABLED` while the plugin's drop-in is in the content folder — and removes its Valkey. `object on` and the status say to turn it off. `cipi sync` turns it off on the server such an app arrives on, instead of leaving it pointed at a Valkey that is not there.
-  - The full answer — a Valkey of the app's own and `WP_REDIS_*` between two marker lines of the `.env` the project reads — is not in this release.
+- **The panel API's whitelist** (`www-data` sudoers, lib/cipi-api-sudoers.sh) has the new commands, each as far as a panel should reach. Not in it: `cipi encryption` beyond its status, `cipi waf uninstall`, `cipi ini reset`, `cipi ssh port <n> --now`, where the logs are forwarded, a Docker image that is not a preset, `cipi db pitr off --purge`.
+- **Deleting an app** also removes its analytics, its Security Scanner data and its WordPress snapshots, takes it out of log forwarding, and leaves its Docker services running without its name.
+- **nginx stays.** Caddy was weighed against it for this release: its automatic TLS is what Cipi already does with certbot, and everything above — the page cache, Shield's maps, the WAF's verdict request, the Optimizer, the balancer's TCP — is written for nginx. Nothing to gain that would pay for moving every app.
 
 ### Fixed
 
-- **The page cache: WordPress's back office in `/wp/` is never cached by rule** (#646). The map of the paths that are never cached named `/wp-admin`, `/wp-login.php`, `/wp-cron.php`, `/xmlrpc.php` and `/wp-comments-post.php` at the root only. Bedrock and Radicle keep WordPress in `/wp/`: `/wp/wp-admin/`, `/wp/wp-login.php` and the others matched nothing. Nothing was found cached by mistake — WordPress's own headers and its login cookie kept those answers out — but it was those headers that did it, not the rule written for it. The rule takes them at the root and in `/wp/`; a page under `/wp/` is a page like any other; `/wp-json` is at the root in both. `cipi cache <app> exclude` says so. **Migration 5.35.0** writes the maps again where they are (an app had its page cache on) and only when they differ: `nginx -t` before anything is written and before the reload, the maps put back when it refuses.
-- **`cipi cache <app> object on` for a Bedrock or Radicle app no longer says to read `WP_REDIS_HOST`, `WP_REDIS_PORT` and `WP_REDIS_PASSWORD` from the `.env`** (#645): the command stops before a Valkey is made, and `cipi valkey isolate` refuses the app too — there was no instance, port or password to put there. It says Cipi has no object cache for them yet.
+- **The page cache: WordPress's back office in `/wp/` is never cached by rule** (#646). The map of the paths that are never cached named `/wp-admin`, `/wp-login.php`, `/wp-cron.php`, `/xmlrpc.php` and `/wp-comments-post.php` at the root only. Bedrock and Radicle keep WordPress in `/wp/`: `/wp/wp-admin/`, `/wp/wp-login.php` and the others matched nothing. Nothing was found cached by mistake — WordPress's own headers and its login cookie kept those answers out — but it was those headers that did it, not the rule written for it. The rule takes them at the root and in `/wp/`; a page under `/wp/` is a page like any other; `/wp-json` is at the root in both. `cipi cache <app> exclude` says so. **Migration 6.0.0** writes the maps again where they are (an app had its page cache on) and only when they differ: `nginx -t` before anything is written and before the reload, the maps put back when it refuses.
+
+### Not in this release
+
+- Downloading a database dump from the panel (#642), and the limits on API tokens it waits for (gui #50).
+- A database shared between the servers behind a balancer: each backend needs the same data, and Cipi does not replicate a database.
+- Log forwarding to anything but syslog (Loki, Elasticsearch and the others read syslog, or take an agent of their own).
+- In the Security Scanner: DNS and mail checks (SPF, DMARC), port scans, subdomains, compliance packs.
+- Point-in-time recovery for PostgreSQL (WAL archiving), and for databases kept on RDS.
 
 ### Tests
 
-- `tests/verify-ini-panel.sh` (45), `tests/verify-cache-cookies.sh` (49: the two maps read as nginx reads them, the commands, migration 5.35.0 run as self-update runs it; with an nginx installed, `nginx -t` on what is written), `tests/verify-object-cache-bedrock.sh` (28). The maps and an app's zone were also run in a real nginx 1.24: MISS then HIT for a page, BYPASS with a named cookie (the name, a family, any case) and HIT with any other; BYPASS for `/wp/wp-admin/` and `/wp/wp-login.php`, MISS then HIT for `/wp/hello-world/`.
+- New: `verify-shield` (113), `verify-realip` (97), `verify-balancer` (176), `verify-ssh-port` (46), `verify-encryption` (71), `verify-traffic` (62), `verify-optimizer` (131), `verify-analytics` (68), `verify-secscan` (130), `verify-cache-params-warm` (39), `verify-slowlog` (31), `verify-logforward` (28), `verify-wp` (40), `verify-docker` (33), `verify-pitr` (36), `verify-ini-panel` (45), `verify-cache-cookies` (49), `verify-object-cache-bedrock` (36).
+- Run against the real thing where the test machine has it: nginx (the page cache's maps and zones, tracking parameters, warming, Shield's maps, the balancer's vhosts, the Optimizer's module), rsyslog (the configuration, and lines received by a listener), MariaDB (point-in-time recovery, end to end, in a server of the test's own), `docker compose config`, and Trivy, Gitleaks and Nuclei for the Security Scanner. With stand-ins: LUKS, sshd, the WAF's build, certbot, WP-CLI, WPScan, Nikto, Semgrep, ZAP, a Docker daemon, MySQL.
 
 ---
 

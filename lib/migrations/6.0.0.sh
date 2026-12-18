@@ -1,6 +1,6 @@
 #!/bin/bash
 #############################################
-# Cipi Migration 5.35.0
+# Cipi Migration 6.0.0
 #
 #  The page cache: WordPress in /wp/ (#646).
 #  The map of the paths that are never cached named WordPress's back office at
@@ -17,10 +17,12 @@
 #  and before it reloads (refused, the maps go back as they were). Run again,
 #  it writes and reloads nothing.
 #
-#  Nothing else in 5.35.0 needs a migration: the sudoers whitelist of the
-#  panel (cipi ini list, keys, set, unset) is written again by every
-#  self-update, and an app's own cookies (cipi cache <app> cookies) are
-#  written with its zone when they are given.
+#  Nothing else in 6.0.0 needs a migration. Everything new — Shield and the
+#  WAF, the Security Scanner, the balancer, encryption, the Optimizer,
+#  analytics, point-in-time recovery, Docker services, log forwarding — is
+#  off until its own command turns it on, and writes its files then. The
+#  sudoers whitelist of the panel and Cipi's helpers are written again by
+#  every self-update.
 #############################################
 
 # Tolerates failure and carries on. A migration that aborts makes self-update
@@ -32,7 +34,7 @@ export CIPI_LIB="${CIPI_LIB:-/opt/cipi/lib}"
 export CIPI_CONFIG="${CIPI_CONFIG:-/etc/cipi}"
 export CIPI_LOG="${CIPI_LOG:-/var/log/cipi}"
 
-echo "Migration 5.35.0 — the page cache: WordPress in /wp/ (Bedrock, Radicle) is never cached by rule..."
+echo "Migration 6.0.0 — the page cache: WordPress in /wp/ (Bedrock, Radicle) is never cached by rule..."
 
 return_() { exit 0; }
 
@@ -78,7 +80,7 @@ cache_wp_folder_maps() (
     if nginx -t >/dev/null 2>&1; then
         systemctl reload nginx >/dev/null 2>&1 || true
         echo "  page cache: /wp/wp-admin/, /wp/wp-login.php and WordPress's other files in /wp/ (Bedrock, Radicle) are never cached, as at the root"
-        CIPI_AUDIT_SCRIPT="cipi self-update (migration 5.35.0)" log_action "MIGRATION 5.35.0: page cache maps (WordPress in /wp/)" 2>/dev/null || true
+        CIPI_AUDIT_SCRIPT="cipi self-update (migration 6.0.0)" log_action "MIGRATION 6.0.0: page cache maps (WordPress in /wp/)" 2>/dev/null || true
     else
         cp -p "$bak" "$CACHE_MAPS_FILE" 2>/dev/null || true
         echo "  WARNING: nginx -t refused the new page cache maps — put back as they were (check: nginx -t)"
@@ -87,4 +89,4 @@ cache_wp_folder_maps() (
 )
 cache_wp_folder_maps || true
 
-echo "Migration 5.35.0 complete"
+echo "Migration 6.0.0 complete"

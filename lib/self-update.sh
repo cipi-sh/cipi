@@ -422,13 +422,18 @@ selfupdate_command() {
     for pyf in cipi-serverless.py cipi-lambda-proxy.py; do
         [[ -f "${tmp}/lib/${pyf}" ]] && install -o root -g root -m 600 "${tmp}/lib/${pyf}" "/opt/cipi/lib/${pyf}"
     done
-    for pyf in cipi-balancer.py cipi-traffic.py cipi-optimizer.py cipi-analytics.py cipi-secscan.py cipi-slowlog.py; do
+    for pyf in cipi-balancer.py cipi-traffic.py cipi-optimizer.py cipi-analytics.py cipi-secscan.py cipi-slowlog.py cipi-mailer.py; do
         [[ -f "${tmp}/lib/${pyf}" ]] && install -o root -g root -m 600 "${tmp}/lib/${pyf}" "/opt/cipi/lib/${pyf}"
     done
     if [[ -f /usr/local/lib/cipi-lambda/proxy.py && -f /opt/cipi/lib/cipi-lambda-proxy.py ]] \
         && ! cmp -s /opt/cipi/lib/cipi-lambda-proxy.py /usr/local/lib/cipi-lambda/proxy.py; then
         install -o root -g root -m 644 /opt/cipi/lib/cipi-lambda-proxy.py /usr/local/lib/cipi-lambda/proxy.py \
             && { systemctl try-restart cipi-lambda-proxy.service >/dev/null 2>&1 || true; }
+    fi
+    # Cipi Mailer's limits run a copy of their own too (Postfix runs it as another user).
+    if [[ -f /usr/local/lib/cipi-mailer/cipi-mailer.py && -f /opt/cipi/lib/cipi-mailer.py ]] \
+        && ! cmp -s /opt/cipi/lib/cipi-mailer.py /usr/local/lib/cipi-mailer/cipi-mailer.py; then
+        install -o root -g root -m 644 /opt/cipi/lib/cipi-mailer.py /usr/local/lib/cipi-mailer/cipi-mailer.py || true
     fi
     [[ -d "${tmp}/lib/deployer" ]] && cp -r "${tmp}/lib/deployer" /opt/cipi/lib/
     # The Optimizer's engine (nginx reads it with its configuration): root's, readable.

@@ -152,6 +152,7 @@ sync_export|Sync|Apps exported
 sync_import|Sync|Apps imported
 sync_push|Sync|Apps pushed to remote
 docker_service|Services|Docker service added or removed
+mailer_config|Services|Cipi Mailer installed or removed, a domain added
 service_restart|Services|Service restarted
 service_start|Services|Service started
 service_stop|Services|Service stopped

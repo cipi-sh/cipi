@@ -12,6 +12,8 @@ All notable changes to Cipi are documented in this file.
 
 **Traffic.** `cipi balancer` — one name, several servers behind it, HTTP and TCP: methods, sticky sessions, health checks, drain, canary, routes by path. `cipi optimizer` — redirects, SEO tags, any element of a page, translations and performance rules, applied by nginx from a JSON file in the app's home. `cipi traffic` and `cipi analytics` — what nginx served for each app, now and for up to 24 months.
 
+**Mail.** `cipi mailer` — an SMTP service to send mail through, for any number of domains: sign-in with TLS on a port you choose, DKIM for each domain, and a check of everything a recipient looks at — SPF, DKIM, DMARC, reverse DNS, blocklists, port 25 out.
+
 **Data.** `cipi db pitr` — a database as it was at any minute of the last days, into a new one beside it. `cipi db slowlog` — the slow queries, by app. `cipi wp` — WordPress' updates with a snapshot and a way back, and a link into wp-admin. `cipi docker` — auxiliary services beside the apps, on 127.0.0.1 only. `cipi logs forward` — the logs copied to a syslog server.
 
 **The panel's PHP settings, the caches** (#645, #646, #647): `cipi ini` for the panel; an app's own cookies and tracking parameters for the page cache; the cache warmed after a purge or a deploy; the object cache for Bedrock and Radicle.
@@ -82,6 +84,15 @@ All notable changes to Cipi are documented in this file.
 
 - **`cipi docker install | presets | add <name> --preset=<p> | --image=… --port=… | list | show | start|stop|restart | logs | pull | remove [--purge]`** — what runs beside the apps: Mailpit, Gotenberg, RabbitMQ, MongoDB, or any image. **Ports are published on 127.0.0.1 only** (Docker's firewall rules are read before ufw's); a memory, CPU and process limit and `no-new-privileges` on every service; never privileged, the host's network or Docker's socket. Its environment is in a file root alone reads. The apps stay as they are, under nginx. The panel adds presets — the command itself refuses it an image, a port, a volume or a command of its own.
 
+#### Cipi Mailer (lib/mailer.sh, lib/cipi-mailer.py)
+
+- **`cipi mailer check | install --hostname=<name> [--port=587] [--implicit=465] | port <n> | access open|<ip>… | domain add|show|limit|rotate|remove | user add|password|remove | relay <host> | test <from> <to> | queue | log | tls | on | off | uninstall`** — an SMTP service to send mail through, for any number of domains. Send-only: Postfix takes mail from whoever signs in — an app of this server or of another — signs it with the domain's DKIM key (OpenDKIM) and delivers it. No mailbox, nothing received, port 25 is not opened; without a user name, a password and TLS nothing is taken.
+  - **The port clients sign in on is chosen** (587, 465, 2525, any; a second one with TLS from the first byte): a provider that blocks 25 or 587 for the app's server is passed with another. **To the recipients mail always leaves on their port 25**: where this server's provider blocks it, another port does nothing — `check` tries it first and says the two ways out, asking the provider or `relay` (another SMTP server, over TLS; its password read from standard input).
+  - **A domain** has its DKIM key (2048 bits, rotated under a new selector with `rotate`), its users — `smtp@<domain>` is made with it, password shown once — and a limit of messages a day. **A user sends from addresses of its own domain and no other.** The limits are asked of Cipi by Postfix itself, for each recipient: a message over the limit is deferred with why.
+  - **`check`**, for the server: port 25 out, the name it presents, its reverse DNS and that it comes back to the same name, its certificate, the blocklists (a list that refuses the resolver is not read as a listing). For each domain: SPF, DKIM, DMARC and MX — each with the record to publish and whether it is there.
+  - `log`: who sent to whom and how it ended, totals by domain — never a subject or a body. `queue`, `test` (a message through the same signing and delivery), fail2ban on failed sign-ins, the port open to everyone or to given addresses.
+  - The panel runs all of it but `uninstall`. `cipi smtp` is unchanged: where Cipi's own notifications go.
+
 #### Logs to a syslog server (lib/logforward.sh)
 
 - **`cipi logs forward syslog <host> [--port=] [--protocol=tcp|udp] [--tls] [--apps=] [--system=on|off] | status | test | off`** — rsyslog, RFC 5424, a queue on disk while the collector is away. The panel reads the status and sends a test line; where the logs go is root's.
@@ -126,8 +137,8 @@ All notable changes to Cipi are documented in this file.
 
 ### Tests
 
-- New: `verify-shield` (113), `verify-realip` (97), `verify-balancer` (176), `verify-ssh-port` (46), `verify-encryption` (71), `verify-traffic` (62), `verify-optimizer` (131), `verify-analytics` (69), `verify-secscan` (130), `verify-cache-params-warm` (39), `verify-slowlog` (31), `verify-logforward` (28), `verify-wp` (40), `verify-docker` (34), `verify-pitr` (36), `verify-ini-panel` (45), `verify-cache-cookies` (49), `verify-object-cache-bedrock` (36).
-- Run against the real thing where the test machine has it: nginx (the page cache's maps and zones, tracking parameters, warming, Shield's maps, the balancer's vhosts, the Optimizer's module), rsyslog (the configuration, and lines received by a listener), MariaDB (point-in-time recovery, end to end, in a server of the test's own), `docker compose config`, and Trivy, Gitleaks and Nuclei for the Security Scanner. With stand-ins: LUKS, sshd, the WAF's build, certbot, WP-CLI, WPScan, Nikto, Semgrep, ZAP, a Docker daemon, MySQL.
+- New: `verify-shield` (113), `verify-realip` (97), `verify-balancer` (176), `verify-ssh-port` (46), `verify-encryption` (71), `verify-traffic` (62), `verify-optimizer` (131), `verify-analytics` (69), `verify-secscan` (130), `verify-cache-params-warm` (39), `verify-slowlog` (31), `verify-logforward` (28), `verify-wp` (40), `verify-docker` (34), `verify-pitr` (36), `verify-mailer` (49), `verify-ini-panel` (45), `verify-cache-cookies` (49), `verify-object-cache-bedrock` (36).
+- Run against the real thing where the test machine has it: nginx (the page cache's maps and zones, tracking parameters, warming, Shield's maps, the balancer's vhosts, the Optimizer's module), rsyslog (the configuration, and lines received by a listener), MariaDB (point-in-time recovery, end to end, in a server of the test's own), Postfix, OpenDKIM and Cyrus SASL (Cipi Mailer: sign-in over TLS, DKIM signing, the limits, delivery to Postfix's own smtp-sink), `docker compose config`, and Trivy, Gitleaks and Nuclei for the Security Scanner. With stand-ins: LUKS, sshd, the WAF's build, certbot, WP-CLI, WPScan, Nikto, Semgrep, ZAP, a Docker daemon, MySQL.
 
 ---
 

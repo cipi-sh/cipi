@@ -443,6 +443,26 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi optimizer, \
                                /usr/local/bin/cipi optimizer *, \
                                /usr/local/bin/cipi encryption status --json, \
+                               /usr/local/bin/cipi mailer, \
+                               /usr/local/bin/cipi mailer --json, \
+                               /usr/local/bin/cipi mailer status, \
+                               /usr/local/bin/cipi mailer status --json, \
+                               /usr/local/bin/cipi mailer check, \
+                               /usr/local/bin/cipi mailer check *, \
+                               /usr/local/bin/cipi mailer install *, \
+                               /usr/local/bin/cipi mailer port *, \
+                               /usr/local/bin/cipi mailer access *, \
+                               /usr/local/bin/cipi mailer domain *, \
+                               /usr/local/bin/cipi mailer user *, \
+                               /usr/local/bin/cipi mailer relay *, \
+                               /usr/local/bin/cipi mailer test *, \
+                               /usr/local/bin/cipi mailer queue, \
+                               /usr/local/bin/cipi mailer queue *, \
+                               /usr/local/bin/cipi mailer log, \
+                               /usr/local/bin/cipi mailer log *, \
+                               /usr/local/bin/cipi mailer tls, \
+                               /usr/local/bin/cipi mailer on, \
+                               /usr/local/bin/cipi mailer off, \
                                /usr/local/bin/cipi docker, \
                                /usr/local/bin/cipi docker --json, \
                                /usr/local/bin/cipi docker status, \

@@ -1548,7 +1548,7 @@ install_cipi() {
         [[ -f "cipi-install/lib/${f}" ]] && install -o root -g root -m 600 "cipi-install/lib/${f}" "/opt/cipi/lib/${f}"
     done
     # …and of the balancer, traffic, the Optimizer, analytics, the Security Scanner and the slow query log.
-    for f in cipi-balancer.py cipi-traffic.py cipi-optimizer.py cipi-analytics.py cipi-secscan.py cipi-slowlog.py; do
+    for f in cipi-balancer.py cipi-traffic.py cipi-optimizer.py cipi-analytics.py cipi-secscan.py cipi-slowlog.py cipi-mailer.py; do
         [[ -f "cipi-install/lib/${f}" ]] && install -o root -g root -m 600 "cipi-install/lib/${f}" "/opt/cipi/lib/${f}"
     done
 

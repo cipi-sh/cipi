@@ -55,7 +55,7 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf secscan optimizer balancer encryption traffic analytics logs wp docker swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf secscan optimizer balancer encryption traffic analytics logs wp docker mailer swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
     local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
@@ -555,6 +555,20 @@ _cipi_complete() {
                 1) sub="list engine $(_cipi_apps) --json" ;;
                 2) case "$w1" in engine) sub="status install --json" ;; *) sub="status init check apply on off show preview versions rollback tm missing images --json" ;; esac ;;
                 *) sub="--file= --json --lang= --clear --formats=webp --formats=webp,avif --quality= set" ;;
+            esac ;;
+
+        mailer)
+            case $pos in
+                1) sub="status check install port access domain user relay test queue log tls on off uninstall --json" ;;
+                2) case "${COMP_WORDS[1]}" in
+                       domain) sub="add remove list show limit rotate --json" ;;
+                       user) sub="add password remove list --json" ;;
+                       queue) sub="list flush delete --all --json" ;;
+                       access) sub="open" ;;
+                       relay) sub="off --port= --user= --password-stdin" ;;
+                       *) sub="--hostname= --port= --implicit= --lines= --domain= --hours= --json --yes" ;;
+                   esac ;;
+                *) sub="--limit= --selector= --port= --user= --password-stdin --json --yes" ;;
             esac ;;
 
         docker)

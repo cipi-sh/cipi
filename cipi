@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp docker swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp docker mailer swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -382,6 +382,28 @@ show_help_topic() {
             _help_note "Issues keep their state across scans: what is no longer found becomes fixed; what was fixed and comes back is open again."
             _help_note "errors=on (the default): Laravel's, Symfony's and WordPress' logs, nginx's error log, a Node, Rust or Go app's process log. A notification when an error is new, or back after a week without it; not part of the grade."
             _help_note "cipi scan is something else: the nightly malware scan of the uploads and the integrity of the release."
+            echo ""
+            ;;
+
+        mailer)
+            _help_topic_header "Cipi Mailer: an SMTP service to send mail through, for your domains"
+            echo ""
+            _help_cmd "cipi mailer [status]"                    "Installed? its port, its domains, today's messages  ${DIM}[--json]${NC}"
+            _help_cmd "cipi mailer check [<domain>]"            "Can this server deliver (port 25 out, reverse DNS, blocklists)? Is each domain's DNS right?  ${DIM}[--json]${NC}"
+            _help_cmd "cipi mailer install --hostname=<name>"   "Postfix, OpenDKIM, sign-in with TLS  ${DIM}[--port=587] [--implicit=465]${NC}"
+            _help_cmd "cipi mailer port <n>"                    "The port clients sign in on: 587, 465, 2525, any  ${DIM}[--implicit=<n>|off]${NC}"
+            _help_cmd "cipi mailer access open|<ip>…"           "Who may reach that port"
+            _help_cmd "cipi mailer domain add <domain>"         "A DKIM key, the user smtp@<domain>, the DNS records to publish  ${DIM}[--limit=<a day>] [--selector=]${NC}"
+            _help_cmd "cipi mailer domain show|limit|rotate|remove" "Its records and whether each is there · its daily limit · a new DKIM key · gone"
+            _help_cmd "cipi mailer user add|password|remove"    "Users of a domain  ${DIM}<user@domain> [--limit=]${NC}"
+            _help_cmd "cipi mailer relay <host>"                "Send through another SMTP server when port 25 is blocked  ${DIM}[--port=587] --user= --password-stdin · off${NC}"
+            _help_cmd "cipi mailer test <from> <to>"            "A message through the same signing and delivery"
+            _help_cmd "cipi mailer queue | log"                 "What waits; who sent to whom and how it ended (never a subject or a body)  ${DIM}[--json]${NC}"
+            _help_cmd "cipi mailer tls | on | off | uninstall"  "A Let's Encrypt certificate for its name · its ports closed and opened · removed"
+            echo ""
+            _help_note "Send-only: no mailbox, nothing received, port 25 is not opened. Without a user, a password and TLS nothing is taken."
+            _help_note "The port you choose is the way in. To the recipients mail always leaves on their port 25: where the provider blocks it, ask it open or use relay."
+            _help_note "A user sends from addresses of its own domain and no other. cipi smtp is something else: where Cipi's own notifications go."
             echo ""
             ;;
 
@@ -2052,6 +2074,7 @@ main() {
         logs)       _maybe_cmd_help logs "$@";       require_root; source "${CIPI_LIB}/logforward.sh";  logs_command "$@" ;;
         wp|wordpress) _maybe_cmd_help wp "$@";       require_root; source "${CIPI_LIB}/wp.sh";          wp_command "$@" ;;
         docker)     _maybe_cmd_help docker "$@";     require_root; source "${CIPI_LIB}/docker.sh";      docker_command "$@" ;;
+        mailer)     _maybe_cmd_help mailer "$@";     require_root; source "${CIPI_LIB}/mailer.sh";      mailer_command "$@" ;;
         swap)       _maybe_cmd_help swap "$@";       require_root; source "${CIPI_LIB}/traffic.sh";     swap_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;

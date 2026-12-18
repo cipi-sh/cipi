@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield secscan optimizer balancer encryption traffic analytics swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -382,6 +382,21 @@ show_help_topic() {
             _help_note "Issues keep their state across scans: what is no longer found becomes fixed; what was fixed and comes back is open again."
             _help_note "errors=on (the default): Laravel's, Symfony's and WordPress' logs, nginx's error log, a Node, Rust or Go app's process log. A notification when an error is new, or back after a week without it; not part of the grade."
             _help_note "cipi scan is something else: the nightly malware scan of the uploads and the integrity of the release."
+            echo ""
+            ;;
+
+        logs)
+            _help_topic_header "Logs: copied to a log server as they are written"
+            echo ""
+            _help_cmd "cipi logs forward [status]"            "Where the logs go, which apps are followed  ${DIM}[--json]${NC}"
+            _help_cmd "cipi logs forward syslog <host>"       "Send them to a syslog server (RFC 5424)  ${DIM}[--port=514|6514] [--protocol=tcp|udp] [--tls] [--apps=all|a,b] [--system=on|off]${NC}"
+            _help_cmd "cipi logs forward test"                "A line to look for on the other side  ${DIM}[--json]${NC}"
+            _help_cmd "cipi logs forward off"                 "Stop: the logs stay on this server"
+            echo ""
+            _help_note "Every app's logs (nginx, workers, deploys, Laravel's and Symfony's own) as program cipi-<app>, and — unless --system=off — the server's syslog: logins, sudo, the firewall, Cipi's audit trail."
+            _help_note "Over TCP a queue on disk keeps what could not be sent. --tls checks the log server's certificate and its name."
+            _help_note "syslog and off are root's, at the shell: the panel reads the status and sends the test line, it cannot point the logs elsewhere."
+            _help_note "An app's own logs: cipi app logs <app>."
             echo ""
             ;;
 
@@ -1991,6 +2006,7 @@ main() {
         traffic)    _maybe_cmd_help traffic "$@";    require_root; source "${CIPI_LIB}/traffic.sh";     traffic_command "$@" ;;
         analytics|stats) _maybe_cmd_help analytics "$@"; require_root; source "${CIPI_LIB}/analytics.sh"; analytics_command "$@" ;;
         secscan)    _maybe_cmd_help secscan "$@";    require_root; source "${CIPI_LIB}/secscan.sh";     secscan_command "$@" ;;
+        logs)       _maybe_cmd_help logs "$@";       require_root; source "${CIPI_LIB}/logforward.sh";  logs_command "$@" ;;
         swap)       _maybe_cmd_help swap "$@";       require_root; source "${CIPI_LIB}/traffic.sh";     swap_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;

@@ -121,6 +121,7 @@ scan_enable|Security|Nightly malware scan enabled
 scan_hit|Security|Malware scan found infected files
 scan_incomplete|Security|Malware scan did not finish
 scan_integrity|Security|Release files drifted from the deploy manifest
+log_forward|Security|Log forwarding to another server turned on or off
 secscan_issue|Security|Security Scanner found new or reopened issues on an app
 secscan_report|Security|Security Scanner report (a scan that found nothing new)
 secscan_error|Monitor|Error in an app's logs: new, or back after a week without it

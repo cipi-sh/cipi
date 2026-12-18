@@ -432,6 +432,12 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi optimizer, \
                                /usr/local/bin/cipi optimizer *, \
                                /usr/local/bin/cipi encryption status --json, \
+                               /usr/local/bin/cipi logs forward, \
+                               /usr/local/bin/cipi logs forward --json, \
+                               /usr/local/bin/cipi logs forward status, \
+                               /usr/local/bin/cipi logs forward status --json, \
+                               /usr/local/bin/cipi logs forward test, \
+                               /usr/local/bin/cipi logs forward test --json, \
                                /usr/local/bin/cipi secscan, \
                                /usr/local/bin/cipi secscan *, \
                                /usr/local/bin/cipi analytics, \

@@ -116,6 +116,10 @@ _dk_add() {
     for a in "$@"; do case "$a" in --env=*) envs+=("${a#--env=}") ;; --*) ;; *) [[ -z "$name" ]] && name="$a" ;; esac; done
     unset ARG_preset ARG_tag ARG_image ARG_port ARG_volume ARG_memory ARG_cpus ARG_app ARG_command 2>/dev/null || true; parse_args "$@"
     _dk_need_docker
+    # The panel adds presets. An image of one's own, the ports it publishes, what it mounts and what it runs are root's, at the shell.
+    if [[ "${SUDO_USER:-}" == "www-data" ]] && { [[ -z "${ARG_preset:-}" || -n "${ARG_image:-}${ARG_port:-}${ARG_volume:-}${ARG_command:-}" ]]; }; then
+        error "From the panel a service is one of the presets (--preset=, with --tag, --memory, --cpus, --app, --env): an image of your own, its ports, its volume and its command are for the server's shell"; exit 1
+    fi
     _dk_name_ok "$name" || { error "A service's name is lower-case letters, digits and -, 3 to 32 characters: cipi docker add mail --preset=mailpit"; exit 1; }
     _dk_has "$name" && { error "There is a service '${name}' already — cipi docker show ${name}"; exit 1; }
     local image ports volume="" penv="" hints="" preset="${ARG_preset:-}" p

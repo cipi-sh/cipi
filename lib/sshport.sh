@@ -119,7 +119,7 @@ _sshp_answers() {   # <port>
 # Is the port open to everyone in the firewall? (a Zero Trust lock closes it)
 _sshp_ufw_open() {   # <port>
     command -v ufw >/dev/null 2>&1 || return 1
-    ufw status 2>/dev/null | awk -v p="$1" '($1 == p "/tcp" || $1 == p) && $2 == "ALLOW" && $3 == "Anywhere" { f = 1 } END { exit f ? 0 : 1 }'
+    [[ "$(ufw status 2>/dev/null | awk -v p="$1" '($1 == p "/tcp" || $1 == p) && $2 == "ALLOW" && $3 == "Anywhere" { f = 1 } END { print f + 0 }')" == 1 ]]
 }
 _sshp_ufw_active() { command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; }
 

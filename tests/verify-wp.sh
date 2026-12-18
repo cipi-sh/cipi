@@ -124,7 +124,7 @@ echo "--- the command, the panel, the help"
 bash -c "$H wp_remove_app site"; [[ ! -d "$S/data/site" ]] && grep -q 'wp_remove_app "\$app"' "${LIB}/app.sh" && pass "an app that is deleted takes its snapshots with it" || fail "remove"
 mv "$S/bin/wp" "$S/bin/wp.off"; o=$(wpc site update); [[ "$o" == *"WP-CLI is not installed: cipi package install wp-cli"* ]] && pass "without WP-CLI: said, with how to install it" || fail "no cli: $o"
 grep -q 'wp|wordpress) _maybe_cmd_help wp' "${ROOT}/cipi" && grep -q '/usr/local/bin/cipi wp \*, ' "${LIB}/cipi-api-sudoers.sh" && grep -q '_help_cmd "cipi wp <app> login"' "${ROOT}/cipi" && grep -q '        wp)' "${LIB}/completion.sh" && pass "cipi wp is a command, the panel may run it, help and completion" || fail "registration"
-grep -q '^wp_update|WordPress|' "${LIB}/notifications.sh" && grep -q '^wp_update_fail|WordPress|' "${LIB}/notifications.sh" && grep -q '^wp_login_link|WordPress|' "${LIB}/notifications.sh" && grep -q 'local urgent=' "${LIB}/notifications.sh" && grep -q 'security_upgrade_fail wp_update_fail "' "${LIB}/notifications.sh" && pass "wp_update, wp_update_fail (urgent) and wp_login_link are notification triggers" || fail "triggers"
+grep -q '^wp_update|WordPress|' "${LIB}/notifications.sh" && grep -q '^wp_update_fail|WordPress|' "${LIB}/notifications.sh" && grep -q '^wp_login_link|WordPress|' "${LIB}/notifications.sh" && grep -q 'local urgent=' "${LIB}/notifications.sh" && grep -qE 'urgent\+=.* wp_update_fail ' "${LIB}/notifications.sh" && pass "wp_update, wp_update_fail (urgent) and wp_login_link are notification triggers" || fail "triggers"
 
 echo ""
 echo "Result: ${PASS} passed, ${FAIL} failed"

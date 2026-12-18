@@ -80,7 +80,7 @@ All notable changes to Cipi are documented in this file.
 
 #### Docker services (lib/docker.sh)
 
-- **`cipi docker install | presets | add <name> --preset=<p> | --image=… --port=… | list | show | start|stop|restart | logs | pull | remove [--purge]`** — what runs beside the apps: Mailpit, Gotenberg, RabbitMQ, MongoDB, or any image. **Ports are published on 127.0.0.1 only** (Docker's firewall rules are read before ufw's); a memory, CPU and process limit and `no-new-privileges` on every service; never privileged, the host's network or Docker's socket. Its environment is in a file root alone reads. The apps stay as they are, under nginx. The panel adds presets; any other image is root's.
+- **`cipi docker install | presets | add <name> --preset=<p> | --image=… --port=… | list | show | start|stop|restart | logs | pull | remove [--purge]`** — what runs beside the apps: Mailpit, Gotenberg, RabbitMQ, MongoDB, or any image. **Ports are published on 127.0.0.1 only** (Docker's firewall rules are read before ufw's); a memory, CPU and process limit and `no-new-privileges` on every service; never privileged, the host's network or Docker's socket. Its environment is in a file root alone reads. The apps stay as they are, under nginx. The panel adds presets — the command itself refuses it an image, a port, a volume or a command of its own.
 
 #### Logs to a syslog server (lib/logforward.sh)
 
@@ -126,7 +126,7 @@ All notable changes to Cipi are documented in this file.
 
 ### Tests
 
-- New: `verify-shield` (113), `verify-realip` (97), `verify-balancer` (176), `verify-ssh-port` (46), `verify-encryption` (71), `verify-traffic` (62), `verify-optimizer` (131), `verify-analytics` (68), `verify-secscan` (130), `verify-cache-params-warm` (39), `verify-slowlog` (31), `verify-logforward` (28), `verify-wp` (40), `verify-docker` (33), `verify-pitr` (36), `verify-ini-panel` (45), `verify-cache-cookies` (49), `verify-object-cache-bedrock` (36).
+- New: `verify-shield` (113), `verify-realip` (97), `verify-balancer` (176), `verify-ssh-port` (46), `verify-encryption` (71), `verify-traffic` (62), `verify-optimizer` (131), `verify-analytics` (69), `verify-secscan` (130), `verify-cache-params-warm` (39), `verify-slowlog` (31), `verify-logforward` (28), `verify-wp` (40), `verify-docker` (34), `verify-pitr` (36), `verify-ini-panel` (45), `verify-cache-cookies` (49), `verify-object-cache-bedrock` (36).
 - Run against the real thing where the test machine has it: nginx (the page cache's maps and zones, tracking parameters, warming, Shield's maps, the balancer's vhosts, the Optimizer's module), rsyslog (the configuration, and lines received by a listener), MariaDB (point-in-time recovery, end to end, in a server of the test's own), `docker compose config`, and Trivy, Gitleaks and Nuclei for the Security Scanner. With stand-ins: LUKS, sshd, the WAF's build, certbot, WP-CLI, WPScan, Nikto, Semgrep, ZAP, a Docker daemon, MySQL.
 
 ---

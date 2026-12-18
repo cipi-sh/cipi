@@ -22,7 +22,7 @@ for f in pitr.sh db.sh completion.sh cipi-api-sudoers.sh; do bash -n "${LIB}/${f
 
 echo "--- the command, the panel, the help"
 grep -q 'pitr)      source "${CIPI_LIB}/pitr.sh"; pitr_command' "${LIB}/db.sh" && grep -q '_help_cmd "cipi db pitr recover <name>"' "${ROOT}/cipi" && grep -q 'pitr) sub="status on off base points recover' "${LIB}/completion.sh" \
-    && grep -q '^pitr_recover|Database|' "${LIB}/notifications.sh" && grep -q 'wp_update_fail pitr_fail' "${LIB}/notifications.sh" && pass "cipi db pitr is a command; help, completion, notification triggers (a base that fails is urgent)" || fail "registration"
+    && grep -q '^pitr_recover|Database|' "${LIB}/notifications.sh" && grep -qE 'urgent\+=.* pitr_fail ' "${LIB}/notifications.sh" && pass "cipi db pitr is a command; help, completion, notification triggers (a base that fails is urgent)" || fail "registration"
 grep -q '/usr/local/bin/cipi db pitr recover \*, ' "${LIB}/cipi-api-sudoers.sh" && grep -q '/usr/local/bin/cipi db pitr off --restart, ' "${LIB}/cipi-api-sudoers.sh" && ! grep -qE 'cipi db pitr \*,|cipi db pitr off \*,|pitr.*purge' "${LIB}/cipi-api-sudoers.sh" \
     && pass "the panel reads, turns on and off, takes bases and recovers; deleting the bases (off --purge) is root's, at the shell" || fail "sudoers"
 printf '%s\n' '# at 100' '#261218 18:34:16 server id 1  end_log_pos 256 CRC32 0x1 	Start: binlog v 4, server v 10.11' 'BINLOG '"'" 'abc' "'/*!*/;" '# at 256' '#261218  9:04:06 server id 1  end_log_pos 300 CRC32 0x2 	GTID 0-1-2 ddl' '/*!100001 SET @@session.gtid_seq_no=2*//*!*/;' '# at 300' \

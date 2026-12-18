@@ -118,8 +118,14 @@ touch "$S/state/no-docker"; o=$(dk add x1y --preset=mailpit); [[ "$o" == *"Docke
 
 echo "--- the command, the panel, the help"
 grep -q 'docker)     _maybe_cmd_help docker' "${ROOT}/cipi" && grep -q '_help_cmd "cipi docker add <name> --preset=<p>"' "${ROOT}/cipi" && grep -q '        docker)' "${LIB}/completion.sh" && grep -q '^docker_service|Services|' "${LIB}/notifications.sh" && pass "cipi docker is a command; help, completion, a notification trigger" || fail "registration"
-grep -q '/usr/local/bin/cipi docker add \* --preset=\*, ' "${LIB}/cipi-api-sudoers.sh" && ! grep -qE 'cipi docker \*,|cipi docker add \*,' "${LIB}/cipi-api-sudoers.sh" \
-    && pass "the panel adds presets only: an image of one's own choosing is root's, at the shell (and a preset refuses --image, tested above)" || fail "sudoers"
+grep -q '/usr/local/bin/cipi docker add \*, ' "${LIB}/cipi-api-sudoers.sh" && ! grep -qE 'cipi docker \*,' "${LIB}/cipi-api-sudoers.sh" && ! grep -E '\* [^,\\]' "${LIB}/cipi-api-sudoers.sh" | grep -q 'docker' \
+    && pass "the panel may add a service (in the sudoers '*' is the last argument, as sudo-rs wants)" || fail "sudoers"
+ok=1; for bad in '--image=evil/x:1 --port=80' '--preset=mailpit --image=evil/x:1 --port=80' '--preset=mailpit --volume=/' "--preset=mailpit --command=sh" '--preset=mailpit --port=1'; do
+    # shellcheck disable=SC2086
+    o=$(SUDO_USER=www-data bash -c "$H docker_command add fromweb $bad" 2>&1 < /dev/null) || true; [[ "$o" == *"From the panel a service is one of the presets"* && ! -d "$S/etc/fromweb" ]] || { ok=0; echo "    taken: $bad: $o"; }
+done
+o=$(SUDO_USER=www-data bash -c "$H docker_command add fromweb --preset=gotenberg --memory=256m" 2>&1 < /dev/null) || true
+[[ "$ok" == 1 && "$o" == *"'fromweb' is running"* ]] && pass "…and from the panel it is a preset: an image of one's own, a port, a volume or a command are refused by the command itself" || fail "panel add: $o"
 
 echo ""
 echo "Result: ${PASS} passed, ${FAIL} failed"

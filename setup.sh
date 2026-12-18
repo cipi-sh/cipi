@@ -1544,7 +1544,11 @@ install_cipi() {
     chmod 644 /opt/cipi/lib/gui-reset-admin.php 2>/dev/null || true
     # The Python helpers of lib/serverless.sh (cipi serverless), run by root
     # with python3 -I: root's, readable by root alone.
-    for f in cipi-serverless.py cipi-lambda-proxy.py cipi-balancer.py cipi-traffic.py cipi-optimizer.py cipi-analytics.py cipi-secscan.py cipi-slowlog.py; do
+    for f in cipi-serverless.py cipi-lambda-proxy.py; do
+        [[ -f "cipi-install/lib/${f}" ]] && install -o root -g root -m 600 "cipi-install/lib/${f}" "/opt/cipi/lib/${f}"
+    done
+    # …and of the balancer, traffic, the Optimizer, analytics, the Security Scanner and the slow query log.
+    for f in cipi-balancer.py cipi-traffic.py cipi-optimizer.py cipi-analytics.py cipi-secscan.py cipi-slowlog.py; do
         [[ -f "cipi-install/lib/${f}" ]] && install -o root -g root -m 600 "cipi-install/lib/${f}" "/opt/cipi/lib/${f}"
     done
 

@@ -417,7 +417,7 @@ _opt_versions() {
 
 _opt_rollback() {
     local app="$1" n="${2:-}" cur f c; cur=$(_opt_state "$app" | jq -r '.version // 0')
-    if [[ -z "$n" ]]; then n=$(ls "${OPT_DIR}/versions/${app}" 2>/dev/null | sed 's/\.json$//' | sort -rn | awk -v c="$cur" '$1 < c { print; exit }'); fi
+    if [[ -z "$n" ]]; then n=$(ls "${OPT_DIR}/versions/${app}" 2>/dev/null | sed 's/\.json$//' | sort -rn | awk -v c="$cur" '$1 < c && !f { print; f = 1 }'); fi
     [[ "$n" =~ ^[0-9]+$ ]] && f="${OPT_DIR}/versions/${app}/${n}.json" && [[ -f "$f" ]] || { error "No such version — cipi optimizer ${app} versions"; exit 1; }
     c=$(_opt_compile "$app" "$(jq -c '.source' "$f")") || exit 1
     _opt_commit "$app" "$c" "rolled back to version ${n}" || exit 1

@@ -344,6 +344,11 @@ _zt_write_crowdsec_allowlist() {
 }
 
 _zt_apply_realip() {
+    # One source for the server (lib/realip.sh): nginx reads the visitor's address from one place.
+    if [[ -s "${REALIP_CONF:-/etc/nginx/conf.d/cipi-realip.conf}" ]]; then
+        error "nginx takes the visitor's address from another source now (cipi nginx real-ip status): cipi nginx real-ip off first"
+        return 1
+    fi
     _zt_fetch_ips || { error "Could not fetch Cloudflare IP ranges"; return 1; }
     _zt_write_realip || { error "Could not write ${ZT_REALIP}"; return 1; }
     _zt_write_fail2ban_ignore

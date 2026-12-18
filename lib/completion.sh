@@ -607,7 +607,7 @@ _cipi_complete() {
                        default-server) sub="status on off" ;;
                        wildcards)      sub="status sync --json" ;;
                        http2|http3)    sub="on off status" ;;
-                       real-ip)        sub="cloudflare status refresh off"; sub+=" lock unlock" ;;
+                       real-ip)        sub="cloudflare status refresh off"; sub+=" lock unlock"; sub+=" sources proxy tunnel fastly bunny cloudfront url proxy-protocol --header= --port= --json" ;;
                        upgrade)        sub="--yes" ;;
                        show|edit|set|reset) sub="$(_cipi_apps)" ;;
                    esac ;;

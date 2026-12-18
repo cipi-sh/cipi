@@ -323,6 +323,15 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi nginx reset *, \
                                /usr/local/bin/cipi nginx real-ip status --json, \
                                /usr/local/bin/cipi nginx real-ip cloudflare, \
+                               /usr/local/bin/cipi nginx real-ip sources --json, \
+                               /usr/local/bin/cipi nginx real-ip proxy *, \
+                               /usr/local/bin/cipi nginx real-ip tunnel, \
+                               /usr/local/bin/cipi nginx real-ip tunnel *, \
+                               /usr/local/bin/cipi nginx real-ip fastly, \
+                               /usr/local/bin/cipi nginx real-ip bunny, \
+                               /usr/local/bin/cipi nginx real-ip cloudfront, \
+                               /usr/local/bin/cipi nginx real-ip url *, \
+                               /usr/local/bin/cipi nginx real-ip proxy-protocol *, \
                                /usr/local/bin/cipi nginx real-ip refresh, \
                                /usr/local/bin/cipi nginx real-ip off --yes, \
                                /usr/local/bin/cipi nginx real-ip lock --yes, \

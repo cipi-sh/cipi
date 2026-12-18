@@ -760,6 +760,8 @@ _nginx_realip_load() {
 # (a real_ip configuration Cipi did not write).
 _nginx_realip_state() {
     local on="off" by=""
+    # Another source than Cloudflare (lib/realip.sh): a file of its own.
+    if [[ -s "${REALIP_CONF:-/etc/nginx/conf.d/cipi-realip.conf}" ]]; then echo "on source"; return 0; fi
     if [[ -s "$ZT_REALIP" ]]; then
         on="on"
         local a=false b=false
@@ -778,14 +780,29 @@ _nginx_realip_state() {
 nginx_realip_command() {
     local action="${1:-status}"; shift || true
     _nginx_realip_load
+    declare -f realip_enable >/dev/null 2>&1 || source "${CIPI_LIB}/realip.sh"
+    local state by
+    read -r state by <<< "$(_nginx_realip_state)"
     case "$action" in
-        cloudflare|on|enable) _nginx_realip_enable "$@" ;;
-        off|disable)          _nginx_realip_disable "$@" ;;
-        refresh)              _nginx_realip_refresh "$@" ;;
-        status)               _nginx_realip_status "$@" ;;
-        lock)                 _nginx_realip_lock "$@" ;;
+        sources)              realip_sources_cmd "$@" ;;
+        proxy|tunnel|fastly|bunny|cloudfront|url|proxy-protocol) realip_enable "$action" "$@" ;;
+        cloudflare|on|enable)
+            if [[ "$by" == "source" ]]; then
+                error "nginx takes the visitor's address from '$(realip_source)' now — one source for the server: cipi nginx real-ip off first"; exit 1
+            fi
+            _nginx_realip_enable "$@" ;;
+        off|disable)          if [[ "$by" == "source" ]]; then realip_disable "$@"; else _nginx_realip_disable "$@"; fi ;;
+        refresh)              if [[ "$by" == "source" ]]; then realip_refresh "$@"; else _nginx_realip_refresh "$@"; fi ;;
+        status)
+            if [[ "$by" == "source" && " $* " != *" --json "* ]]; then realip_status; else _nginx_realip_status "$@"; fi ;;
+        lock)
+            if [[ "$by" == "source" ]]; then
+                error "The lock is Cloudflare's: it closes 80/443 to everyone but Cloudflare's addresses"
+                echo "  For a proxy of your own, the firewall does it: cipi firewall  (allow 80 and 443 from its addresses only)." >&2; exit 1
+            fi
+            _nginx_realip_lock "$@" ;;
         unlock)               _nginx_realip_unlock "$@" ;;
-        *) error "Use: cipi nginx real-ip cloudflare|off|status|refresh|lock|unlock"; exit 1 ;;
+        *) error "Use: cipi nginx real-ip sources|cloudflare|proxy|tunnel|fastly|bunny|cloudfront|url|proxy-protocol|off|status|refresh|lock|unlock"; exit 1 ;;
     esac
 }
 
@@ -1090,6 +1107,11 @@ _nginx_realip_disable() {
 #   bans_active — CrowdSec or fail2ban runs: with a domain still proxied,
 #                 turning it off lets them ban Cloudflare (what `off` warns of).
 _nginx_realip_json() {
+    # Another source than Cloudflare is on: its own answer, same fields (lib/realip.sh).
+    if [[ -s "${REALIP_CONF:-/etc/nginx/conf.d/cipi-realip.conf}" ]]; then
+        declare -f realip_status_json >/dev/null 2>&1 || source "${CIPI_LIB}/realip.sh"
+        realip_status_json; return 0
+    fi
     local state by ranges=0 refreshed="" bans=false
     read -r state by <<< "$(_nginx_realip_state)"
     [[ -s "$ZT_REALIP" ]] && ranges=$(grep -c '^set_real_ip_from ' "$ZT_REALIP" 2>/dev/null || true)
@@ -1109,7 +1131,9 @@ _nginx_realip_json() {
             header: (if $state == "on" and $by != "other" then "CF-Connecting-IP" else null end),
             kept_by: (if $by == "" then null else $by end), ranges: $ranges,
             refreshed_at: (if $refreshed == "" then null else $refreshed end), nightly_refresh: $nightly,
-            can_disable: ($state == "on" and $by == "real-ip"), bans_active: $bans}'
+            can_disable: ($state == "on" and $by == "real-ip"), bans_active: $bans}' \
+        | { declare -f realip_sources_json >/dev/null 2>&1 || source "${CIPI_LIB}/realip.sh" 2>/dev/null || true
+            if declare -f realip_sources_json >/dev/null 2>&1; then jq -c --argjson s "$(realip_sources_json)" '. + {sources: $s}'; else cat; fi; }
 }
 
 _nginx_realip_status() {
@@ -1127,8 +1151,9 @@ _nginx_realip_status() {
     case "$state $by" in
         "off "*)
             printf "  %-14s %b\n" "real-ip" "${DIM}off${NC} — the address of each connection"
-            echo -e "\n  ${DIM}Domains behind Cloudflare's proxy show Cloudflare's addresses in the logs and in the app.${NC}"
-            echo -e "  ${DIM}Turn it on with:${NC} ${CYAN}cipi nginx real-ip cloudflare${NC}" ;;
+            echo -e "\n  ${DIM}Behind a proxy, a CDN or a tunnel the logs and the app show its addresses, not the visitors'.${NC}"
+            echo -e "  ${DIM}Behind Cloudflare:${NC} ${CYAN}cipi nginx real-ip cloudflare${NC}"
+            echo -e "  ${DIM}Behind anything else (a proxy, a tunnel, Fastly, bunny.net, CloudFront, the PROXY protocol):${NC} ${CYAN}cipi nginx real-ip sources${NC}" ;;
         "on other")
             printf "  %-14s %b\n" "real-ip" "${YELLOW}on${NC} — a configuration in /etc/nginx that Cipi did not write" ;;
         *)

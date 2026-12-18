@@ -22,6 +22,7 @@
 #   cipi cache <app> storage memory|disk
 #   cipi cache <app> clear
 #   cipi cache <app> exclude [add|remove|set <path>…]
+#   cipi cache <app> cookies [add|remove|set <name>…]
 #   cipi cache <app> object [on|off|memory|flush|status]   (WordPress: lib/object-cache.sh)
 #   cipi cache <app> [status] [--json]
 #   cipi cache [list] [--json]
@@ -40,8 +41,9 @@
 #     sbjs_session: WooCommerce's order attribution sets it in JavaScript for
 #     every visitor — analytics, not a session;
 #   - a request with an Authorization header (API tokens, basic auth);
-#   - /wp-admin, wp-login.php, xmlrpc.php, wp-cron.php, /wp-json and the
-#     routes of cipi/agent;
+#   - /wp-admin, wp-login.php, xmlrpc.php, wp-cron.php, wp-comments-post.php
+#     — at the root, or in /wp/ where Bedrock and Radicle keep WordPress —
+#     /wp-json and the routes of cipi/agent;
 #   - a URL with a query string, unless it only carries tracking parameters
 #     (utm_*, fbclid, gclid… — CACHE_TRACKING_PARAMS): searches, filters and
 #     previews stay live. The links of a campaign are cached, and as one page:
@@ -55,7 +57,11 @@
 #     default, caches only the responses it marks public itself;
 #   - the paths the app adds itself (cipi cache <app> exclude add '/cart*'):
 #     a page that is different for each visitor without a cookie or a header
-#     saying so, a feed, a page with a counter.
+#     saying so, a feed, a page with a counter;
+#   - a request with a cookie the app names itself (cipi cache <app> cookies
+#     add wmc_current_currency): a currency or a language chosen through a
+#     cookie makes another page, and Cipi cannot know every plugin's. Such a
+#     visitor reaches PHP; the others keep the cached page.
 #
 # The time to live is for pages that say nothing: a response with its own
 # Cache-Control max-age (or X-Accel-Expires) is kept that long instead. A
@@ -81,6 +87,8 @@ CACHE_DEFAULT_TTL="10m"
 CACHE_DEFAULT_SIZE="256m"
 # Paths of its own an app may keep out of its cache.
 CACHE_EXCLUDE_MAX=50
+# Cookies of its own that keep a request out of its cache.
+CACHE_COOKIES_MAX=20
 # The parameters a link carries for an analytics or an ad platform, and that
 # change nothing in the page: a URL whose query string is made of these only
 # is cached, as one copy for all of them. Each is a name, or a name and
@@ -224,6 +232,34 @@ cache_excludes() {   # <app>
         '(.[$a].page_cache.exclude // []) | if type == "array" then .[] else empty end | strings' 2>/dev/null || true)
 }
 
+# A cookie the app names, as it is kept: "wmc_current_currency", or
+# "pll_*" for every cookie whose name starts so. Letters, digits, _ and - —
+# what a cookie's name is made of in practice, and nothing a regular
+# expression or nginx's configuration could read as its own — 64 at most, a
+# * at its end only. 1 when it is not one; "*" alone is every cookie.
+cache_cookie_normalize() {   # <name>
+    local n="${1:-}"
+    [[ "$n" =~ ^[A-Za-z0-9_-]{1,64}\*?$ ]] || return 1
+    printf '%s\n' "$n"
+}
+
+# What nginx matches in the Cookie header for it: the name, then "="; with a
+# * at its end, any name that starts so.
+_cache_cookie_regex() {   # <normalized name>
+    if [[ "$1" == *'*' ]]; then printf '%s[^=;]*\n' "${1%\*}"; else printf '%s\n' "$1"; fi
+}
+
+# The app's own cookies, one per line — only what is one (the file is the
+# app's settings, not something to trust).
+cache_cookies() {   # <app>
+    local c n
+    while IFS= read -r c; do
+        n=$(cache_cookie_normalize "$c") || continue
+        printf '%s\n' "$n"
+    done < <(vault_read apps.json 2>/dev/null | jq -r --arg a "$1" \
+        '(.[$a].page_cache.cookies // []) | if type == "array" then .[] else empty end | strings' 2>/dev/null || true)
+}
+
 # ── what nginx reads ─────────────────────────────────────────
 
 # "(utm_[a-z0-9_]+|fbclid|…)": the names of CACHE_TRACKING_PARAMS as one
@@ -256,10 +292,12 @@ map $http_cookie $cipi_cache_skip_cookie {
     "~*(^|;\s*)(?!sbjs_session=)(PHPSESSID|remember_web_[a-z0-9]*|[a-z0-9_-]*[_-]session)=" 1;
 }
 
-# Back offices, and what must reach PHP every time.
+# Back offices, and what must reach PHP every time. WordPress's own files at
+# the root, or in /wp/ where Bedrock and Radicle keep it (/wp/wp-admin/,
+# /wp/wp-login.php); /wp-json is at the root there too.
 map $request_uri $cipi_cache_skip_uri {
     default 0;
-    "~*^/(wp-admin(/|$)|wp-login\.php|wp-cron\.php|xmlrpc\.php|wp-comments-post\.php|wp-json(/|$)|cipi/)" 1;
+    "~*^/((wp/)?(wp-admin(/|$)|wp-login\.php|wp-cron\.php|xmlrpc\.php|wp-comments-post\.php)|wp-json(/|$)|cipi/)" 1;
 }
 
 # A query string — unless it is made of tracking parameters only, with
@@ -319,11 +357,13 @@ _cache_maps_ensure() {
 # take, and room in memory for as many keys as that size holds. `inactive` is
 # how long a page nobody asks for stays: an hour, or the time to live when
 # that is longer. With it, the map of the paths the app keeps out of its
-# cache — a map of its own, since a map is global in nginx.
+# cache and the one of its cookies — maps of its own, since a map is global
+# in nginx.
 _cache_zone_ensure() {   # <app> <fastcgi|proxy>
-    local app="$1" kind="$2" file dir size ttl_s inactive nuser tmp excludes ex min_free=""
+    local app="$1" kind="$2" file dir size ttl_s inactive nuser tmp excludes ex min_free="" cookies ck names=""
     file=$(_cache_zone_file "$app"); dir=$(_cache_dir "$app")
     excludes=$(cache_excludes "$app")
+    cookies=$(cache_cookies "$app")
     size=$(cache_size "$app")
     ttl_s=$(cache_ttl_seconds "$(cache_ttl "$app")")
     inactive=3600; (( ttl_s > inactive )) && inactive="$ttl_s"
@@ -348,6 +388,18 @@ _cache_zone_ensure() {   # <app> <fastcgi|proxy>
             while IFS= read -r ex; do
                 if [[ -n "$ex" ]]; then echo "    \"~*$(_cache_exclude_regex "$ex")\" 1;"; fi
             done <<< "$excludes"
+            echo "}"
+        fi
+        # The cookies that keep a request out of it (cipi cache <app> cookies):
+        # they add reasons to skip, and take none of the server's away.
+        if [[ -n "$cookies" ]]; then
+            while IFS= read -r ck; do
+                if [[ -n "$ck" ]]; then names+="${names:+|}$(_cache_cookie_regex "$ck")"; fi
+            done <<< "$cookies"
+            echo
+            echo "map \$http_cookie \$cipi_cache_own_cookie_${app} {"
+            echo "    default 0;"
+            echo "    \"~*(^|;\\s*)(${names})=\" 1;"
             echo "}"
         fi
     } > "$tmp"
@@ -403,6 +455,7 @@ cache_render() {   # <app>
     nf=60; (( ttl_s < nf )) && nf="$ttl_s"
     skip='$cipi_cache_skip_cookie $cipi_cache_skip_uri $cipi_cache_skip_args $cipi_cache_skip_auth'
     if [[ -n "$(cache_excludes "$app")" ]]; then skip+=" \$cipi_cache_skip_${app}"; fi
+    if [[ -n "$(cache_cookies "$app")" ]]; then skip+=" \$cipi_cache_own_cookie_${app}"; fi
     CACHE_HEADER_LINE='    add_header X-Cache-Status $upstream_cache_status always;'$'\n'
     if [[ "$kind" == fastcgi ]]; then
         CACHE_FPM_BLOCK="        fastcgi_cache cipi_${app};
@@ -927,6 +980,11 @@ _cache_excludes_json() {   # <app>
     cache_excludes "$1" | jq -Rnc '[inputs | select(length > 0)]' 2>/dev/null || echo '[]'
 }
 
+# The app's own cookies as a JSON array.
+_cache_cookies_json() {   # <app>
+    cache_cookies "$1" | jq -Rnc '[inputs | select(length > 0)]' 2>/dev/null || echo '[]'
+}
+
 _cache_status_json() {   # <app>
     local app="$1" kind files bytes active=false storage in_memory=false
     kind=$(cache_app_kind "$app")
@@ -946,11 +1004,12 @@ _cache_status_json() {   # <app>
         --argjson suspended "$([[ "$(app_get "$app" suspended)" == "true" ]] && echo true || echo false)" \
         --arg dir "$(_cache_dir "$app")" \
         --argjson exclude "$(_cache_excludes_json "$app")" --argjson exmax "$CACHE_EXCLUDE_MAX" \
+        --argjson cookies "$(_cache_cookies_json "$app")" --argjson ckmax "$CACHE_COOKIES_MAX" \
         '{app: $app, supported: ($kind != ""), kind: (if $kind == "" then null else $kind end),
           enabled: $enabled, active: $active, ttl: $ttl, ttl_seconds: $ttl_s, size: $size,
           storage: $storage, in_memory: $in_memory,
           memory: {tmpfs_mb: $memory_mb, ram_mb: $ram_mb, share_percent: $share, limit_mb: $limit_mb, others_mb: $committed_mb},
-          clear_on_deploy: $cod, exclude: $exclude, exclude_max: $exmax,
+          clear_on_deploy: $cod, exclude: $exclude, exclude_max: $exmax, cookies: $cookies, cookies_max: $ckmax,
           files: $files, bytes: $bytes, path: $dir, suspended: $suspended,
           clear_command: ("sudo /usr/local/bin/cipi-cache-clear " + $app),
           purge_command: ("sudo /usr/local/bin/cipi-cache-clear " + $app + " /a-page/ /a-section/*")}'
@@ -977,13 +1036,15 @@ cache_status_own_json() {   # <app>
         --argjson enabled "$(cache_enabled "$app" && echo true || echo false)" --argjson active "$active" \
         --argjson cod "$(cache_clear_on_deploy "$app" && echo true || echo false)" \
         --argjson exclude "$(_cache_excludes_json "$app")" --argjson exmax "$CACHE_EXCLUDE_MAX" \
+        --argjson cookies "$(_cache_cookies_json "$app")" --argjson ckmax "$CACHE_COOKIES_MAX" \
         --argjson files "$files" --argjson bytes "$bytes" \
         --argjson suspended "$([[ "$(app_get "$app" suspended)" == "true" ]] && echo true || echo false)" \
         '{app: $app, cipi: (if $version == "" then null else $version end),
           supported: ($kind != ""), kind: (if $kind == "" then null else $kind end),
           enabled: $enabled, active: $active, ttl: $ttl, ttl_seconds: $ttl_s, size: $size,
           storage: $storage, in_memory: $in_memory, clear_on_deploy: $cod,
-          exclude: $exclude, exclude_max: $exmax, files: $files, bytes: $bytes, suspended: $suspended}'
+          exclude: $exclude, exclude_max: $exmax, cookies: $cookies, cookies_max: $ckmax,
+          files: $files, bytes: $bytes, suspended: $suspended}'
 }
 
 _cache_human() {   # <bytes>
@@ -1025,6 +1086,10 @@ _cache_status() {   # <app> [--json]
     if [[ -n "$own" ]]; then
         echo -e "  Never cached, of its own: ${BOLD}${own}${NC}  ${DIM}(cipi cache ${app} exclude)${NC}"
     fi
+    own=$(cache_cookies "$app" | paste -sd' ' -)
+    if [[ -n "$own" ]]; then
+        echo -e "  Never cached with one of its cookies: ${BOLD}${own}${NC}  ${DIM}(cipi cache ${app} cookies)${NC}"
+    fi
     [[ "$(app_get "$app" suspended)" == "true" ]] && echo -e "  ${YELLOW}The app is suspended${NC} ${DIM}— the cache is back with: cipi app unsuspend ${app}${NC}"
     echo -e "  ${DIM}Look at a response: curl -sI https://$(app_get "$app" domain)/ | grep -i x-cache-status   (HIT, MISS, BYPASS, EXPIRED, STALE)${NC}"
     echo -e "  ${DIM}Empty it: ${CYAN}cipi cache ${app} clear${NC}${DIM} — as the app's user, in a recipe or a script: ${CYAN}sudo /usr/local/bin/cipi-cache-clear ${app}${NC}\n"
@@ -1063,7 +1128,7 @@ _cache_list() {
     if jq -e 'any(.[]; .enabled == true and .storage == "memory" and .in_memory != true)' <<< "$rows" >/dev/null 2>&1; then
         echo -e "  ${YELLOW}disk*${NC} ${DIM}memory asked, not mounted — the pages are kept on disk meanwhile (cipi cache <app> storage)${NC}"
     fi
-    echo -e "  ${DIM}cipi cache <app> on [--ttl=10m] · off · ttl <time> · storage memory|disk · clear · exclude add '/cart*'${NC}\n"
+    echo -e "  ${DIM}cipi cache <app> on [--ttl=10m] · off · ttl <time> · storage memory|disk · clear · exclude add '/cart*' · cookies add <name>${NC}\n"
 }
 
 # Saves the settings ($2: a jq filter on the app's page_cache), writes the
@@ -1332,7 +1397,7 @@ _cache_exclude_show() {   # <app>
     echo -e "\n${BOLD}Never cached — ${app}${NC}"
     echo -e "  ${DIM}Always, for every app:${NC} signed-in visitors and carts (cookies), anything but GET and HEAD, an Authorization header,"
     echo -e "  query strings (tracking parameters apart), what the app marks private or answers with a cookie, and"
-    echo -e "  /wp-admin  /wp-login.php  /wp-cron.php  /xmlrpc.php  /wp-comments-post.php  /wp-json  /cipi/"
+    echo -e "  /wp-admin  /wp-login.php  /wp-cron.php  /xmlrpc.php  /wp-comments-post.php  (in /wp/ too: Bedrock, Radicle)  /wp-json  /cipi/"
     own=$(cache_excludes "$app")
     if [[ -z "$own" ]]; then
         echo -e "  ${DIM}Of its own:${NC} none  ${DIM}— cipi cache ${app} exclude add '/cart*' '/checkout*'${NC}\n"
@@ -1404,6 +1469,129 @@ _cache_exclude_cmd() {
         success "'${app}' keeps no path of its own out of its cache any more — Cipi's own rules stay"
     else
         success "Never cached for '${app}': $(jq -r 'join(" ")' <<< "$new")$(cache_enabled "$app" || echo " — when the cache is turned on (cipi cache ${app} on)")"
+    fi
+}
+
+# ── the app's own cookies ────────────────────────────────────
+
+# Names given as arguments or in one comma-separated value → a JSON array,
+# each as it is kept, once. Says which one is not a name, and returns 1.
+_cache_cookies_list() {   # <name|a,b,c>…
+    local arg c n out="[]" parts
+    for arg in "$@"; do
+        IFS=',' read -ra parts <<< "$arg"
+        for c in "${parts[@]}"; do
+            c="${c#"${c%%[![:space:]]*}"}"; c="${c%"${c##*[![:space:]]}"}"
+            [[ -n "$c" ]] || continue
+            if ! n=$(cache_cookie_normalize "$c"); then
+                if [[ "$c" == "*" ]]; then
+                    error "'*' is every cookie — a visitor with any cookie would skip the cache. Name the cookie that changes the page: wmc_current_currency, pll_*"
+                else
+                    error "'${c}' is not the name of a cookie — letters, digits, _ and -, with a * at its end for every name that starts so: wmc_current_currency, pll_* (64 characters at most)"
+                fi
+                return 1
+            fi
+            out=$(jq -c --arg c "$n" 'if index($c) then . else . + [$c] end' <<< "$out")
+        done
+    done
+    if (( $(jq 'length' <<< "$out") > CACHE_COOKIES_MAX )); then
+        error "Too many cookies — ${CACHE_COOKIES_MAX} at most. One with a * covers a family: pll_*"
+        return 1
+    fi
+    printf '%s\n' "$out"
+}
+
+# Keeps the list: with the cache on the vhost is written again and nginx
+# reloaded (and everything goes back when nginx refuses); off, it waits.
+_cache_cookies_save() {   # <app> <json array>
+    local app="$1" ck="$2"
+    if cache_enabled "$app"; then
+        _cache_apply "$app" '.cookies = $ck' --argjson ck "$ck" || return 1
+    else
+        vault_read apps.json | jq --arg a "$app" --argjson ck "$ck" '.[$a].page_cache = ((.[$a].page_cache // {}) | .cookies = $ck)' | vault_write apps.json
+        ensure_apps_json_api_access
+    fi
+    log_action "PAGE CACHE COOKIES: ${app} $(jq -r 'join(",")' <<< "$ck")"
+}
+
+_cache_cookies_show() {   # <app>
+    local app="$1" own
+    echo -e "\n${BOLD}Cookies that skip the cache — ${app}${NC}"
+    echo -e "  ${DIM}Always, for every app:${NC} a login or a session — WordPress (wordpress_logged_in_, wp-postpass_, comment_author_),"
+    echo -e "  WooCommerce (the cart, its session), PHPSESSID, Laravel's <app>_session, <app>-session and remember_web_"
+    own=$(cache_cookies "$app")
+    if [[ -z "$own" ]]; then
+        echo -e "  ${DIM}Of its own:${NC} none  ${DIM}— cipi cache ${app} cookies add wmc_current_currency${NC}\n"
+        return 0
+    fi
+    echo -e "  ${DIM}Of its own:${NC}"
+    while IFS= read -r own; do echo -e "    ${BOLD}${own}${NC}"; done < <(cache_cookies "$app")
+    cache_enabled "$app" || echo -e "  ${DIM}(the cache is off: they apply when it is turned on)${NC}"
+    echo -e "  ${DIM}A visitor who sends one reaches PHP, and what PHP answers is not kept. * at the end: every name that starts so.${NC}"
+    echo -e "  ${DIM}cipi cache ${app} cookies add|remove <name>…${NC}\n"
+}
+
+# cipi cache <app> cookies [add|remove|set <name>…] [--json]
+_cache_cookies_cmd() {
+    local app="$1"; shift || true
+    local action="${1:-list}" now new args=() a all=false
+    [[ "$action" == --* ]] && action=list || { shift || true; }
+    for a in "$@"; do
+        case "$a" in
+            --all) all=true ;;
+            --json|--yes) ;;
+            *) args+=("$a") ;;
+        esac
+    done
+    unset ARG_json 2>/dev/null || true
+    parse_args "$@"
+    now=$(_cache_cookies_json "$app")
+    case "$action" in
+        list|ls|show)
+            if [[ "${ARG_json:-}" == "true" || " $* " == *" --json "* ]]; then
+                jq -n --arg app "$app" --argjson ck "$now" --argjson max "$CACHE_COOKIES_MAX" --argjson en "$(cache_enabled "$app" && echo true || echo false)" \
+                    '{app: $app, enabled: $en, cookies: $ck, cookies_max: $max}'
+            else
+                _cache_cookies_show "$app"
+            fi
+            return 0 ;;
+        add)
+            _cache_need_supported "$app"
+            [[ ${#args[@]} -gt 0 ]] || { error "Which cookie? cipi cache ${app} cookies add wmc_current_currency"; exit 1; }
+            new=$(_cache_cookies_list "${args[@]}") || exit 1
+            new=$(jq -c --argjson add "$new" '. + ($add - .)' <<< "$now")
+            if (( $(jq 'length' <<< "$new") > CACHE_COOKIES_MAX )); then
+                error "Too many cookies — ${CACHE_COOKIES_MAX} at most. One with a * covers a family: pll_*"; exit 1
+            fi
+            ;;
+        remove|rm|delete)
+            if [[ "$all" == true ]]; then
+                new='[]'
+            else
+                [[ ${#args[@]} -gt 0 ]] || { error "Which cookie? cipi cache ${app} cookies remove wmc_current_currency (or --all)"; exit 1; }
+                new=$(_cache_cookies_list "${args[@]}") || exit 1
+                if [[ "$(jq -c --argjson rm "$new" '. - $rm' <<< "$now")" == "$now" ]]; then
+                    info "Not in the list of '${app}': $(jq -r 'join(" ")' <<< "$new")  ${DIM}(cipi cache ${app} cookies)${NC}"
+                    return 0
+                fi
+                new=$(jq -c --argjson rm "$new" '. - $rm' <<< "$now")
+            fi
+            ;;
+        set)
+            _cache_need_supported "$app"
+            new=$(_cache_cookies_list "${args[@]}") || exit 1
+            ;;
+        *) error "Use: cipi cache ${app} cookies [add|remove|set <name>…] — remove --all for none"; exit 1 ;;
+    esac
+    if [[ "$new" == "$now" ]]; then
+        info "Nothing to change — cookies of its own that skip the cache of '${app}': $(jq -r 'if length == 0 then "none" else join(" ") end' <<< "$now")"
+        return 0
+    fi
+    _cache_cookies_save "$app" "$new" || exit 1
+    if [[ "$(jq 'length' <<< "$new")" -eq 0 ]]; then
+        success "'${app}' names no cookie of its own any more — Cipi's own rules stay"
+    else
+        success "A request with one of these skips the cache of '${app}': $(jq -r 'join(" ")' <<< "$new")$(cache_enabled "$app" || echo " — when the cache is turned on (cipi cache ${app} on)")"
     fi
 }
 
@@ -1482,11 +1670,12 @@ cache_command() {
         clear|flush)          _cache_clear_cmd "$app" ;;
         purge)                _cache_purge_cmd "$app" "$@" ;;
         exclude|excludes)     _cache_exclude_cmd "$app" "$@" ;;
+        cookies|cookie)       _cache_cookies_cmd "$app" "$@" ;;
         storage)              _cache_storage_cmd "$app" "$@" ;;
         object|object-cache)
             # shellcheck source=/dev/null
             declare -f ocache_command >/dev/null 2>&1 || source "${CIPI_LIB}/object-cache.sh"
             ocache_command "$app" "$@" ;;
-        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | storage memory|disk | clear | purge <path|url>… | exclude [add|remove|set <path>…] | object [on|off|memory|flush|status] | status [--json]"; exit 1 ;;
+        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | storage memory|disk | clear | purge <path|url>… | exclude [add|remove|set <path>…] | cookies [add|remove|set <name>…] | object [on|off|memory|flush|status] | status [--json]"; exit 1 ;;
     esac
 }

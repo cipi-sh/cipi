@@ -364,9 +364,9 @@ grep -q 'shield)     _maybe_cmd_help shield' "${ROOT}/cipi" && grep -q 'waf)    
 for c in 'cipi shield <app> harden' 'cipi shield <app> rate add' 'cipi shield <app> ip allow' 'cipi shield <app> block add' 'cipi shield <app> bots block' 'cipi shield <app> waf detect' 'cipi shield <app> waf test' 'cipi waf install' 'cipi waf failure'; do
     grep -qF "_help_cmd \"${c}" "${ROOT}/cipi" || fail "help: ${c}"
 done
-grep -q 'crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs swap scan' "${ROOT}/cipi" || fail "help topic"
+grep -q 'crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp swap scan' "${ROOT}/cipi" || fail "help topic"
 pass "cipi help shield names every command"
-grep -q ' shield waf secscan optimizer balancer encryption traffic analytics logs swap scan' "${LIB}/completion.sh" && grep -q 'bots)   sub="ai seo scanners empty"' "${LIB}/completion.sh" && pass "completion" || fail "completion"
+grep -q ' shield waf secscan optimizer balancer encryption traffic analytics logs wp swap scan' "${LIB}/completion.sh" && grep -q 'bots)   sub="ai seo scanners empty"' "${LIB}/completion.sh" && pass "completion" || fail "completion"
 SUD="${LIB}/cipi-api-sudoers.sh"
 grep -qF '/usr/local/bin/cipi shield *, \' "$SUD" && grep -qF '/usr/local/bin/cipi waf install, \' "$SUD" && grep -qF '/usr/local/bin/cipi waf failure closed, \' "$SUD" && ! grep -q 'cipi waf uninstall\|cipi waf \*' "$SUD" \
     && pass "the panel may: shield, waf status/install/upgrade/restart/failure — not uninstall, and no option of its own to install" || fail "sudoers"

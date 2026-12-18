@@ -129,6 +129,9 @@ backup_fail|Backup|Backup failed
 backup_stale|Backup|Backup overdue (no successful run in its window)
 backup_config|Security|Backup destinations, settings or encryption key changed
 cron_fail|Cron|Cron job failed
+wp_update|WordPress|WordPress, its plugins or its themes updated, or a snapshot put back
+wp_update_fail|WordPress|A WordPress update did not hold and was undone
+wp_login_link|WordPress|One-time link into wp-admin made
 ini_set|PHP|PHP setting changed
 yml_apply|cipi.yml|cipi.yml applied
 yml_fail|cipi.yml|cipi.yml invalid or could not be applied
@@ -180,7 +183,7 @@ _notify_trigger_urgent() {
     local urgent=" ssh_login sudo su scan_hit scan_integrity scan_incomplete secscan_issue secscan_error crowdsec_rescue"
     urgent+=" backup_fail backup_stale deploy_fail deploy_health_fail deploy_snapshot_fail health_fail serverless_deploy_fail"
     urgent+=" monitor_services monitor_workers monitor_fs monitor_disk monitor_app_disk monitor_http_5xx monitor_tunnel monitor_mesh"
-    urgent+=" cron_fail yml_fail yml_post_fail security_upgrade_fail "
+    urgent+=" cron_fail yml_fail yml_post_fail security_upgrade_fail wp_update_fail "
     [[ -n "${1:-}" && "$urgent" == *" ${1} "* ]]
 }
 

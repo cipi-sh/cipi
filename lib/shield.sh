@@ -780,16 +780,19 @@ _waf_options() {   # <app> <settings json> → new settings json, or exits
     echo "$s"
 }
 
-_waf_events_cmd() {   # <app> [--limit=] [--action=] [--json]
-    local app="$1" f limit action; shift
-    unset ARG_limit ARG_action 2>/dev/null || true
+_waf_events_cmd() {   # <app> [--limit=] [--action=] [--path=] [--json]
+    local app="$1" f limit action path; shift
+    unset ARG_limit ARG_action ARG_path 2>/dev/null || true
     parse_args "$@"
+    # --path=/admin/*: only the events of the addresses that start so.
+    path="${ARG_path:-}"; path="${path%\*}"
+    [[ -z "$path" || "$path" =~ ^/[A-Za-z0-9._~%/?\&=+:@,!-]{0,500}$ ]] || { error "--path is the start of an address: /admin/"; exit 1; }
     limit="${ARG_limit:-30}"; [[ "$limit" =~ ^[0-9]{1,4}$ ]] && (( limit >= 1 && limit <= 1000 )) || { error "--limit is 1 to 1000"; exit 1; }
     action="${ARG_action:-}"
     [[ -z "$action" || "$action" == blocked || "$action" == would-block || "$action" == flagged ]] || { error "--action is blocked, would-block or flagged"; exit 1; }
     f=$(_waf_events_file "$app")
     local events='[]'
-    [[ -s "$f" ]] && events=$(tail -n 20000 "$f" 2>/dev/null | jq -c -s --arg act "$action" --argjson n "$limit" '[ .[] | select($act == "" or .action == $act) ] | reverse | .[:$n]' 2>/dev/null || echo '[]')
+    [[ -s "$f" ]] && events=$(tail -n 20000 "$f" 2>/dev/null | jq -c -s --arg act "$action" --arg p "$path" --argjson n "$limit" '[ .[] | select(($act == "" or .action == $act) and ($p == "" or ((.uri // "") | startswith($p)))) ] | reverse | .[:$n]' 2>/dev/null || echo '[]')
     if _shield_is_json "$@"; then jq -n --arg a "$app" --argjson e "$events" '{app: $a, events: $e}'; return 0; fi
     if [[ "$(jq 'length' <<< "$events")" -eq 0 ]]; then echo -e "  No events for '${app}'$([[ -n "$action" ]] && echo " (${action})")."; return 0; fi
     jq -r '.[] | "  \(.time)  \(.action)  \(.ip)  \(.method) \(.uri[:70])\n      \([.rules[] | "\(.id) \(.msg)"] | join("\n      "))"' <<< "$events"

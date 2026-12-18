@@ -387,6 +387,8 @@ _ml_domain() {
             _ml_apply || warn "Saved, but the services did not reload: cipi mailer status"
             log_action "MAILER: domain ${d} added"
             declare -f cipi_notify >/dev/null 2>&1 && cipi_notify "Cipi Mailer: domain ${d} added on $(hostname)" "Mail can be sent for ${d} through this server once its DNS records are published.\n\nServer: $(hostname)" mailer_config || true
+            # --json: the records to publish and the first user's credentials, once — for the panel, which shows them and keeps none.
+            if _ml_is_json "$@"; then jq -n --arg d "$d" --arg sel "$sel" --argjson l "$((10#$lim))" --argjson r "$(mailer_domain_records_json "$d")" --arg u "$u" --arg p "$pw" --argjson st "$(_ml_state)" '{domain: $d, selector: $sel, limit: $l, records: $r, user: {user: $u, password: $p, host: $st.hostname, port: $st.port, implicit: $st.implicit}}'; return 0; fi
             success "'${d}' can send through this server — once these records are in its DNS:"
             mailer_domain_records_json "$d" | jq -r '.[] | select(.record != null) | "    \(.record.name).  \(.record.type)  \(.record.value)"'
             _ml_creds_show "$u" "$pw" ;;
@@ -407,6 +409,7 @@ _ml_domain() {
             chown -R opendkim "${MAILER_DKIM}/keys/${d}" 2>/dev/null || true; chmod 600 "${MAILER_DKIM}/keys/${d}/${new}.private"
             jq -c --arg d "$d" --arg sel "$new" '.domains[$d].selector = $sel' <<< "$s" | _ml_save; _ml_apply || true
             log_action "MAILER: DKIM key of ${d} rotated (${old} → ${new})"
+            if _ml_is_json "$@"; then jq -n --arg d "$d" --arg sel "$new" --arg old "$old" --argjson r "$(mailer_domain_records_json "$d")" '{domain: $d, selector: $sel, previous_selector: $old, records: $r}'; return 0; fi
             success "'${d}' is signed with a new key (${new}). Publish its record now; the old one (${old}._domainkey) can go in a few days:"
             mailer_domain_records_json "$d" | jq -r '.[] | select(.id == "dkim") | "    \(.record.name).  \(.record.type)  \(.record.value)"' ;;
         remove|rm|delete)

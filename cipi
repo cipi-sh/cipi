@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp docker mailer swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp docker mailer storage swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -382,6 +382,28 @@ show_help_topic() {
             _help_note "Issues keep their state across scans: what is no longer found becomes fixed; what was fixed and comes back is open again."
             _help_note "errors=on (the default): Laravel's, Symfony's and WordPress' logs, nginx's error log, a Node, Rust or Go app's process log. A notification when an error is new, or back after a week without it; not part of the grade."
             _help_note "cipi scan is something else: the nightly malware scan of the uploads and the integrity of the release."
+            echo ""
+            ;;
+
+        storage)
+            _help_topic_header "Cipi Storage: S3 object storage beside the apps, shared between them"
+            echo ""
+            _help_cmd "cipi storage [status]"                   "Installed? its buckets, what each holds, who reaches it  ${DIM}[--json]${NC}"
+            _help_cmd "cipi storage install"                    "Garage, one node, S3 on 127.0.0.1:3900  ${DIM}[--data=/var/lib/cipi/storage]${NC}"
+            _help_cmd "cipi storage bucket create <name>"       "A bucket  ${DIM}[--quota=5G] [--max-objects=N] · show · quota · delete · list${NC}"
+            _help_cmd "cipi storage link <bucket> <app>"        "The app gets a key of its own on the bucket, and AWS_* in its .env  ${DIM}[--scope=read|write|read-write] [--no-env] · unlink${NC}"
+            _help_cmd "cipi storage key create <name>"          "A key for something that is not an app of this server  ${DIM}· show [--secret] · delete · list${NC}"
+            _help_cmd "cipi storage allow <bucket> <key>"       "What a key may do on a bucket  ${DIM}[--scope=read|write|read-write|full] · deny${NC}"
+            _help_cmd "cipi storage lifecycle <bucket>"         "Delete objects after days, clean unfinished uploads  ${DIM}[--expire-days=N [--prefix=tmp/]] [--abort-days=N] · off${NC}"
+            _help_cmd "cipi storage cors <bucket> <origin>…"    "Let a browser upload straight from those pages  ${DIM}· off${NC}"
+            _help_cmd "cipi storage public <bucket> on"         "Read by anyone, as a site on a domain  ${DIM}--domain=media.example.com · off${NC}"
+            _help_cmd "cipi storage endpoint <domain>"          "The S3 API on a domain with HTTPS, for other servers (a key is still asked)  ${DIM}· off${NC}"
+            _help_cmd "cipi storage export|import <bucket> <f>" "A bucket as one file, and back"
+            echo ""
+            _help_note "One bucket, several apps: each has its own key on it — a multi-tenant project shares its storage, and one app's key is taken back without touching the others."
+            _help_note "Backups: cipi backup profile add media --scope=storage --buckets=media --every=1d --dest=<destination>"
+            _help_note "Garage has no IAM policies, no versions of an object, no object lock: access is a key's scope on a bucket, public or not, and CORS."
+            _help_note "A storage server of its own, with a file browser and scheduled transfers: Johnny (johnny.web.ap.it)."
             echo ""
             ;;
 
@@ -2075,6 +2097,7 @@ main() {
         wp|wordpress) _maybe_cmd_help wp "$@";       require_root; source "${CIPI_LIB}/wp.sh";          wp_command "$@" ;;
         docker)     _maybe_cmd_help docker "$@";     require_root; source "${CIPI_LIB}/docker.sh";      docker_command "$@" ;;
         mailer)     _maybe_cmd_help mailer "$@";     require_root; source "${CIPI_LIB}/mailer.sh";      mailer_command "$@" ;;
+        storage|s3) _maybe_cmd_help storage "$@";    require_root; source "${CIPI_LIB}/storage.sh";     storage_command "$@" ;;
         swap)       _maybe_cmd_help swap "$@";       require_root; source "${CIPI_LIB}/traffic.sh";     swap_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;

@@ -152,6 +152,11 @@ o=$(ml relay smtp.relay.test --user=apikey); [[ "$o" == *"No password given"* ]]
 echo '"v=spf1 ip4:203.0.113.10 ~all"' > "$S/dns/TXT_example.test"; o=$(ml domain rotate example.test); SEL=$(jq -r '.domains["example.test"].selector' "$S/cfg/mailer.json")
 rm -f "$S/sink"/*; r=$(send 2587 smtp@example.test "$PW2" hello@example.test --tls); sleep 1.5; M=$(ls "$S/sink"/* 2>/dev/null | head -n 1)
 [[ "$o" == *"signed with a new key (${SEL})"*"the old one (cipi._domainkey) can go in a few days"*"${SEL}._domainkey.example.test.  TXT"* && "$SEL" != cipi && -n "$M" ]] && signed "$M" "$SEL" && pass "domain rotate: a new DKIM key under a new selector, signing at once; the old record can stay while mail on its way is checked" || fail "rotate: $o / $r / $(grep -a -A3 '^DKIM-Signature' "${M:-/dev/null}" | head -3 | tr -d '\n') / $(tail -n 3 "$LOGD/mail.log")"
+j=$(mlj domain add panel.example.test --limit=50 --json); j2=$(mlj domain rotate panel.example.test --json)
+jq -e '.domain == "panel.example.test" and .selector == "cipi" and .limit == 50 and ([.records[].id] | index("dkim") != null) and .user.user == "smtp@panel.example.test" and (.user.password | length >= 20) and (.user.port | type == "number")' <<< "$j" >/dev/null \
+    && jq -e '.selector as $s | .previous_selector == "cipi" and ($s | test("^c[0-9]{8}")) and ([.records[] | select(.id == "dkim")][0].record.name | startswith($s + "._domainkey."))' <<< "$j2" >/dev/null \
+    && ! grep -q "$(jq -r '.user.password' <<< "$j")" "$S/cfg/mailer.json" "$S/actions.log" 2>/dev/null && ml domain remove panel.example.test --yes >/dev/null \
+    && pass "domain add --json and rotate --json: the records to publish and, once, the first user's credentials — what the panel shows and nothing keeps" || fail "domain json: $j / $j2"
 
 echo "--- off, on, removed"
 o=$(ml off); r=$(swaks --server 127.0.0.1 --port 2587 --to x@dest.test --from hello@example.test 2>&1 | grep -c 'Connection refused\|Error connecting' || true)

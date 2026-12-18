@@ -856,6 +856,7 @@ _bk_profile_show() {
     printf "  %-20s %s\n" "Enabled"      "$(_bk_profile_get "$p" enabled)"
     printf "  %-20s %s\n" "Schedule"     "$(_bk_profile_get "$p" cron)"
     printf "  %-20s %s\n" "Apps"         "$(_bk_profile_list_field "$p" apps | paste -sd, -)"
+    [[ -n "$(_bk_profile_list_field "$p" buckets)" ]] && printf "  %-20s %s\n" "Buckets"      "$(_bk_profile_list_field "$p" buckets | paste -sd, -)"
     printf "  %-20s %s\n" "Databases"    "$(_bk_profile_list_field "$p" databases | paste -sd, -)"
     local exdb extbl
     exdb=$(_bk_profile_list_field "$p" exclude_databases | paste -sd, -)
@@ -997,8 +998,8 @@ _bk_profile_add() {
     # ── scope
     if [[ -n "${ARG_scope:-}" ]]; then
         case "${ARG_scope}" in
-            all|files|db) json=$(echo "$json" | jq --arg v "${ARG_scope}" '.scope = $v') ;;
-            *) error "--scope must be one of: all files db"; exit 1 ;;
+            all|files|db|storage) json=$(echo "$json" | jq --arg v "${ARG_scope}" '.scope = $v') ;;
+            *) error "--scope must be one of: all files db storage"; exit 1 ;;
         esac
     fi
 
@@ -1007,6 +1008,13 @@ _bk_profile_add() {
         && json=$(echo "$json" | jq --argjson v "$(_bk_csv_to_json "${ARG_apps}")" '.apps = $v')
     [[ -n "${ARG_databases:-}" ]] \
         && json=$(echo "$json" | jq --argjson v "$(_bk_csv_to_json "${ARG_databases}")" '.databases = $v')
+    # The buckets of Cipi Storage (cipi storage) a profile keeps: none until named —
+    # a bucket can be many times the size of everything else. --buckets= empties the list.
+    if [[ "${ARG_buckets+set}" == "set" ]]; then
+        local _bkb="${ARG_buckets}"; [[ "$_bkb" == "true" ]] && _bkb=""
+        [[ "$_bkb" =~ ^[a-z0-9.*,-]{0,2000}$ ]] || { error "--buckets is bucket names with commas (a * for several): --buckets=media,docs-*"; exit 1; }
+        json=$(echo "$json" | jq --argjson v "$(_bk_csv_to_json "$_bkb")" '.buckets = $v')
+    fi
     # The two exclusion lists can be emptied again: --exclude-databases= (the
     # flag with nothing after the equals sign). The panel edits a profile by
     # sending every field, an emptied list included.
@@ -1102,6 +1110,9 @@ _bk_profile_add() {
     local scope; scope=$(echo "$json" | jq -r '.scope')
     if [[ "$scope" == "files" ]] && [[ "$(echo "$json" | jq '.apps | length')" -eq 0 ]]; then
         error "--scope=files with an empty --apps list would back up nothing"; exit 1
+    fi
+    if [[ "$scope" == "storage" ]] && [[ "$(echo "$json" | jq '(.buckets // []) | length')" -eq 0 ]]; then
+        error "--scope=storage needs the buckets to keep: --buckets=media (or '*' for every one)"; exit 1
     fi
     if [[ "$scope" == "db" ]] && [[ "$(echo "$json" | jq '.databases | length')" -eq 0 ]]; then
         error "--scope=db with an empty --databases list would back up nothing"; exit 1
@@ -1205,6 +1216,18 @@ _bk_select_apps() {
         [[ -n "$a" ]] || continue
         _bk_glob_match "$a" "$globs" && echo "$a"
     done < <(vault_read apps.json 2>/dev/null | jq -r 'keys[]' 2>/dev/null || true)
+}
+
+# The buckets of Cipi Storage a profile keeps: its patterns, against the buckets there are.
+_bk_select_buckets() {
+    local p="$1" globs b
+    globs=$(_bk_profile_list_field "$p" buckets)
+    [[ -n "$globs" && -f "${CIPI_LIB}/storage.sh" ]] || return 0
+    declare -f storage_bucket_names >/dev/null 2>&1 || source "${CIPI_LIB}/storage.sh"
+    while IFS= read -r b; do
+        [[ -n "$b" ]] || continue
+        _bk_glob_match "$b" "$globs" && echo "$b"
+    done < <(storage_bucket_names 2>/dev/null || true)
 }
 
 # Databases a profile covers, as "<engine>\t<name>" lines.
@@ -1398,7 +1421,13 @@ _bk_run_profile() {
 
     echo -e "\n${BOLD}Backup profile '${p}'${NC} ${DIM}(${scope}, ${ts})${NC}"
 
-    local -a apps=() dbs=()
+    local -a apps=() dbs=() buckets=()
+    if [[ "$scope" == "all" || "$scope" == "storage" ]]; then
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            buckets+=("$line")
+        done < <(_bk_select_buckets "$p")
+    fi
     if [[ "$scope" == "all" || "$scope" == "files" ]]; then
         while IFS= read -r a; do
             [[ -n "$a" ]] || continue
@@ -1427,13 +1456,17 @@ _bk_run_profile() {
             [[ -n "$l" ]] || continue
             echo -e "    ${CYAN}$(echo "$l" | cut -f2)${NC} ${DIM}($(echo "$l" | cut -f1))${NC}"
         done
+        if [[ ${#buckets[@]} -gt 0 ]]; then
+            echo -e "  ${BOLD}Would archive ${#buckets[@]} bucket(s):${NC}"
+            for l in "${buckets[@]}"; do echo -e "    ${CYAN}${l}${NC}"; done
+        fi
         echo -e "  ${BOLD}Destinations:${NC} $(echo "$dests" | paste -sd, -)$([[ "$encrypt" == "true" ]] && echo " (encrypted)")"
         echo ""
         return 0
     fi
 
-    if [[ ${#apps[@]} -eq 0 && ${#dbs[@]} -eq 0 ]]; then
-        warn "Profile '${p}' matched nothing — check its apps/databases patterns"
+    if [[ ${#apps[@]} -eq 0 && ${#dbs[@]} -eq 0 && ${#buckets[@]} -eq 0 ]]; then
+        warn "Profile '${p}' matched nothing — check its apps/databases/buckets patterns"
         _bk_state_set "$p" "warn" "matched nothing" "$started"
         return 0
     fi
@@ -1529,13 +1562,31 @@ _bk_run_profile() {
     done
 
     # ── manifest
+    # The buckets of Cipi Storage: each one as an archive of its objects, with its settings beside them.
+    local bkt bkt_why
+    for bkt in "${buckets[@]:-}"; do
+        [[ -n "$bkt" ]] || continue
+        step "  Bucket: ${bkt}"
+        mkdir -p "${tmp}/storage"
+        if ! bkt_why=$(storage_export_bucket "$bkt" "${tmp}/storage/${bkt}.tar.gz" 2>&1); then
+            error "    export failed: ${bkt_why}"
+            errors="${errors}${errors:+, }bucket:${bkt}"
+            rm -f "${tmp}/storage/${bkt}.tar.gz"
+        elif ! _bk_check_archive "${tmp}/storage/${bkt}.tar.gz"; then
+            error "    archive is unreadable — discarding it rather than storing a corrupt backup"
+            errors="${errors}${errors:+, }bucket:${bkt}"
+            rm -f "${tmp}/storage/${bkt}.tar.gz"
+        fi
+    done
+
     jq -n \
         --arg p "$p" --arg ts "$ts" --arg scope "$scope" \
         --arg host "$(hostname)" --arg ver "${CIPI_VERSION:-unknown}" \
         --argjson enc "$([[ "$encrypt" == "true" ]] && echo true || echo false)" \
         --argjson apps "$(printf '%s\n' "${apps[@]:-}" | jq -R -s 'split("\n")|map(select(length>0))')" \
         --argjson dbs "$(printf '%s\n' "${dbs[@]:-}" | jq -R -s 'split("\n")|map(select(length>0))|map(split("\t")|{engine:.[0],name:.[1]})')" \
-        '{profile:$p, timestamp:$ts, scope:$scope, host:$host, cipi:$ver, encrypted:$enc, apps:$apps, databases:$dbs}' \
+        --argjson bkts "$(printf '%s\n' "${buckets[@]:-}" | jq -R -s 'split("\n")|map(select(length>0))')" \
+        '{profile:$p, timestamp:$ts, scope:$scope, host:$host, cipi:$ver, encrypted:$enc, apps:$apps, databases:$dbs, buckets:$bkts}' \
         > "${tmp}/manifest.json"
 
     # ── encrypt in place (manifest stays readable so a run can be identified)
@@ -2116,7 +2167,7 @@ _bk_status_json() {
             --argjson overdue "$overdue" --argjson running "$is_running" '
             {name: $name, scope: ($prof.scope // "all"), enabled: ($prof.enabled != false),
              cron: ($prof.cron // null), interval_seconds: ($prof.interval_seconds // null),
-             apps: ($prof.apps // []), databases: ($prof.databases // []),
+             apps: ($prof.apps // []), databases: ($prof.databases // []), buckets: ($prof.buckets // []),
              exclude_databases: ($prof.exclude_databases // []), exclude_tables: ($prof.exclude_tables // []),
              destinations: ($prof.destinations // []),
              retention: {keep: ($prof.retention.keep // 0), days: ($prof.retention.days // 0), weeks: ($prof.retention.weeks // 0)},

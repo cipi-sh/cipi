@@ -443,6 +443,21 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi optimizer, \
                                /usr/local/bin/cipi optimizer *, \
                                /usr/local/bin/cipi encryption status --json, \
+                               /usr/local/bin/cipi storage, \
+                               /usr/local/bin/cipi storage --json, \
+                               /usr/local/bin/cipi storage status, \
+                               /usr/local/bin/cipi storage status --json, \
+                               /usr/local/bin/cipi storage install, \
+                               /usr/local/bin/cipi storage bucket *, \
+                               /usr/local/bin/cipi storage key *, \
+                               /usr/local/bin/cipi storage allow *, \
+                               /usr/local/bin/cipi storage deny *, \
+                               /usr/local/bin/cipi storage link *, \
+                               /usr/local/bin/cipi storage unlink *, \
+                               /usr/local/bin/cipi storage lifecycle *, \
+                               /usr/local/bin/cipi storage cors *, \
+                               /usr/local/bin/cipi storage public *, \
+                               /usr/local/bin/cipi storage endpoint *, \
                                /usr/local/bin/cipi mailer, \
                                /usr/local/bin/cipi mailer --json, \
                                /usr/local/bin/cipi mailer status, \

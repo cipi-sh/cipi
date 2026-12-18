@@ -153,6 +153,7 @@ sync_import|Sync|Apps imported
 sync_push|Sync|Apps pushed to remote
 docker_service|Services|Docker service added or removed
 mailer_config|Services|Cipi Mailer installed or removed, a domain added
+storage_config|Services|Cipi Storage installed, a bucket made public, the S3 API put on a domain
 service_restart|Services|Service restarted
 service_start|Services|Service started
 service_stop|Services|Service stopped

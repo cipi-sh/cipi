@@ -136,6 +136,7 @@ class Probe:
         self.count = 0
         self.budget = int(ctx.get("max_requests") or 400)
         self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
         self.tls.check_hostname = False
         self.tls.verify_mode = ssl.CERT_NONE
         self.base = {}
@@ -240,6 +241,7 @@ def chk_tls(c, p, o):
     host, port = p.host, p.ports["https"]
     # 1. The certificate, as a browser checks it.
     ctx = ssl.create_default_context(cafile=c.get("ca_file") or None)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     try:
         with socket.create_connection((p.ip, port), timeout=10) as s:
             with ctx.wrap_socket(s, server_hostname=host) as t:
@@ -267,23 +269,17 @@ def chk_tls(c, p, o):
     except Exception as e:
         o.add("tls.certificate", "transport", "fail", "No TLS handshake on port %d" % port, "high", "%s: %s" % (type(e).__name__, e), "cipi ssl install %s" % c["app"])
         return
-    # 2. Protocols nobody should still accept.
+    # 2. Protocols nobody should still accept. They are offered on purpose, one at a time, by openssl — a handshake
+    # and nothing sent — so that no context of the scanner's own ever allows them.
     old = []
-    for name, ver in (("TLS 1.0", ssl.TLSVersion.TLSv1), ("TLS 1.1", ssl.TLSVersion.TLSv1_1)):
+    addr = ("[%s]:%d" if ":" in p.ip else "%s:%d") % (p.ip, port)
+    for name, flag in (("TLS 1.0", "-tls1"), ("TLS 1.1", "-tls1_1")):
         try:
-            import warnings
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                lc = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                lc.check_hostname = False
-                lc.verify_mode = ssl.CERT_NONE
-                lc.set_ciphers("ALL:@SECLEVEL=0")
-                lc.minimum_version = ver
-                lc.maximum_version = ver
-            with socket.create_connection((p.ip, port), timeout=8) as s:
-                with lc.wrap_socket(s, server_hostname=host):
-                    old.append(name)
-        except (ssl.SSLError, OSError, ValueError):
+            r = subprocess.run(["openssl", "s_client", "-connect", addr, "-servername", host, flag, "-cipher", "ALL:@SECLEVEL=0", "-brief"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            if r.returncode == 0:
+                old.append(name)
+        except (OSError, subprocess.SubprocessError):
             pass
     o.test(bool(old), "tls.protocols", "transport", "medium", "Old TLS versions are accepted (%s)" % ", ".join(old), "Only TLS 1.2 and later are accepted",
            ", ".join(old), "nginx's ssl_protocols should be TLSv1.2 TLSv1.3", "CWE-326")

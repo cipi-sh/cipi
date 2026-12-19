@@ -1355,6 +1355,7 @@ show_help_topic() {
             _help_h "Hardening"
             _help_cmd "cipi ssh port [--json]"          "The port SSH answers on, and a change that waits to be confirmed"
             _help_cmd "cipi ssh port <n>"               "Move SSH: old and new both answer until confirmed; back by itself after 10 minutes  ${DIM}[--minutes=10] [--now]${NC}"
+            _help_cmd "cipi ssh port move <n>"          "The same two-step move, and only that: one port, no --now (what the panel runs)"
             _help_cmd "cipi ssh port confirm"           "From a session that came in through the new port: the old one is closed  ${DIM}[--force]${NC}"
             _help_cmd "cipi ssh port revert"            "Give the change up"
             _help_cmd "cipi ssh hardening [--json]"     "The level — high or low — and what sshd applies"

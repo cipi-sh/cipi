@@ -5,6 +5,11 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 6.0.0: the SSH port is moved from the panel with `ssh port move *` — the
+# two-step change and nothing else (move takes one port: never --now, never
+# --minutes). sudo-rs, the sudo of Ubuntu 25.10+, matches no wildcard inside
+# arguments but a bare final '*': a [0-9] there is a line that never matches.
+#
 # 6.0.0 adds the PHP settings (`ini list`, `ini keys --json`, `ini set`,
 # `ini unset`): the server's and each app's, for the panel's PHP pages. What
 # may be written is the catalog of lib/ini.sh and nothing else — open_basedir,
@@ -535,9 +540,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi ssh add *, \
                                /usr/local/bin/cipi ssh remove *, \
                                /usr/local/bin/cipi ssh port --json, \
-                               /usr/local/bin/cipi ssh port 22, \
-                               /usr/local/bin/cipi ssh port [0-9][0-9][0-9][0-9], \
-                               /usr/local/bin/cipi ssh port [0-9][0-9][0-9][0-9][0-9], \
+                               /usr/local/bin/cipi ssh port move *, \
                                /usr/local/bin/cipi ssh port confirm --force, \
                                /usr/local/bin/cipi ssh port revert, \
                                /usr/local/bin/cipi service list, \

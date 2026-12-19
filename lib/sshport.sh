@@ -10,6 +10,11 @@
 #   cipi ssh port revert             give the change up: back to the port of before
 #   cipi ssh port <n> --now          in one step, nobody to confirm (the installer, a
 #                                    console): the old port is closed at once
+#   cipi ssh port move <n>           the two-step move and nothing else: one port, no
+#                                    --now, no --minutes. What the panel runs: its
+#                                    sudoers line can end in a bare '*' (sudo-rs, the
+#                                    sudo of Ubuntu 25.10+, allows no other wildcard)
+#                                    and still never reach the one-step move
 #
 # 22 is the default and stays so until asked (SSH_PORT=<n> at install).
 #
@@ -296,7 +301,11 @@ ssh_port_command() {
         status|--json|"") [[ "$sub" == status ]] && shift || true; _sshp_status "$@" ;;
         confirm) shift; _sshp_confirm "$@" ;;
         revert|cancel) shift; _sshp_revert "$@" ;;
+        move)
+            shift
+            [[ $# -eq 1 && "$1" =~ ^[0-9]{2,5}$ ]] || { error "Use: cipi ssh port move <port> — the port alone (22, or 1024 to 65535); a change in one step is cipi ssh port <port> --now"; exit 1; }
+            _sshp_change "$1" ;;
         [0-9]*) shift; _sshp_change "$sub" "$@" ;;
-        *) error "Use: cipi ssh port [--json] | <port> [--now] [--minutes=10] | confirm [--force] | revert"; exit 1 ;;
+        *) error "Use: cipi ssh port [--json] | <port> [--now] [--minutes=10] | move <port> | confirm [--force] | revert"; exit 1 ;;
     esac
 }

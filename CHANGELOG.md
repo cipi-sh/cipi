@@ -47,7 +47,7 @@ All notable changes to Cipi are documented in this file.
 
 #### SSH port (lib/sshport.sh)
 
-- **`cipi ssh port [--json] | <n> [--minutes=10] | confirm | revert | <n> --now`**, and **`SSH_PORT=<n>`** for the installer. 22 stays the default. sshd answers the old port and the new one until the change is confirmed from a session that came in through the new one; unconfirmed, it goes back by itself. At the confirmation the old port is closed in sshd, the firewall, fail2ban and the Cloudflare tunnel's SSH hostname.
+- **`cipi ssh port [--json] | <n> [--minutes=10] | move <n> | confirm | revert | <n> --now`**, and **`SSH_PORT=<n>`** for the installer. `move <n>` is the two-step change and nothing else (one port: no `--now`, no `--minutes`) — what the panel runs. 22 stays the default. sshd answers the old port and the new one until the change is confirmed from a session that came in through the new one; unconfirmed, it goes back by itself. At the confirmation the old port is closed in sshd, the firewall, fail2ban and the Cloudflare tunnel's SSH hostname.
 - The panel: the two steps only — never `--now`.
 
 #### The visitor's address behind anything (lib/realip.sh)
@@ -132,7 +132,7 @@ All notable changes to Cipi are documented in this file.
 
 ### Changed
 
-- **The panel API's whitelist** (`www-data` sudoers, lib/cipi-api-sudoers.sh) has the new commands, each as far as a panel should reach. Not in it: `cipi encryption` beyond its status, `cipi waf uninstall`, `cipi ini reset`, `cipi ssh port <n> --now`, where the logs are forwarded, a Docker image that is not a preset, `cipi db pitr off --purge`.
+- **The panel API's whitelist** (`www-data` sudoers, lib/cipi-api-sudoers.sh) has the new commands, each as far as a panel should reach, written for sudo-rs (Ubuntu 25.10+) too: no wildcard in an argument but a bare final `*`. Not in it: `cipi encryption` beyond its status, `cipi waf uninstall`, `cipi ini reset`, `cipi ssh port <n> --now`, where the logs are forwarded, a Docker image that is not a preset, `cipi db pitr off --purge`.
 - **Deleting an app** also removes its analytics, its Security Scanner data and its WordPress snapshots, takes it out of log forwarding, and leaves its Docker services running without its name.
 - **nginx stays.** Caddy was weighed against it for this release: its automatic TLS is what Cipi already does with certbot, and everything above — the page cache, Shield's maps, the WAF's verdict request, the Optimizer, the balancer's TCP — is written for nginx. Nothing to gain that would pay for moving every app.
 

@@ -145,12 +145,24 @@ o=$(sp 22 --now); [[ "$o" == *"SSH answers port 22 — port 22822 is closed"* ]]
     && pass "--now: in one step, back to 22 — firewall, and fail2ban's own file is gone (22 is its default)" || fail "now: $o / $(rules) / $(spj --json)"
 grep -q 'service: ssh://127.0.0.1:22$' "$S/cf/config.yml" && pass "and the tunnel follows" || fail "tunnel back"
 
+echo "--- move: what the panel runs (the two-step change, and only that)"
+for bad in '22622 --now' '22622 --minutes=5' '22622 23722' 'abc' ''; do
+    # shellcheck disable=SC2086
+    o=$(sp move $bad); [[ "$o" == *"Use: cipi ssh port move <port>"* ]] || fail "move ${bad}: taken: $o"
+done; jq -e '.port == 22 and .pending == null' <<< "$(spj --json)" >/dev/null && pass "move with --now, --minutes, two ports, no port or not a number: refused, nothing changed" || fail "move refusals changed something"
+o=$(sp move 99); [[ "$o" == *"A port for SSH is 22, or 1024 to 65535"* ]] && pass "move to a port under 1024: refused as any change is" || fail "move 99: $o"
+o=$(sp move 22622); jq -e '.port == 22 and .ports == [22, 22622] and .pending.port == 22622' <<< "$(spj --json)" >/dev/null && pass "move 22622: the two-step change — both ports answer, waiting to be confirmed" || fail "move: $o / $(spj --json)"
+sp revert >/dev/null; jq -e '.port == 22 and .ports == [22] and .pending == null' <<< "$(spj --json)" >/dev/null && pass "and revert gives it up" || fail "move revert: $(spj --json)"
+
 echo "--- everywhere else"
 grep -q 'port)   source "${CIPI_LIB}/sshport.sh"; ssh_port_command' "${LIB}/ssh.sh" && pass "cipi ssh port is a command" || fail "dispatcher"
 grep -q 'service: ssh://127.0.0.1:%s' "${LIB}/zt.sh" && grep -q '_zt_ssh_ports()' "${LIB}/zt.sh" && ! grep -q 'ufw allow 22/tcp\|ufw delete allow 22' "${LIB}/zt.sh" && pass "Zero Trust: the tunnel and the SSH lock use sshd's port, not 22" || fail "zt.sh"
-for e in 'ssh port --json' 'ssh port 22' 'ssh port \[0-9\]\[0-9\]\[0-9\]\[0-9\]' 'ssh port confirm --force' 'ssh port revert'; do grep -q "/usr/local/bin/cipi ${e}, " "${LIB}/cipi-api-sudoers.sh" || fail "panel may not run: ${e}"; done
-! grep -q 'cipi ssh port \*\|ssh port .*--now' "${LIB}/cipi-api-sudoers.sh" && pass "the panel may start, confirm and give up a change — never in one step (--now), no wildcard" || fail "sudoers too wide"
-grep -q '_help_cmd "cipi ssh port <n>"' "${ROOT}/cipi" && grep -q 'port) sub="confirm revert' "${LIB}/completion.sh" && pass "help and completion" || fail "help"
+for e in 'ssh port --json' 'ssh port move \*' 'ssh port confirm --force' 'ssh port revert'; do grep -q "/usr/local/bin/cipi ${e}, " "${LIB}/cipi-api-sudoers.sh" || fail "panel may not run: ${e}"; done
+! grep -q 'cipi ssh port \*\|cipi ssh port [0-9\[]\|ssh port .*--now' "${LIB}/cipi-api-sudoers.sh" && pass "the panel may start (move), confirm and give up a change — never in one step (--now), no wildcard but move's" || fail "sudoers too wide"
+# sudo-rs (Ubuntu 25.10+) matches no wildcard in arguments but a bare '*' at the end: a [0-9] or a ? there is a line that never matches.
+! grep -E '^ +/usr/local/bin/cipi|NOPASSWD: /usr/local/bin/cipi' "${LIB}/cipi-api-sudoers.sh" | grep -E '/usr/local/bin/cipi' | sed -E 's/, \\$//; s/ \*$//' | grep -qE '[][?*]' \
+    && pass "the whole whitelist: no [ ], ? or * in an argument but a final bare * (sudo-rs)" || fail "sudoers: a wildcard sudo-rs never matches: $(grep -E '/usr/local/bin/cipi' "${LIB}/cipi-api-sudoers.sh" | sed -E 's/, \\$//; s/ \*$//' | grep -E '[][?*]' | head -3)"
+grep -q '_help_cmd "cipi ssh port <n>"' "${ROOT}/cipi" && grep -q 'port) sub="move confirm revert' "${LIB}/completion.sh" && pass "help and completion" || fail "help"
 grep -q '^SSH_PORT="${SSH_PORT:-22}"' "${ROOT}/setup.sh" && grep -q 'ufw allow "${SSH_PORT:-22}/tcp"' "${ROOT}/setup.sh" && grep -q '00-cipi-port.conf' "${ROOT}/setup.sh" && grep -q 'cipi-ssh-port.conf' "${ROOT}/setup.sh" && grep -q 'echo " -p ${SSH_PORT}"' "${ROOT}/setup.sh" \
     && pass "the installer: SSH_PORT= (22 by default) — sshd, the firewall, fail2ban, and the login line it prints" || fail "setup.sh"
 chunk=$(sed -n '/^SSH_PORT="\${SSH_PORT:-22}"/,/^fi$/p' "${ROOT}/setup.sh")

@@ -135,10 +135,13 @@ class Probe:
         self.scheme = "https" if ctx.get("ssl") else "http"
         self.count = 0
         self.budget = int(ctx.get("max_requests") or 400)
-        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.tls.check_hostname = False
-        self.tls.verify_mode = ssl.CERT_NONE
+        # TLS 1.2 at least on the probe's own connections (an old TLS is found by openssl, below).
+        # Set on the context before it is kept, where a reader of the code sees it too.
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.check_hostname = False
+        tls.verify_mode = ssl.CERT_NONE
+        self.tls = tls
         self.base = {}
 
     def request(self, path, method="GET", headers=None, scheme=None, limit=300000, timeout=10):

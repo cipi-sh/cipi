@@ -2554,6 +2554,10 @@ _bk_fetch() {
     echo -e "    ${CYAN}cipi db restore <name> ${dest}/databases/<engine>/<name>.sql.gz${NC}"
     echo -e "  ${BOLD}Inspect application files${NC}"
     echo -e "    ${CYAN}tar -tzf ${dest}/apps/<app>/files.tar.gz${NC}"
+    if [[ -d "${dest}/storage" ]]; then
+        echo -e "  ${BOLD}Put a bucket of Cipi Storage back${NC}  ${DIM}(its objects and settings)${NC}"
+        echo -e "    ${CYAN}cipi storage import <bucket> ${dest}/storage/<bucket>.tar.gz${NC}"
+    fi
     echo ""
     warn "This directory holds decrypted data — delete it when you are done."
     echo ""

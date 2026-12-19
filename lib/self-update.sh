@@ -422,12 +422,28 @@ selfupdate_command() {
     for pyf in cipi-serverless.py cipi-lambda-proxy.py; do
         [[ -f "${tmp}/lib/${pyf}" ]] && install -o root -g root -m 600 "${tmp}/lib/${pyf}" "/opt/cipi/lib/${pyf}"
     done
+    for pyf in cipi-balancer.py cipi-traffic.py cipi-optimizer.py cipi-analytics.py cipi-secscan.py cipi-slowlog.py cipi-mailer.py; do
+        [[ -f "${tmp}/lib/${pyf}" ]] && install -o root -g root -m 600 "${tmp}/lib/${pyf}" "/opt/cipi/lib/${pyf}"
+    done
     if [[ -f /usr/local/lib/cipi-lambda/proxy.py && -f /opt/cipi/lib/cipi-lambda-proxy.py ]] \
         && ! cmp -s /opt/cipi/lib/cipi-lambda-proxy.py /usr/local/lib/cipi-lambda/proxy.py; then
         install -o root -g root -m 644 /opt/cipi/lib/cipi-lambda-proxy.py /usr/local/lib/cipi-lambda/proxy.py \
             && { systemctl try-restart cipi-lambda-proxy.service >/dev/null 2>&1 || true; }
     fi
+    # Cipi Mailer's limits run a copy of their own too (Postfix runs it as another user).
+    if [[ -f /usr/local/lib/cipi-mailer/cipi-mailer.py && -f /opt/cipi/lib/cipi-mailer.py ]] \
+        && ! cmp -s /opt/cipi/lib/cipi-mailer.py /usr/local/lib/cipi-mailer/cipi-mailer.py; then
+        install -o root -g root -m 644 /opt/cipi/lib/cipi-mailer.py /usr/local/lib/cipi-mailer/cipi-mailer.py || true
+    fi
     [[ -d "${tmp}/lib/deployer" ]] && cp -r "${tmp}/lib/deployer" /opt/cipi/lib/
+    # The Optimizer's engine (nginx reads it with its configuration): root's, readable.
+    if [[ -d "${tmp}/lib/optimizer" ]]; then
+        rm -rf /opt/cipi/lib/optimizer && cp -r "${tmp}/lib/optimizer" /opt/cipi/lib/ && chown -R root:root /opt/cipi/lib/optimizer && chmod 755 /opt/cipi/lib/optimizer && chmod 644 /opt/cipi/lib/optimizer/*.js
+    fi
+    # The WAF's source (cipi waf install builds it): replaced whole, root's only.
+    if [[ -d "${tmp}/lib/waf" ]]; then
+        rm -rf /opt/cipi/lib/waf && cp -r "${tmp}/lib/waf" /opt/cipi/lib/ && chown -R root:root /opt/cipi/lib/waf && chmod -R go-w /opt/cipi/lib/waf
+    fi
     [[ -f "${tmp}/lib/cipi-worker.sh" ]] && cp "${tmp}/lib/cipi-worker.sh" /usr/local/bin/cipi-worker && chmod 700 /usr/local/bin/cipi-worker
     [[ -f "${tmp}/lib/cipi-cron-notify.sh" ]] && cp "${tmp}/lib/cipi-cron-notify.sh" /usr/local/bin/cipi-cron-notify && chmod 700 /usr/local/bin/cipi-cron-notify
     [[ -f "${tmp}/lib/cipi-auth-notify.sh" ]] && cp "${tmp}/lib/cipi-auth-notify.sh" /usr/local/bin/cipi-auth-notify && chmod 700 /usr/local/bin/cipi-auth-notify

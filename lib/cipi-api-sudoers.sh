@@ -5,6 +5,17 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 6.0.0: the SSH port is moved from the panel with `ssh port move *` — the
+# two-step change and nothing else (move takes one port: never --now, never
+# --minutes). sudo-rs, the sudo of Ubuntu 25.10+, matches no wildcard inside
+# arguments but a bare final '*': a [0-9] there is a line that never matches.
+#
+# 6.0.0 adds the PHP settings (`ini list`, `ini keys --json`, `ini set`,
+# `ini unset`): the server's and each app's, for the panel's PHP pages. What
+# may be written is the catalog of lib/ini.sh and nothing else — open_basedir,
+# auto_prepend_file, extension and the like are refused by the command, for
+# root too. `ini reset` and `ini disable remove` stay the server's: not here.
+#
 # 5.34.0 also adds `db uninstall` (a database server replaced, MariaDB ⇄
 # MySQL, or removed: `--plan --json` says what it would find; the panel asks
 # first and passes --yes, and --force only when the person was shown the apps
@@ -250,6 +261,11 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi serverless eject *, \
                                /usr/local/bin/cipi ini disable list *, \
                                /usr/local/bin/cipi ini disable add *, \
+                               /usr/local/bin/cipi ini list, \
+                               /usr/local/bin/cipi ini list *, \
+                               /usr/local/bin/cipi ini keys --json, \
+                               /usr/local/bin/cipi ini set *, \
+                               /usr/local/bin/cipi ini unset *, \
                                /usr/local/bin/cipi app logs read *, \
                                /usr/local/bin/cipi app env *, \
                                /usr/local/bin/cipi app artisan *, \
@@ -312,6 +328,15 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi nginx reset *, \
                                /usr/local/bin/cipi nginx real-ip status --json, \
                                /usr/local/bin/cipi nginx real-ip cloudflare, \
+                               /usr/local/bin/cipi nginx real-ip sources --json, \
+                               /usr/local/bin/cipi nginx real-ip proxy *, \
+                               /usr/local/bin/cipi nginx real-ip tunnel, \
+                               /usr/local/bin/cipi nginx real-ip tunnel *, \
+                               /usr/local/bin/cipi nginx real-ip fastly, \
+                               /usr/local/bin/cipi nginx real-ip bunny, \
+                               /usr/local/bin/cipi nginx real-ip cloudfront, \
+                               /usr/local/bin/cipi nginx real-ip url *, \
+                               /usr/local/bin/cipi nginx real-ip proxy-protocol *, \
                                /usr/local/bin/cipi nginx real-ip refresh, \
                                /usr/local/bin/cipi nginx real-ip off --yes, \
                                /usr/local/bin/cipi nginx real-ip lock --yes, \
@@ -347,6 +372,19 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi ssl dns *, \
                                /usr/local/bin/cipi ssl trust *, \
                                /usr/local/bin/cipi ssl acme *, \
+                               /usr/local/bin/cipi db pitr, \
+                               /usr/local/bin/cipi db pitr --json, \
+                               /usr/local/bin/cipi db pitr status, \
+                               /usr/local/bin/cipi db pitr status --json, \
+                               /usr/local/bin/cipi db pitr on *, \
+                               /usr/local/bin/cipi db pitr off, \
+                               /usr/local/bin/cipi db pitr off --restart, \
+                               /usr/local/bin/cipi db pitr base, \
+                               /usr/local/bin/cipi db pitr base *, \
+                               /usr/local/bin/cipi db pitr points *, \
+                               /usr/local/bin/cipi db pitr recover *, \
+                               /usr/local/bin/cipi db slowlog, \
+                               /usr/local/bin/cipi db slowlog *, \
                                /usr/local/bin/cipi db list, \
                                /usr/local/bin/cipi db list *, \
                                /usr/local/bin/cipi db engines, \
@@ -407,6 +445,97 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi frankenphp restart *, \
                                /usr/local/bin/cipi cache, \
                                /usr/local/bin/cipi cache *, \
+                               /usr/local/bin/cipi optimizer, \
+                               /usr/local/bin/cipi optimizer *, \
+                               /usr/local/bin/cipi encryption status --json, \
+                               /usr/local/bin/cipi storage, \
+                               /usr/local/bin/cipi storage --json, \
+                               /usr/local/bin/cipi storage status, \
+                               /usr/local/bin/cipi storage status --json, \
+                               /usr/local/bin/cipi storage install, \
+                               /usr/local/bin/cipi storage bucket *, \
+                               /usr/local/bin/cipi storage key *, \
+                               /usr/local/bin/cipi storage allow *, \
+                               /usr/local/bin/cipi storage deny *, \
+                               /usr/local/bin/cipi storage link *, \
+                               /usr/local/bin/cipi storage unlink *, \
+                               /usr/local/bin/cipi storage lifecycle *, \
+                               /usr/local/bin/cipi storage cors *, \
+                               /usr/local/bin/cipi storage public *, \
+                               /usr/local/bin/cipi storage endpoint *, \
+                               /usr/local/bin/cipi mailer, \
+                               /usr/local/bin/cipi mailer --json, \
+                               /usr/local/bin/cipi mailer status, \
+                               /usr/local/bin/cipi mailer status --json, \
+                               /usr/local/bin/cipi mailer check, \
+                               /usr/local/bin/cipi mailer check *, \
+                               /usr/local/bin/cipi mailer install *, \
+                               /usr/local/bin/cipi mailer port *, \
+                               /usr/local/bin/cipi mailer access *, \
+                               /usr/local/bin/cipi mailer domain *, \
+                               /usr/local/bin/cipi mailer user *, \
+                               /usr/local/bin/cipi mailer relay *, \
+                               /usr/local/bin/cipi mailer test *, \
+                               /usr/local/bin/cipi mailer queue, \
+                               /usr/local/bin/cipi mailer queue *, \
+                               /usr/local/bin/cipi mailer log, \
+                               /usr/local/bin/cipi mailer log *, \
+                               /usr/local/bin/cipi mailer tls, \
+                               /usr/local/bin/cipi mailer on, \
+                               /usr/local/bin/cipi mailer off, \
+                               /usr/local/bin/cipi docker, \
+                               /usr/local/bin/cipi docker --json, \
+                               /usr/local/bin/cipi docker status, \
+                               /usr/local/bin/cipi docker status --json, \
+                               /usr/local/bin/cipi docker list, \
+                               /usr/local/bin/cipi docker list --json, \
+                               /usr/local/bin/cipi docker presets, \
+                               /usr/local/bin/cipi docker presets --json, \
+                               /usr/local/bin/cipi docker install, \
+                               /usr/local/bin/cipi docker add *, \
+                               /usr/local/bin/cipi docker stage *, \
+                               /usr/local/bin/cipi docker key *, \
+                               /usr/local/bin/cipi docker login *, \
+                               /usr/local/bin/cipi docker logout *, \
+                               /usr/local/bin/cipi docker registries, \
+                               /usr/local/bin/cipi docker registries --json, \
+                               /usr/local/bin/cipi docker show *, \
+                               /usr/local/bin/cipi docker start *, \
+                               /usr/local/bin/cipi docker stop *, \
+                               /usr/local/bin/cipi docker restart *, \
+                               /usr/local/bin/cipi docker logs *, \
+                               /usr/local/bin/cipi docker pull *, \
+                               /usr/local/bin/cipi docker remove *, \
+                               /usr/local/bin/cipi wp, \
+                               /usr/local/bin/cipi wp *, \
+                               /usr/local/bin/cipi logs forward, \
+                               /usr/local/bin/cipi logs forward --json, \
+                               /usr/local/bin/cipi logs forward status, \
+                               /usr/local/bin/cipi logs forward status --json, \
+                               /usr/local/bin/cipi logs forward test, \
+                               /usr/local/bin/cipi logs forward test --json, \
+                               /usr/local/bin/cipi secscan, \
+                               /usr/local/bin/cipi secscan *, \
+                               /usr/local/bin/cipi analytics, \
+                               /usr/local/bin/cipi analytics *, \
+                               /usr/local/bin/cipi traffic, \
+                               /usr/local/bin/cipi traffic *, \
+                               /usr/local/bin/cipi swap status --json, \
+                               /usr/local/bin/cipi swap resize *, \
+                               /usr/local/bin/cipi swap on, \
+                               /usr/local/bin/cipi swap off, \
+                               /usr/local/bin/cipi swap swappiness *, \
+                               /usr/local/bin/cipi balancer, \
+                               /usr/local/bin/cipi balancer *, \
+                               /usr/local/bin/cipi shield, \
+                               /usr/local/bin/cipi shield *, \
+                               /usr/local/bin/cipi waf status, \
+                               /usr/local/bin/cipi waf status --json, \
+                               /usr/local/bin/cipi waf install, \
+                               /usr/local/bin/cipi waf upgrade, \
+                               /usr/local/bin/cipi waf restart, \
+                               /usr/local/bin/cipi waf failure open, \
+                               /usr/local/bin/cipi waf failure closed, \
                                /usr/local/bin/cipi valkey list --json, \
                                /usr/local/bin/cipi valkey isolate *, \
                                /usr/local/bin/cipi valkey share *, \
@@ -416,6 +545,10 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi ssh list *, \
                                /usr/local/bin/cipi ssh add *, \
                                /usr/local/bin/cipi ssh remove *, \
+                               /usr/local/bin/cipi ssh port --json, \
+                               /usr/local/bin/cipi ssh port move *, \
+                               /usr/local/bin/cipi ssh port confirm --force, \
+                               /usr/local/bin/cipi ssh port revert, \
                                /usr/local/bin/cipi service list, \
                                /usr/local/bin/cipi service list *, \
                                /usr/local/bin/cipi service restart *, \

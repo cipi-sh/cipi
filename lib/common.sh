@@ -422,7 +422,76 @@ nginx_vhost_apply_tls() {   # <vhost> <cert> <key> <redirect|plain> [log dir]
     mv -f "$tmp" "$f" || return 1
     # HTTP/3 is on (cipi nginx http3): the vhost just written answers it too.
     if nginx_http3_enabled; then nginx_vhost_http3 "$f" on || true; fi
+    # And the PROXY protocol's port (cipi nginx real-ip proxy-protocol).
+    if nginx_pp_enabled; then nginx_vhost_pp "$f" on || true; fi
     return 0
+}
+
+# ── Request times in the apps' access logs (cipi traffic timing, lib/traffic.sh) ──
+# One setting for the server: a log format that is nginx's usual line with
+# rt= and urt= at its end, named on the access_log line of every app's
+# vhost. One function writes it, at the command and at every rewrite of a
+# vhost; the line is touched only when it is the one Cipi writes.
+[[ -z "${CIPI_NGINX_TIMING_CONF:-}" ]] && readonly CIPI_NGINX_TIMING_CONF="${TRAFFIC_CONF:-/etc/nginx/conf.d/cipi-traffic.conf}"
+nginx_timing_enabled() { [[ -f "$CIPI_NGINX_TIMING_CONF" ]]; }
+nginx_vhost_timing() {   # <vhost> on|off — 0 = the file is as asked, 1 = not read or not written
+    local f="$1" want="$2" tmp
+    [[ -f "$f" ]] || return 1
+    [[ "$want" == "on" || "$want" == "off" ]] || return 1
+    tmp="${f}.cipi-timing"
+    # Off first, so that "on" twice is "on" once.
+    if [[ "$want" == on ]]; then
+        sed -E -e 's#^([[:space:]]*access_log [^ ;]+/nginx-access\.log) cipi_timed;$#\1;#' \
+               -e 's#^([[:space:]]*access_log [^ ;]+/nginx-access\.log);$#\1 cipi_timed;#' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    else
+        sed -E -e 's#^([[:space:]]*access_log [^ ;]+/nginx-access\.log) cipi_timed;$#\1;#' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    fi
+    [[ -s "$tmp" ]] || { rm -f "$tmp"; return 1; }
+    if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 0; fi
+    chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$f"
+}
+
+# ── The PROXY protocol's port (cipi nginx real-ip proxy-protocol, lib/realip.sh) ──
+# A tunnel or a balancer that forwards the TCP connection as it is says who
+# the visitor is in the PROXY protocol's first bytes. A listener that expects
+# them refuses a connection without them, so they get a port of their own:
+# every server block Cipi puts on :443 also listens there. One function
+# writes the two lines, at the command and at every rewrite of a vhost.
+[[ -z "${CIPI_NGINX_PP_FILE:-}" ]] && readonly CIPI_NGINX_PP_FILE="/etc/nginx/cipi-proxy-protocol.port"
+nginx_pp_port() {
+    local p; p=$(cat "$CIPI_NGINX_PP_FILE" 2>/dev/null || true)
+    [[ "$p" =~ ^[0-9]{2,5}$ ]] && echo "$p"
+    return 0
+}
+nginx_pp_enabled() { [[ -n "$(nginx_pp_port)" ]]; }
+
+# The lines of a vhost: put in (on) or taken out (off). Only the blocks Cipi
+# put on :443 are touched, as nginx_vhost_http3 does. Run again, the same file.
+#   0 = the file is as asked, changed or not   1 = not read, or not written
+nginx_vhost_pp() {   # <vhost> on|off
+    local f="$1" want="$2" tmp port
+    [[ -f "$f" ]] || return 1
+    [[ "$want" == "on" || "$want" == "off" ]] || return 1
+    port=$(nginx_pp_port)
+    [[ "$want" == "off" || -n "$port" ]] || return 1
+    tmp="${f}.cipi-pp"
+    awk -v want="$want" -v port="$port" '
+        function ours(s) { return (s ~ /^    listen (\[::\]:)?[0-9]+ ssl proxy_protocol;$/) }
+        { if (!ours($0)) line[++n] = $0 }
+        END {
+            for (i = 1; i <= n; i++) {
+                print line[i]
+                if (want == "on" && i > 1 && line[i] == "    listen [::]:443 ssl;" && line[i - 1] == "    listen 443 ssl;") {
+                    print "    listen " port " ssl proxy_protocol;"
+                    print "    listen [::]:" port " ssl proxy_protocol;"
+                }
+            }
+        }' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    [[ -s "$tmp" ]] || { rm -f "$tmp"; return 1; }
+    if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 0; fi
+    chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$f"
 }
 
 # ── HTTP/2 and HTTP/3 (cipi nginx http2|http3, lib/nginx.sh) ──────
@@ -1335,6 +1404,12 @@ domain_is_used_by_other_app() {
         select(.value.domain == $d or ((.value.aliases // []) | index($d) != null)) |
         .key
     ' 2>/dev/null | head -1)
+    [[ -n "$DOMAIN_USED_BY_APP" ]] && return 0
+    # A balancer answers its names the way an app does (cipi balancer, lib/balancer.sh).
+    if [[ -f "${CIPI_CONFIG}/balancers.json" ]]; then
+        DOMAIN_USED_BY_APP=$(vault_read balancers.json 2>/dev/null | jq -r --arg d "$dom" '
+            to_entries[] | select(.value.domain == $d or ((.value.aliases // []) | index($d) != null)) | "\(.key) (a balancer)"' 2>/dev/null | head -1)
+    fi
     [[ -n "$DOMAIN_USED_BY_APP" ]]
 }
 

@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp docker mailer storage swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -346,6 +346,292 @@ show_help_topic() {
             echo ""
             ;;
 
+        traffic)
+            _help_topic_header "Traffic: what nginx served for each app"
+            echo ""
+            _help_cmd "cipi traffic [list]"                    "Every app: requests, bandwidth, addresses, errors, bots  ${DIM}[--range=24h] [--json]${NC}"
+            _help_cmd "cipi traffic <app>"                     "Statuses, the most asked and heaviest addresses, 404s, 5xx, clients, a timeline  ${DIM}[--range=1h|6h|12h|24h|7d|30d] [--top=10] [--json]${NC}"
+            _help_cmd "cipi traffic timing on|off"             "The time each request took, in every app's access log — the slow pages show from then on  ${DIM}[status] [--json]${NC}"
+            echo ""
+            _help_note "Read from the access log nginx already writes for each app, and its rotated copies. Nothing is installed, sent or kept elsewhere. Addresses are counted without query strings."
+            _help_note "timing adds two fields at the end of the usual line (rt=, urt=): what reads those logs still finds what it looked for."
+            echo ""
+            ;;
+
+        secscan)
+            _help_topic_header "Security Scanner: each app tested as an attacker would, and as only its host can"
+            echo ""
+            _help_cmd "cipi secscan [list] [--json]"              "Every app: on or off, profile, when it scans, grade, open issues"
+            _help_cmd "cipi secscan <app> on"                     "Turn it on, install the engines  ${DIM}[--profile=standard] [--schedule=weekly|daily|monthly|off] [--at=HH:MM] [--day=] [--notify=issues|always|off] [--min-severity=low] [--engines=all|standard|none]${NC}"
+            _help_cmd "cipi secscan <app> off"                    "No more scans (reports and issues stay)  ${DIM}[--purge]${NC}"
+            _help_cmd "cipi secscan <app> set key=value…"         "profile, schedule, at, day, notify, min_severity, errors (on|off)"
+            _help_cmd "cipi secscan <app> scan"                   "Scan now  ${DIM}[--profile=quick|standard|deep|pentest] [--notify] [--yes] [--json]${NC}"
+            _help_cmd "cipi secscan <app> [status]"               "Last scan, grade, open issues, when the next one runs  ${DIM}[--json]${NC}"
+            _help_cmd "cipi secscan <app> issues"                 "The register  ${DIM}[--status=active|open|ack|fixed|false_positive|all] [--severity=] [--json]${NC}"
+            _help_cmd "cipi secscan <app> issue <code>"           "One issue — then ack, fixed, false-positive, reopen  ${DIM}[--note='…'] [--json]${NC}"
+            _help_cmd "cipi secscan <app> report [<id>]"          "The last report, or one by id  ${DIM}[--format=text|json|md|html]${NC}"
+            _help_cmd "cipi secscan <app> reports"                "Every report kept  ${DIM}[--json]${NC}"
+            _help_cmd "cipi secscan <app> errors"                 "The app's own errors, read from its logs every 5 minutes: one issue per error  ${DIM}[--status=] [--json]${NC}"
+            _help_cmd "cipi secscan tools [install|update]"       "The engines: Trivy, Gitleaks, Nuclei, WPScan, Nikto, Semgrep, ZAP  ${DIM}[--engines=all|standard] [--json]${NC}"
+            _help_cmd "cipi secscan wpscan-token"                 "WPScan's API token, on standard input: with it WPScan lists known vulnerabilities  ${DIM}[--clear]${NC}"
+            echo ""
+            _help_note "Profiles — quick: Cipi's own checks (seconds). standard: + Trivy, Gitleaks, Nuclei, WPScan on WordPress. deep: + Nikto, Semgrep."
+            _help_note "pentest: + OWASP ZAP's active scan. It submits the app's forms on the live app: by hand, with --yes, never scheduled."
+            _help_note "Cipi's own checks follow the type of the app: Laravel, Symfony, WordPress, PHP, Node, Rust, Go."
+            _help_note "A scan reaches this server only: 127.0.0.1 with the app's domain. No option names another target."
+            _help_note "Issues keep their state across scans: what is no longer found becomes fixed; what was fixed and comes back is open again."
+            _help_note "errors=on (the default): Laravel's, Symfony's and WordPress' logs, nginx's error log, a Node, Rust or Go app's process log. A notification when an error is new, or back after a week without it; not part of the grade."
+            _help_note "cipi scan is something else: the nightly malware scan of the uploads and the integrity of the release."
+            echo ""
+            ;;
+
+        storage)
+            _help_topic_header "Cipi Storage: S3 object storage beside the apps, shared between them"
+            echo ""
+            _help_cmd "cipi storage [status]"                   "Installed? its buckets, what each holds, who reaches it  ${DIM}[--json]${NC}"
+            _help_cmd "cipi storage install"                    "Garage, one node, S3 on 127.0.0.1:3900  ${DIM}[--data=/var/lib/cipi/storage]${NC}"
+            _help_cmd "cipi storage bucket create <name>"       "A bucket  ${DIM}[--quota=5G] [--max-objects=N] · show · quota · delete · list${NC}"
+            _help_cmd "cipi storage link <bucket> <app>"        "The app gets a key of its own on the bucket, and AWS_* in its .env  ${DIM}[--scope=read|write|read-write] [--no-env] · unlink${NC}"
+            _help_cmd "cipi storage key create <name>"          "A key for something that is not an app of this server  ${DIM}· show [--secret] · delete · list${NC}"
+            _help_cmd "cipi storage allow <bucket> <key>"       "What a key may do on a bucket  ${DIM}[--scope=read|write|read-write|full] · deny${NC}"
+            _help_cmd "cipi storage lifecycle <bucket>"         "Delete objects after days, clean unfinished uploads  ${DIM}[--expire-days=N [--prefix=tmp/]] [--abort-days=N] · off${NC}"
+            _help_cmd "cipi storage cors <bucket> <origin>…"    "Let a browser upload straight from those pages  ${DIM}· off${NC}"
+            _help_cmd "cipi storage public <bucket> on"         "Read by anyone, as a site on a domain  ${DIM}--domain=media.example.com · off${NC}"
+            _help_cmd "cipi storage endpoint <domain>"          "The S3 API on a domain with HTTPS, for other servers (a key is still asked)  ${DIM}· off${NC}"
+            _help_cmd "cipi storage export|import <bucket> <f>" "A bucket as one file, and back"
+            echo ""
+            _help_note "One bucket, several apps: each has its own key on it — a multi-tenant project shares its storage, and one app's key is taken back without touching the others."
+            _help_note "Backups: cipi backup profile add media --scope=storage --buckets=media --every=1d --dest=<destination>"
+            _help_note "Garage has no IAM policies, no versions of an object, no object lock: access is a key's scope on a bucket, public or not, and CORS."
+            _help_note "A storage server of its own, with a file browser and scheduled transfers: Johnny (johnny.web.ap.it)."
+            echo ""
+            ;;
+
+        mailer)
+            _help_topic_header "Cipi Mailer: an SMTP service to send mail through, for your domains"
+            echo ""
+            _help_cmd "cipi mailer [status]"                    "Installed? its port, its domains, today's messages  ${DIM}[--json]${NC}"
+            _help_cmd "cipi mailer check [<domain>]"            "Can this server deliver (port 25 out, reverse DNS, blocklists)? Is each domain's DNS right?  ${DIM}[--json]${NC}"
+            _help_cmd "cipi mailer install --hostname=<name>"   "Postfix, OpenDKIM, sign-in with TLS  ${DIM}[--port=587] [--implicit=465]${NC}"
+            _help_cmd "cipi mailer port <n>"                    "The port clients sign in on: 587, 465, 2525, any  ${DIM}[--implicit=<n>|off]${NC}"
+            _help_cmd "cipi mailer access open|<ip>…"           "Who may reach that port"
+            _help_cmd "cipi mailer domain add <domain>"         "A DKIM key, the user smtp@<domain>, the DNS records to publish  ${DIM}[--limit=<a day>] [--selector=]${NC}"
+            _help_cmd "cipi mailer domain show|limit|rotate|remove" "Its records and whether each is there · its daily limit · a new DKIM key · gone"
+            _help_cmd "cipi mailer user add|password|remove"    "Users of a domain  ${DIM}<user@domain> [--limit=]${NC}"
+            _help_cmd "cipi mailer relay <host>"                "Send through another SMTP server when port 25 is blocked  ${DIM}[--port=587] --user= --password-stdin · off${NC}"
+            _help_cmd "cipi mailer test <from> <to>"            "A message through the same signing and delivery"
+            _help_cmd "cipi mailer queue | log"                 "What waits; who sent to whom and how it ended (never a subject or a body)  ${DIM}[--json]${NC}"
+            _help_cmd "cipi mailer tls | on | off | uninstall"  "A Let's Encrypt certificate for its name · its ports closed and opened · removed"
+            echo ""
+            _help_note "Send-only: no mailbox, nothing received, port 25 is not opened. Without a user, a password and TLS nothing is taken."
+            _help_note "The port you choose is the way in. To the recipients mail always leaves on their port 25: where the provider blocks it, ask it open or use relay."
+            _help_note "A user sends from addresses of its own domain and no other. cipi smtp is something else: where Cipi's own notifications go."
+            echo ""
+            ;;
+
+        docker)
+            _help_topic_header "Docker: auxiliary services beside the apps"
+            echo ""
+            _help_cmd "cipi docker [list] [--json]"             "Docker installed? every service, its state, its ports"
+            _help_cmd "cipi docker install"                     "Docker from Ubuntu's own packages, set to publish on 127.0.0.1"
+            _help_cmd "cipi docker presets"                     "Services ready to add: mailpit, gotenberg, rabbitmq, mongodb  ${DIM}[--json]${NC}"
+            _help_cmd "cipi docker add <name> --preset=<p>"     "Add one and start it  ${DIM}[--tag=] [--env=K=V]… [--memory=512m] [--cpus=1] [--app=<app>] [--command=]${NC}"
+            _help_cmd "cipi docker add <name> --image=<i:tag>"  "Any image, a private one too  ${DIM}--port=8080[,…] [--volume=/data] and the options above${NC}"
+            _help_cmd "cipi docker add <name> --git=<repo>"     "A Compose project of your own, from Git  ${DIM}[--branch=] [--path=<its compose file or folder>] [--env=K=V]… [--memory=] [--cpus=] [--app=]${NC}"
+            _help_cmd "cipi docker add <name> --compose=<f>"    "…or from a compose file or folder of this server  ${DIM}(--compose=- reads it on standard input)${NC}"
+            _help_cmd "cipi docker stage <name> < compose.yml"  "Check a compose file, keep it for add --compose=staged (the panel's way)  ${DIM}[--env=K=V]… [--json]${NC}"
+            _help_cmd "cipi docker key <name>"                  "The deploy key a project's private repository is read with  ${DIM}[--json]${NC}"
+            _help_cmd "cipi docker login <registry>"            "Private images: sign in, the password or token on standard input  ${DIM}--username=… ; logout <registry> ; registries${NC}"
+            _help_cmd "cipi docker show <name>"                 "Its ports, limits, data, and the lines for the app's .env  ${DIM}[--secrets] [--json]${NC}"
+            _help_cmd "cipi docker start|stop|restart <name>"   "Its containers"
+            _help_cmd "cipi docker logs <name>"                 "What it wrote  ${DIM}[--lines=100] [--service=<a project's container>]${NC}"
+            _help_cmd "cipi docker pull <name>"                 "Its images again (a project: its repository again, checked again, built) and restart on them"
+            _help_cmd "cipi docker remove <name>"               "Remove it (its data stays)  ${DIM}[--purge] [--yes]${NC}"
+            echo ""
+            _help_note "Ports are published on 127.0.0.1 only: Docker's own firewall rules are read before ufw's, so a port on every address would be open to the world."
+            _help_note "A project's compose file is read as the user nobody and checked: no privileged, no capabilities, no device, no host network, nothing mounted from outside its folder."
+            _help_note "Every service: a memory, CPU and process limit, no-new-privileges; never privileged, never the host's network or Docker's socket, no folder of the host but its own data."
+            _help_note "The apps stay as they are — PHP-FPM, Node, binaries, under nginx. Docker is for what runs beside them."
+            _help_note "The panel adds presets; any other image is root's, at the shell."
+            echo ""
+            ;;
+
+        wp)
+            _help_topic_header "WordPress: what is installed, its updates with a way back, a door into wp-admin"
+            echo ""
+            _help_cmd "cipi wp [list] [--json]"                "Every WordPress app: version, updates waiting, where its code comes from"
+            _help_cmd "cipi wp <app> [status]"                 "WordPress, plugins and themes: versions, what has an update  ${DIM}[--json]${NC}"
+            _help_cmd "cipi wp <app> update"                   "Snapshot, update, check — and back if the site no longer stands  ${DIM}[core|plugins|themes|all] [--only=a,b] [--no-snapshot] [--json]${NC}"
+            _help_cmd "cipi wp <app> update --db"              "Bring the database to its code's version (after a deploy)"
+            _help_cmd "cipi wp <app> snapshots"                "The snapshots kept (the last five)  ${DIM}[--json]${NC}"
+            _help_cmd "cipi wp <app> rollback [<snapshot>]"    "Put a snapshot back: its files and its database  ${DIM}[--yes] [--json]${NC}"
+            _help_cmd "cipi wp <app> login"                    "A link that signs an administrator in: once, within a minute  ${DIM}[--user=<login>] [--json]${NC}"
+            echo ""
+            _help_note "Through WP-CLI (cipi package install wp-cli), always as the app's own user."
+            _help_note "update: where the files are the site's own. An app whose code comes from Git is updated in its repository — here a deploy would undo it."
+            _help_note "A snapshot is the database and the files about to change — WordPress' own, plugins, themes; never the uploads."
+            _help_note "login: no password is read or changed. WordPress keeps the hash of the link's value for 60 seconds, and gives it up at its first use."
+            echo ""
+            ;;
+
+        logs)
+            _help_topic_header "Logs: copied to a log server as they are written"
+            echo ""
+            _help_cmd "cipi logs forward [status]"            "Where the logs go, which apps are followed  ${DIM}[--json]${NC}"
+            _help_cmd "cipi logs forward syslog <host>"       "Send them to a syslog server (RFC 5424)  ${DIM}[--port=514|6514] [--protocol=tcp|udp] [--tls] [--apps=all|a,b] [--system=on|off]${NC}"
+            _help_cmd "cipi logs forward test"                "A line to look for on the other side  ${DIM}[--json]${NC}"
+            _help_cmd "cipi logs forward off"                 "Stop: the logs stay on this server"
+            echo ""
+            _help_note "Every app's logs (nginx, workers, deploys, Laravel's and Symfony's own) as program cipi-<app>, and — unless --system=off — the server's syslog: logins, sudo, the firewall, Cipi's audit trail."
+            _help_note "Over TCP a queue on disk keeps what could not be sent. --tls checks the log server's certificate and its name."
+            _help_note "syslog and off are root's, at the shell: the panel reads the status and sends the test line, it cannot point the logs elsewhere."
+            _help_note "An app's own logs: cipi app logs <app>."
+            echo ""
+            ;;
+
+        analytics)
+            _help_topic_header "Analytics: each app's visits over time, kept on this server"
+            echo ""
+            _help_cmd "cipi analytics [list] [--json]"         "Every app: on or off, since when, how long it is kept, how big"
+            _help_cmd "cipi analytics <app> on"                "Count from now  ${DIM}[--retention=24] [--ip-days=30] [--returning-days=90] [--anonymize]${NC}"
+            _help_cmd "cipi analytics <app> off"               "Stop counting (what was counted stays)  ${DIM}[--purge]${NC}"
+            _help_cmd "cipi analytics <app>"                   "Requests, visitors (new, returning), bandwidth, statuses, countries, addresses, referrers, browsers  ${DIM}[--range=today|yesterday|24h|7d|30d|90d|12m|24m] [--from= --to=] [--top=10] [--json]${NC}"
+            _help_cmd "cipi analytics <app> set key=value…"    "retention (months, 1–24), ip_days (0–730), returning_days, anonymize (on|off)"
+            _help_cmd "cipi analytics <app> purge"             "Delete what was counted  ${DIM}[--before=YYYY-MM-DD] [--yes]${NC}"
+            _help_cmd "cipi analytics geo update"              "The countries of the addresses: DB-IP's free list, read again every month  ${DIM}[status] [--file=…] [--json]${NC}"
+            _help_cmd "cipi analytics collect [<app>]"         "Read what nginx logged since last time (a cron runs it every minute)"
+            echo ""
+            _help_note "No request writes to a database: nginx logs as it always did, a collector adds the new lines to counts once a minute, in a file of the app's own (/var/lib/cipi-analytics). Nothing shared with the apps' databases."
+            _help_note "No cookie, no script. A visitor is a keyed hash of address and user agent; client addresses are kept only in the daily top lists, for --ip-days (0: never), whole or cut to their network (--anonymize)."
+            _help_note "Shorter and with nothing to turn on: cipi traffic <app>, read straight from the log."
+            echo ""
+            ;;
+
+        swap)
+            _help_topic_header "Swap"
+            echo ""
+            _help_cmd "cipi swap [status] [--json]"            "The swap file, what is used, swappiness"
+            _help_cmd "cipi swap resize <size>"                "Made again at that size  ${DIM}2G, 4096M${NC}"
+            _help_cmd "cipi swap off | on"                     "Turn it off (the file stays) or on"
+            _help_cmd "cipi swap swappiness <0-100>"           "How eagerly memory is moved to swap  ${DIM}10 is Cipi's${NC}"
+            echo ""
+            ;;
+
+        encryption)
+            _help_topic_header "Encryption at rest: apps, databases and logs on a volume unreadable without its key"
+            echo ""
+            _help_cmd "cipi encryption [status] [--json]"       "On or off, locked or not, what is on the volume, the room left"
+            _help_cmd "cipi encryption check"                   "Can this server do it, how much it would move, how long  ${DIM}[--size=40G | --device=/dev/sdb] [--only=apps,db,logs]${NC}"
+            _help_cmd "cipi encryption enable --size=<N>G"      "A volume in a file on this disk; the data is copied, checked, and served from it  ${DIM}[--key=keyfile|passphrase] [--only=…] [--yes]${NC}"
+            _help_cmd "cipi encryption enable --device=/dev/…"  "The same on an attached, empty disk of its own"
+            _help_cmd "cipi encryption unlock"                  "After a reboot, when the key is a passphrase: the apps and databases wait for it"
+            _help_cmd "cipi encryption lock"                    "Stop what uses the data and close the volume  ${DIM}[--yes]${NC}"
+            _help_cmd "cipi encryption passphrase"              "A passphrase next to the key file: a way in if the file is lost"
+            _help_cmd "cipi encryption grow --size=<N>G"        "A bigger volume, with everything running"
+            _help_cmd "cipi encryption finish"                  "Delete the unencrypted copies kept by enable  ${DIM}[--yes]${NC}"
+            _help_cmd "cipi encryption disable"                 "The data back on the plain disk  ${DIM}[--yes]${NC}"
+            _help_cmd "cipi encryption benchmark"               "How fast this CPU encrypts"
+            echo ""
+            _help_note "LUKS2, AES-XTS with the CPU's own instructions; each place is mounted from the volume over its usual path. Paths, owners, modes, ACLs: all as they were."
+            _help_note "keyfile: the server restarts by itself; it protects the volume, its snapshots and its backups — not a copy of the whole server. passphrase: you unlock it after every reboot."
+            _help_note "The SSH user's home is never on the volume: locked, the server is still reached. enable, unlock, lock, passphrase and disable are for a shell on the server, never the panel."
+            echo ""
+            ;;
+
+        optimizer)
+            _help_topic_header "Optimizer: change what an app answers, without touching the app"
+            echo ""
+            _help_cmd "cipi optimizer [list] [--json]"              "Every app: on or off, what its rules do"
+            _help_cmd "cipi optimizer engine [install]"              "nginx's JavaScript module, which rewrites pages  ${DIM}[status] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> [status]"                "On or off, when it was applied, where the rules are  ${DIM}[--json]${NC}"
+            _help_cmd "cipi optimizer <app> init"                    "A first optimizer.json in the app's home"
+            _help_cmd "cipi optimizer <app> check"                   "Are the rules well written? What would they do?  ${DIM}[--file=…] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> apply"                   "Compile the rules and give them to nginx  ${DIM}['<json>'] [--file=…] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> on | off"                "Turn it on (with the app's rules) or off (the rules stay)"
+            _help_cmd "cipi optimizer <app> preview <path>"          "The app's page and what a visitor gets, as a diff — also for rules not applied yet  ${DIM}['<json>'] [--file=…] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> show"                    "The rules as they are applied"
+            _help_cmd "cipi optimizer <app> versions"                "What was applied, and when  ${DIM}[--json] · rollback [<n>]${NC}"
+            _help_cmd "cipi optimizer <app> tm <lang>"               "A language's translation memory  ${DIM}[--json] · set '<json>'${NC}"
+            _help_cmd "cipi optimizer <app> missing"                 "Texts a visitor saw that had no translation  ${DIM}[--lang=en] [--clear] [--json]${NC}"
+            _help_cmd "cipi optimizer <app> images"                  "Make the .webp / .avif copies nginx serves  ${DIM}[--formats=webp,avif] [--quality=80]${NC}"
+            echo ""
+            _help_note "The rules are /home/<app>/optimizer.json (translations: /home/<app>/optimizer/tm/<lang>.json): data, never code. Nothing changes until apply; what the compiler or nginx refuses changes nothing."
+            _help_note "A rule: \"match\" (an address, * for anything), then set (title, meta.description, og:…), canonical, headers, select + attr/text/html/remove/before/after, replace, head — or \"rules\" of its own, which narrow the address."
+            _help_note "Redirects and image formats are nginx's own. Pages, translations and performance are rewritten inside nginx by its JavaScript module: cipi optimizer engine install."
+            echo ""
+            ;;
+
+        balancer)
+            _help_topic_header "Balancer: one name, several servers behind it"
+            echo ""
+            _help_cmd "cipi balancer [list] [--json]"                 "Every balancer: what it answers, its method, how many backends take traffic"
+            _help_cmd "cipi balancer create <name> --domain=<d> --backends=<host[:port]>,…" "A balancer of HTTP  ${DIM}[--aliases=a,b] [--scheme=http|https] [--method=…] [--health=/up]${NC}"
+            _help_cmd "cipi balancer create <name> --tcp --port=<p> --backends=<host:port>,…" "A balancer of TCP: a database's replicas, a broker, anything  ${DIM}[--method=…] [--proxy-protocol] [--allow=<ip>,…] [--health]${NC}"
+            _help_cmd "cipi balancer show <name> [--json]"            "Its backends, and how each one is doing"
+            _help_cmd "cipi balancer backend <name> add <host[:port]>" "One more server behind it  ${DIM}[--weight=N] [--backup] [--max-conns=N] [--label=web3]${NC}"
+            _help_cmd "cipi balancer backend <name> set <backend>"    "Its weight, backup or not, its label  ${DIM}[--weight=N] [--backup|--no-backup] [--max-conns=N] [--label=…]${NC}"
+            _help_cmd "cipi balancer backend <name> remove <backend>" "Take a server out for good"
+            _help_cmd "cipi balancer drain <name> <backend>"          "Out for a deploy: no new request, the ones under way end  ${DIM}undrain to put it back${NC}"
+            _help_cmd "cipi balancer method <name> <method>"          "round-robin · least-conn · ip-hash · uri-hash · random · sticky (a cookie keeps a visitor on one backend)"
+            _help_cmd "cipi balancer health <name> <path>|on|off"     "Ask every backend, take out the ones that fail  ${DIM}[--interval=10] [--rise=2] [--fall=3] [--timeout=3] [--expect=200-399]${NC}"
+            _help_cmd "cipi balancer canary <name> <backend> <percent>" "A share of the visitors to one backend, the same ones every time  ${DIM}off to end it${NC}"
+            _help_cmd "cipi balancer route <name> add <path> <backends>" "A path to some of the backends  ${DIM}/wp-admin/* web1 · remove <path>${NC}"
+            _help_cmd "cipi balancer set <name> key=value…"           "timeout, connect_timeout, body, buffering, websocket, retries, keepalive, verify, expose, host, max_fails, fail_timeout, sticky_cookie, sticky_ttl"
+            _help_cmd "cipi balancer domain <name> <domain>"          "Another domain  ${DIM}[--aliases=a,b]${NC}"
+            _help_cmd "cipi balancer ssl <name>"                      "Its certificate (Let's Encrypt)  ${DIM}[--force-https=on|off]${NC}"
+            _help_cmd "cipi balancer maintenance <name> on|off"       "A 503 page for everyone, no request to the backends"
+            _help_cmd "cipi balancer stats <name>"                    "Who answered: requests, statuses and time for each backend  ${DIM}[--lines=20000] [--json]${NC}"
+            _help_cmd "cipi balancer check [name]"                    "Run the health checks now (a timer runs them)  ${DIM}[--force]${NC}"
+            _help_cmd "cipi balancer apply <name> '<json>'"           "Several parts at once (what the panel uses)  ${DIM}[--json]${NC}"
+            _help_cmd "cipi balancer delete <name>"                   "Remove it  ${DIM}[--yes]${NC}"
+            echo ""
+            _help_note "A balancer is not an app: no user, no code. It is nginx in front of other servers — Cipi servers with the same app on each (cipi sync push), or anything that answers HTTP or TCP."
+            _help_note "A backend sees the balancer's address, not the visitor's. On every backend: cipi nginx real-ip proxy <the balancer's address> (cipi balancer show says which)."
+            _help_note "Without health checks nginx still leaves alone a backend that fails requests (max_fails). If the checks would take out every backend, none is taken out."
+            echo ""
+            ;;
+
+        shield|waf)
+            _help_topic_header "Shield: what an app refuses before PHP runs"
+            echo ""
+            _help_cmd "cipi shield [list] [--json]"                  "Every app: rate limits, IP rules, blocked paths, bots, WAF"
+            _help_cmd "cipi shield <app> [--json]"                   "One app"
+            _help_cmd "cipi shield <app> harden"                     "A start that locks nobody out: limits on the login forms, scanners refused, the WAF detecting  ${DIM}[--dry-run]${NC}"
+            _help_cmd "cipi shield <app> rate add <path> <rate>"     "Requests from one address, on a path: 10r/m, 5r/s  ${DIM}[--method=POST] [--burst=5] · rate remove <path>|--all${NC}"
+            _help_cmd "cipi shield <app> ip allow <path> <ip>…"      "Only these addresses reach the path  ${DIM}'/wp-admin/*' 203.0.113.7 --except=/wp-admin/admin-ajax.php${NC}"
+            _help_cmd "cipi shield <app> ip deny <ip>…"              "These addresses are refused  ${DIM}[--path=/api/*] · ip remove <path|ip>|--all${NC}"
+            _help_cmd "cipi shield <app> block add <path>…"          "A path nobody reaches: /xmlrpc.php, /private/*  ${DIM}block remove <path>|--all${NC}"
+            _help_cmd "cipi shield <app> bots block <list>…"         "User agents refused: ai, seo, scanners, empty  ${DIM}bots allow <list> · bots add|remove <user agent>${NC}"
+            _help_cmd "cipi shield <app> waf detect"                 "The WAF writes down what it would block, and blocks nothing  ${DIM}[--paranoia=1..4] [--threshold=5] [--preset=wordpress|none]${NC}"
+            _help_cmd "cipi shield <app> waf block"                  "The WAF answers 403 to what the OWASP Core Rule Set reads as an attack"
+            _help_cmd "cipi shield <app> waf off"                    "Its settings and exclusions are kept"
+            _help_cmd "cipi shield <app> waf set"                    "Change its settings  ${DIM}--paranoia= --threshold= --preset= --body-limit=128k --upload-limit=32m --oversize=pass|block${NC}"
+            _help_cmd "cipi shield <app> waf events"                 "What it found, newest first  ${DIM}[--limit=30] [--action=blocked|would-block|flagged] [--path=/admin/*] [--json]${NC}"
+            _help_cmd "cipi shield <app> waf top"                    "The rules, addresses and paths found most  ${DIM}[--range=24h|7d] [--json]${NC}"
+            _help_cmd "cipi shield <app> waf test <path?query>"      "Ask the engine about a request without sending it to the app  ${DIM}[--method=POST --data='a=b'] [--json]${NC}"
+            _help_cmd "cipi shield <app> waf exclude add <rule>"     "A rule that fires on what is not an attack  ${DIM}[--path=/admin/*] [--param=content] · exclude remove <rule>|--all${NC}"
+            _help_cmd "cipi shield <app> waf skip add <path>…"       "A path the WAF is not asked about  ${DIM}skip remove <path>|--all${NC}"
+            _help_cmd "cipi shield <app> apply '<json>'"             "The whole of it at once: {rate, ip, block, bots, waf} — a part that is given replaces that part  ${DIM}[--json]${NC}"
+            _help_cmd "cipi shield <app> off"                        "None of it  ${DIM}[--yes]${NC}"
+            _help_cmd "cipi waf install"                             "The WAF's engine, once for the server: built here from Cipi's source  ${DIM}[--binary=<file>]${NC}"
+            _help_cmd "cipi waf status [--json]"                     "Running? versions, the apps it protects, requests and time per app"
+            _help_cmd "cipi waf upgrade"                             "Build the engine this Cipi ships"
+            _help_cmd "cipi waf restart"                             "Restart the daemon"
+            _help_cmd "cipi waf failure open|closed"                 "When the daemon does not answer: nginx goes on without it (open), or refuses"
+            _help_cmd "cipi waf uninstall"                           "Remove the engine  ${DIM}[--force] turns it off for every app first${NC}"
+            _help_note "Rate limits, IP rules, blocked paths and bots are nginx's own: maps written for the app."
+            _help_note "The WAF is OWASP Coraza with the OWASP Core Rule Set, in a daemon of Cipi's (cipi-waf): nginx"
+            _help_note "sends it the request, body included, and gets a verdict. It is never between nginx and the app."
+            _help_note "Start with detect, read the events after some days of real traffic, exclude what is not an"
+            _help_note "attack, then block. A WordPress app gets the Core Rule Set's exclusions for WordPress."
+            _help_note "Read of a body: a form's first 128 KB, a JSON or XML up to 128 KB, an upload's fields and"
+            _help_note "file names up to 32 MB (not the files). A body that is none of these — a file sent as it"
+            _help_note "is, plain text — is not read: its URI and headers are judged like any request's."
+            _help_note "Never touched: /.well-known/acme-challenge/, and for the WAF the routes of cipi/agent."
+            _help_note "An address to refuse on the whole server, for a while: cipi ban <ip>."
+            echo ""
+            ;;
+
         cache|page-cache|pagecache)
             _help_topic_header "Page cache (nginx)"
             echo ""
@@ -358,6 +644,9 @@ show_help_topic() {
             _help_cmd "cipi cache <app> clear"               "Empty it now — at once: the old pages are deleted afterwards, at the lowest priority"
             _help_cmd "cipi cache <app> purge <path|url>…"   "Delete some pages: /blog/post/, /blog/* (every page under it), https://host/page/  ${DIM}[--json]${NC}"
             _help_cmd "cipi cache <app> exclude"             "Paths of its own never cached  ${DIM}add '/cart*' · remove <path> · remove --all · set a,b${NC}"
+            _help_cmd "cipi cache <app> cookies"             "Cookies of its own that skip the cache  ${DIM}add wmc_current_currency · add 'pll_*' · remove <name> · remove --all · set a,b${NC}"
+            _help_cmd "cipi cache <app> params"              "Tracking parameters of its own: a link with them only is cached as the page  ${DIM}add aff_id · remove <name> · remove --all · set a,b${NC}"
+            _help_cmd "cipi cache <app> warm on"             "After the cache is emptied, ask for its pages again in the background  ${DIM}[--max=30] · off · now${NC}"
             _help_cmd "cipi cache <app> [status] [--json]"   "On or off, time kept, where, pages and bytes now"
             _help_cmd "cipi cache <app> object on"           "WordPress: an object cache on a Valkey of its own  ${DIM}[--memory=64mb]${NC}"
             _help_cmd "cipi cache <app> object off|flush"    "Turn it off (its Valkey goes), or empty it"
@@ -375,6 +664,9 @@ show_help_topic() {
             _help_note "and press Settings → Redis → Enable Object Cache."
             _help_note "A path of your own to keep out — a page per visitor that says so with no cookie, a feed:"
             _help_note "cipi cache <app> exclude add '/cart*' '/feed'   (* is anything; without it, the path itself)"
+            _help_note "A cookie that changes the page — a currency or a language chosen through one — makes a page of its own:"
+            _help_note "cipi cache <app> cookies add wmc_current_currency   (a visitor who sends it reaches PHP; the others keep the cached page)"
+            _help_note "WordPress in /wp/ (Bedrock, Radicle): /wp/wp-admin/ and /wp/wp-login.php are never cached, as at the root."
             _help_note "Emptied after every successful deploy and rollback. In a recipe or a script of your own,"
             _help_note "as the app's user: sudo /usr/local/bin/cipi-cache-clear <app> [<path|url>…]  — the WordPress plugin: github.com/cipi-sh/cache-wp"
             _help_note "The same user reads how its cache is set up (JSON): sudo /usr/local/bin/cipi-cache-clear <app> --status"
@@ -771,6 +1063,12 @@ show_help_topic() {
             _help_cmd "cipi db backup <name>"          "Backup database  ${DIM}[--engine=]${NC}"
             _help_cmd "cipi db restore <name> <file>"  "Restore database  ${DIM}[--engine=]${NC}"
             _help_cmd "cipi db password <name>"        "Reset DB user password  ${DIM}[--engine=]${NC}"
+            _help_cmd "cipi db slowlog on"             "Write down the queries that take too long (MariaDB, MySQL)  ${DIM}[--seconds=1] [--no-index] · off · status · clear${NC}"
+            _help_cmd "cipi db slowlog digest [<app>]" "Which queries cost the time, by database and app — their shape, never their values  ${DIM}[--range=1h|24h|7d|all] [--top=10] [--db=] [--json]${NC}"
+            _help_cmd "cipi db pitr on"                "Point-in-time recovery (MariaDB, MySQL): any minute of the last days  ${DIM}[--days=7] [--yes] · off [--restart] [--purge] · status${NC}"
+            _help_cmd "cipi db pitr recover <name>"    "The database as it was at a moment, into a new one beside it  ${DIM}--to='YYYY-MM-DD HH:MM:SS' | --ago=15m [--as=] [--skip-refused] [--json]${NC}"
+            _help_cmd "cipi db pitr points <name>"     "From when it can be brought back, and its bases  ${DIM}· base [<name>]: take one now${NC}"
+            _help_note "pitr never touches the database in use: the copy has a user of its own, and the replay runs as a user that can write the copy alone."
             _help_note "MariaDB is native (3306). Optional: cipi db install pgsql (5432)"
             _help_note "app create: --engine=mariadb|pgsql (default from cipi db default)"
             echo ""
@@ -1061,6 +1359,11 @@ show_help_topic() {
             _help_note "The server's keys (cipi ssh list) also log in as any app user, enabled or not."
             _help_note "enabled: password and the app's own keys work too. disabled: the server's keys only."
             _help_h "Hardening"
+            _help_cmd "cipi ssh port [--json]"          "The port SSH answers on, and a change that waits to be confirmed"
+            _help_cmd "cipi ssh port <n>"               "Move SSH: old and new both answer until confirmed; back by itself after 10 minutes  ${DIM}[--minutes=10] [--now]${NC}"
+            _help_cmd "cipi ssh port move <n>"          "The same two-step move, and only that: one port, no --now (what the panel runs)"
+            _help_cmd "cipi ssh port confirm"           "From a session that came in through the new port: the old one is closed  ${DIM}[--force]${NC}"
+            _help_cmd "cipi ssh port revert"            "Give the change up"
             _help_cmd "cipi ssh hardening [--json]"     "The level — high or low — and what sshd applies"
             _help_cmd "cipi ssh hardening high"         "Raise a server installed with low: no root login, no passwords  ${DIM}[--yes]${NC}"
             _help_note "high (the installer's default): the cipi user with a key is the only way in. low (chosen at"
@@ -1418,19 +1721,21 @@ show_help_topic() {
         ini|php-ini)
             _help_topic_header "PHP settings (php.ini)"
             echo ""
-            _help_cmd "cipi ini list [--app=<app>]"           "Effective values and which layer set them"
+            _help_cmd "cipi ini list [--app=<app>] [--json]"  "Effective values and which layer set them"
             _help_cmd "cipi ini get <key> [--app=<app>]"      "One setting"
-            _help_cmd "cipi ini set <key>=<value>"            "Set server-wide (FPM + CLI)"
-            _help_cmd "cipi ini set <key>=<value> --app=<app>" "Set for one app only"
-            _help_cmd "cipi ini unset <key> [--app=<app>]"    "Fall back to the wider value"
+            _help_cmd "cipi ini set <key>=<value> [<key>=<value>…]" "Set server-wide (FPM + CLI)"
+            _help_cmd "cipi ini set <key>=<value> … --app=<app>" "Set for one app only"
+            _help_cmd "cipi ini unset <key> [<key>…] [--app=<app>]" "Fall back to the wider value"
             _help_cmd "cipi ini reset [--app=<app>]"          "Back to Cipi defaults"
-            _help_cmd "cipi ini keys"                         "What can be set, and what cannot"
+            _help_cmd "cipi ini keys [--json]"                "What can be set, and what cannot"
             _help_cmd "cipi ini disable list --app=<app>"     "PHP functions disabled for one app"
             _help_cmd "cipi ini disable add <fn>[,<fn>…] --app=<app>"    "Disable them in its PHP-FPM pool"
             _help_cmd "cipi ini disable remove <fn>[,<fn>…] --app=<app>" "Enable them again (the server's shell only)"
             echo ""
             _help_note "Example:  cipi ini set upload_max_filesize=50M"
             _help_note "post_max_size and memory_limit are raised with it when they would cap it."
+            _help_note "Several at once are one restart of PHP-FPM:  cipi ini set upload_max_filesize=50M max_input_vars=5000"
+            _help_note "The panel shows and changes the same settings: the server's, and each app's."
             echo ""
             ;;
 
@@ -1489,7 +1794,13 @@ show_help_topic() {
             _help_note "vhost. Tested with nginx -t first; refused, nothing changes. From the API"
             _help_note "a subset only (no access_log path, include, listen, server_name, *_pass)."
             echo ""
+            _help_cmd "cipi nginx real-ip sources"       "What nginx can be told it is behind  ${DIM}[--json]${NC}"
             _help_cmd "cipi nginx real-ip cloudflare"    "Behind Cloudflare's proxy: the visitor's real address"
+            _help_cmd "cipi nginx real-ip proxy <ip>…"   "Behind a load balancer or a reverse proxy of your own  ${DIM}203.0.113.10 10.0.0.0/24 [--header=X-Forwarded-For]${NC}"
+            _help_cmd "cipi nginx real-ip tunnel"        "Behind a tunnel's agent on this server: ngrok, Tailscale Funnel, frp  ${DIM}[--header=X-Forwarded-For]${NC}"
+            _help_cmd "cipi nginx real-ip fastly"        "Behind a CDN whose addresses are published, read every night  ${DIM}fastly · bunny · cloudfront${NC}"
+            _help_cmd "cipi nginx real-ip url <https://…>" "Behind addresses from a list of your own, read every night  ${DIM}[--header=X-Forwarded-For]${NC}"
+            _help_cmd "cipi nginx real-ip proxy-protocol <ip>…" "Behind a tunnel or balancer that forwards TCP: a port of its own with the PROXY protocol  ${DIM}[--port=8443]${NC}"
             _help_cmd "cipi nginx real-ip status"        "Whether it is on, and how many ranges  ${DIM}[--json]${NC}"
             _help_cmd "cipi nginx real-ip off"           "Back to the address of each connection  ${DIM}[--yes]${NC}"
             _help_cmd "cipi nginx real-ip lock"          "80/443 from Cloudflare only: nobody goes around its proxy  ${DIM}[--yes] [--force]${NC}"
@@ -1781,6 +2092,20 @@ main() {
         autoupdate|autoupdates) _maybe_cmd_help updates "$@"; require_root; source "${CIPI_LIB}/autoupdate.sh"; autoupdate_command "$@" ;;
         valkey)     _maybe_cmd_help valkey "$@";     require_root; source "${CIPI_LIB}/valkey.sh";      valkey_command "$@" ;;
         cache)      _maybe_cmd_help cache "$@";      require_root; source "${CIPI_LIB}/cache.sh";       cache_command "$@" ;;
+        shield)     _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/app.sh"; source "${CIPI_LIB}/shield.sh"; shield_command "$@" ;;
+        waf)        _maybe_cmd_help shield "$@";     require_root; source "${CIPI_LIB}/shield.sh";      waf_command "$@" ;;
+        balancer|balancers|lb) _maybe_cmd_help balancer "$@"; require_root; source "${CIPI_LIB}/balancer.sh"; balancer_command "$@" ;;
+        optimizer)  _maybe_cmd_help optimizer "$@";  require_root; source "${CIPI_LIB}/app.sh"; source "${CIPI_LIB}/optimizer.sh"; optimizer_command "$@" ;;
+        encryption) _maybe_cmd_help encryption "$@"; require_root; source "${CIPI_LIB}/encryption.sh"; encryption_command "$@" ;;
+        traffic)    _maybe_cmd_help traffic "$@";    require_root; source "${CIPI_LIB}/traffic.sh";     traffic_command "$@" ;;
+        analytics|stats) _maybe_cmd_help analytics "$@"; require_root; source "${CIPI_LIB}/analytics.sh"; analytics_command "$@" ;;
+        secscan)    _maybe_cmd_help secscan "$@";    require_root; source "${CIPI_LIB}/secscan.sh";     secscan_command "$@" ;;
+        logs)       _maybe_cmd_help logs "$@";       require_root; source "${CIPI_LIB}/logforward.sh";  logs_command "$@" ;;
+        wp|wordpress) _maybe_cmd_help wp "$@";       require_root; source "${CIPI_LIB}/wp.sh";          wp_command "$@" ;;
+        docker)     _maybe_cmd_help docker "$@";     require_root; source "${CIPI_LIB}/docker.sh";      docker_command "$@" ;;
+        mailer)     _maybe_cmd_help mailer "$@";     require_root; source "${CIPI_LIB}/mailer.sh";      mailer_command "$@" ;;
+        storage|s3) _maybe_cmd_help storage "$@";    require_root; source "${CIPI_LIB}/storage.sh";     storage_command "$@" ;;
+        swap)       _maybe_cmd_help swap "$@";       require_root; source "${CIPI_LIB}/traffic.sh";     swap_command "$@" ;;
         disk)       _maybe_cmd_help server "$@";     require_root; source "${CIPI_LIB}/disk.sh";        disk_command "$@" ;;
         app)        _maybe_cmd_help app "$@";        require_root; source "${CIPI_LIB}/app.sh";         app_command "$@" ;;
         alias)      _maybe_cmd_help domains "$@";    require_root; source "${CIPI_LIB}/app.sh";         alias_command "$@" ;;

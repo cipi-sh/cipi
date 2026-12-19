@@ -1,0 +1,3 @@
+# Python's compiled files, written beside the helpers when a test runs them.
+__pycache__/
+*.pyc

@@ -406,7 +406,7 @@ rm -f "$H/dropin"/*.conf
 echo '{}' > "${TMP}/cfg/server.json"; [[ "$(HR '_ssh_hardening_level')" == "high" ]] && echo '{"ssh_hardening":"whatever"}' > "${TMP}/cfg/server.json" && [[ "$(HR '_ssh_hardening_level')" == "high" ]] \
     && pass "a server with no level on record (installed before the question), or a value that is not one: high" || fail "level default"
 o=$(HR 'ssh_command bogus'); [[ "$o" == *"list add remove rename apps hardening"* ]] && pass "cipi ssh <unknown> names it" || fail "ssh usage: ${o}"
-grep -q 'hardening) sub="high --json"' "${LIB}/completion.sh" && grep -q 'sub="list add remove rename apps hardening"' "${LIB}/completion.sh" && grep -q 'sub="domain ip"' "${LIB}/completion.sh" && pass "completion: cipi ssh hardening, cipi server ip" || fail "completion"
+grep -q 'hardening) sub="high --json"' "${LIB}/completion.sh" && grep -q 'sub="list add remove rename apps hardening port"' "${LIB}/completion.sh" && grep -q 'sub="domain ip"' "${LIB}/completion.sh" && pass "completion: cipi ssh hardening, cipi server ip" || fail "completion"
 plain() { sed 's/\x1b\[[0-9;]*m//g'; }
 C="${TMP}/c"; mkdir -p "${C}/cfg" "${C}/log"; cp -r "${LIB}" "${C}/lib"; echo 5.25.0 > "${C}/cfg/version"
 sed -e "s#/opt/cipi/lib#${C}/lib#; s#\"/etc/cipi\"#\"${C}/cfg\"#; s#\"/var/log/cipi\"#\"${C}/log\"#" "${ROOT}/cipi" > "${C}/cipi"

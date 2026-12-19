@@ -493,6 +493,12 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi docker presets --json, \
                                /usr/local/bin/cipi docker install, \
                                /usr/local/bin/cipi docker add *, \
+                               /usr/local/bin/cipi docker stage *, \
+                               /usr/local/bin/cipi docker key *, \
+                               /usr/local/bin/cipi docker login *, \
+                               /usr/local/bin/cipi docker logout *, \
+                               /usr/local/bin/cipi docker registries, \
+                               /usr/local/bin/cipi docker registries --json, \
                                /usr/local/bin/cipi docker show *, \
                                /usr/local/bin/cipi docker start *, \
                                /usr/local/bin/cipi docker stop *, \

@@ -584,8 +584,8 @@ _cipi_complete() {
 
         docker)
             case $pos in
-                1) sub="status install presets add list show start stop restart logs pull remove --json" ;;
-                *) sub="--preset=mailpit --preset=gotenberg --preset=rabbitmq --preset=mongodb --tag= --image= --port= --volume= --env= --memory= --cpus= --app= --command= --lines= --secrets --purge --yes --json" ;;
+                1) sub="status install presets add stage key list show start stop restart logs pull remove login logout registries --json" ;;
+                *) sub="--preset=mailpit --preset=gotenberg --preset=rabbitmq --preset=mongodb --tag= --image= --port= --volume= --git= --branch= --path= --compose= --compose=staged --env= --memory= --cpus= --app= --command= --lines= --service= --username= --secrets --purge --yes --json" ;;
             esac ;;
 
         wp)

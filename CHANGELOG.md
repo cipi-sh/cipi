@@ -4,6 +4,21 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [6.0.3] — 2026-12-21
+
+**The nightly sweep of orphan app users no longer touches accounts that are not apps** (#653). After every self-update (every night at 03:50) and every `cipi app delete`, Cipi removes the Linux users of apps that `apps.json` no longer lists. It could take a person's account for one of them.
+
+### Fixed
+
+- **Self-update could delete a person's account, home included.** The sweep counted as an app user any account under `/home` that was not in `apps.json` and had a `~/.ssh/id_ed25519` key, a `~/.deployer` folder or an Nginx vhost of the same name. An administrator who had made an Ed25519 key on the server (`ssh-keygen -t ed25519`, the default of the guides) lost the account and the home at the next nightly update. Only an app user is removed now: an existing user in the `cipi-apps` group, which Cipi gives every app user it creates and nothing else on a server is in. Each removal is written to `/var/log/cipi/cipi.log` before it happens.
+- **An `apps.json` that could not be read made every app look like an orphan.** When the list of apps could not be read or decrypted (a lost vault key: the next `cipi` command makes a new one, and the old file no longer decrypts), the sweep went on with an empty list. Now it removes nothing, says why, and logs it. The same when `apps.json` lists no app while `cipi-apps` still has members.
+
+Nothing to do on update: the update to 6.0.3 already runs the new sweep, because self-update loads the new libraries before it. A home left by an app deleted before 4.7.19, whose Linux user no longer exists, is no longer removed by the sweep (migration 4.7.19 removed those when it ran).
+
+### Tests
+
+- `tests/verify-6.0.3.sh` (22): an administrator with an Ed25519 key, the `ubuntu` user with one, a home with a `~/.deployer` folder and no account, and an orphan app user in `cipi-apps`. With `apps.json` readable, plain or encrypted, only the orphan app user is removed, and logged. With the vault key gone, with a damaged `apps.json`, with `{}` while `cipi-apps` has members: nothing is removed, and the sweep says so. On 6.0.2 the same world lost the administrator and the home with `~/.deployer` (readable `apps.json`), and every app user too (unreadable or empty `apps.json`).
+
 ## [6.0.2] — 2026-12-21
 
 ### Fixed

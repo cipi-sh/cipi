@@ -170,6 +170,9 @@ OC() { PATH="${B}:${PATH}" bash -c "${RUNC}"$'\n'"vault_read() { printf '%s' '${
 o=$(OC '( _ocache_need_wordpress rad ) || echo "rc=$?"; ( _ocache_need_wordpress bed ) || echo "rc=$?"')
 grep -q "'rad' is a Radicle app: its configuration is in Git (bedrock/application.php)" <<< "$o" && grep -q "'bed' is a Bedrock app: its configuration is in Git (config/application.php)" <<< "$o" && [[ "$(grep -c '^rc=1$' <<< "$o")" == 2 ]] && ! grep -q 'No WordPress in' <<< "$o" \
     && pass "…cipi cache <app> object on a Radicle app says where its configuration is; Bedrock's message as before" || fail "ocache message: ${o}"
+# 6.0.0 (#645): it no longer asks for values Cipi has no way to give.
+! grep -q 'Read WP_REDIS_HOST' <<< "$o" && [[ "$(grep -c 'Cipi has no object cache for' <<< "$o")" == 2 ]] \
+    && pass "…and it says Cipi has none for them yet, not to read values from a .env nobody wrote" || fail "ocache hint: ${o}"
 
 echo "--- the help, and the link to the installer"
 grep -q -- '--docroot=web (Bedrock) | public (Radicle)' "${ROOT}/cipi" && pass "cipi help app: --docroot=public (Radicle)" || fail "help"

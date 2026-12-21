@@ -84,8 +84,8 @@ jq -e --arg v "$v" '.app == "wpress" and .cipi == $v and .supported and .kind ==
     and .clear_on_deploy and .exclude == ["/cart*", "/feed"] and .exclude_max == 50
     and .files == 2 and .bytes > 0 and (.suspended | not)' <<< "$out" >/dev/null 2>&1 \
     && pass "on, active, the time and the size, on disk, emptied after a deploy, its paths kept out, the pages it holds, Cipi's version" || fail "status fields: ${out}"
-[[ "$(jq -c 'keys' <<< "$out")" == '["active","app","bytes","cipi","clear_on_deploy","enabled","exclude","exclude_max","files","in_memory","kind","size","storage","supported","suspended","ttl","ttl_seconds"]' ]] \
-    && pass "these fields and no other: no memory of the server, no path, no command" || fail "status keys: $(jq -c 'keys' <<< "$out")"
+[[ "$(jq -c 'keys' <<< "$out")" == '["active","app","bytes","cipi","clear_on_deploy","cookies","cookies_max","enabled","exclude","exclude_max","files","in_memory","kind","params","params_max","size","storage","supported","suspended","ttl","ttl_seconds","warm"]' ]] \
+    && pass "these fields and no other (6.0.0: with the app's own cookies): no memory of the server, no path, no command" || fail "status keys: $(jq -c 'keys' <<< "$out")"
 ! grep -qE "ramapp|shop|held|spa|8123456|7933|1983|${S}|/var/cache|128mb|1g" <<< "$out" \
     && pass "nothing of the other apps or of the server: no name, no RAM, no folder" || fail "status leaks: ${out}"
 untouched && pass "read-only: every page still there, the settings as they were, nothing logged" || fail "status changed something: $(left) / $(ls -A "$S/log")"

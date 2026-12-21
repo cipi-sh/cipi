@@ -55,8 +55,8 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
-    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf secscan optimizer balancer encryption traffic analytics logs wp docker mailer storage swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
     local start=1 j
@@ -304,8 +304,10 @@ _cipi_complete() {
 
         db)
             case $pos in
-                1) sub="engines install uninstall default switch create list delete link unlink backup restore password upgrade" ;;
+                1) sub="engines install uninstall default switch create list delete link unlink backup restore password upgrade slowlog pitr" ;;
                 2) case "$w1" in
+                       pitr) sub="status on off base points recover --days= --yes --restart --purge --to= --ago=15m --as= --skip-refused --json" ;;
+                       slowlog) sub="status on off digest clear --seconds= --no-index --range=24h --range=7d --top= --db= --json $(_cipi_apps)" ;;
                        install|uninstall|default|upgrade) sub="mariadb mysql pgsql" ;;
                        switch) sub="mysql mariadb" ;;
                        create) sub="--name= --engine= --user= --app=" ;;
@@ -533,7 +535,8 @@ _cipi_complete() {
             esac ;;
 
         ini) [[ $pos -eq 1 ]] && sub="list get set unset reset keys disable"
-             [[ $pos -eq 2 && "$w1" == "disable" ]] && sub="list add remove" ;;
+             [[ $pos -eq 2 && "$w1" == "disable" ]] && sub="list add remove"
+             [[ $pos -ge 2 && ( "$w1" == "list" || "$w1" == "keys" ) ]] && sub="--json" ;;
 
         yml|yaml)
             case $pos in
@@ -547,22 +550,154 @@ _cipi_complete() {
                 4) [[ "$w1" == auto ]] && sub="--json" ;;
             esac ;;
 
+        optimizer)
+            case $pos in
+                1) sub="list engine $(_cipi_apps) --json" ;;
+                2) case "$w1" in engine) sub="status install --json" ;; *) sub="status init check apply on off show preview versions rollback tm missing images --json" ;; esac ;;
+                *) sub="--file= --json --lang= --clear --formats=webp --formats=webp,avif --quality= set" ;;
+            esac ;;
+
+        storage)
+            case $pos in
+                1) sub="status install bucket key allow deny link unlink lifecycle cors public endpoint export import uninstall --json" ;;
+                2) case "${COMP_WORDS[1]}" in
+                       bucket) sub="create delete list show quota --json" ;;
+                       key) sub="create delete list show --secret --json" ;;
+                       *) sub="--scope=read --scope=write --scope=read-write --scope=full --expire-days= --prefix= --abort-days= --domain= --quota= --max-objects= --no-env off on --json --yes" ;;
+                   esac ;;
+                *) sub="$(_cipi_apps) --scope=read-write --quota= --domain= on off --json --yes" ;;
+            esac ;;
+
+        mailer)
+            case $pos in
+                1) sub="status check install port access domain user relay test queue log tls on off uninstall --json" ;;
+                2) case "${COMP_WORDS[1]}" in
+                       domain) sub="add remove list show limit rotate --json" ;;
+                       user) sub="add password remove list --json" ;;
+                       queue) sub="list flush delete --all --json" ;;
+                       access) sub="open" ;;
+                       relay) sub="off --port= --user= --password-stdin" ;;
+                       *) sub="--hostname= --port= --implicit= --lines= --domain= --hours= --json --yes" ;;
+                   esac ;;
+                *) sub="--limit= --selector= --port= --user= --password-stdin --json --yes" ;;
+            esac ;;
+
+        docker)
+            case $pos in
+                1) sub="status install presets add stage key list show start stop restart logs pull remove login logout registries --json" ;;
+                *) sub="--preset=mailpit --preset=gotenberg --preset=rabbitmq --preset=mongodb --tag= --image= --port= --volume= --git= --branch= --path= --compose= --compose=staged --env= --memory= --cpus= --app= --command= --lines= --service= --username= --secrets --purge --yes --json" ;;
+            esac ;;
+
+        wp)
+            case $pos in
+                1) sub="list $(_cipi_apps) --json" ;;
+                2) sub="status update snapshots rollback login --json" ;;
+                *) sub="core plugins themes all --only= --no-snapshot --db --user= --yes --json" ;;
+            esac ;;
+
+        logs)
+            case $pos in
+                1) sub="forward" ;;
+                2) sub="status syslog test off --json" ;;
+                *) sub="--port=514 --port=6514 --protocol=tcp --protocol=udp --tls --apps=all --system=on --system=off --json" ;;
+            esac ;;
+
+        secscan)
+            case $pos in
+                1) sub="list tools wpscan-token $(_cipi_apps) --json" ;;
+                2) case "$w1" in tools) sub="status install update --engines=all --engines=standard --json" ;; wpscan-token) sub="--clear" ;; *) sub="on off set scan status issues issue report reports errors --json" ;; esac ;;
+                *) sub="--profile=quick --profile=standard --profile=deep --profile=pentest --schedule=daily --schedule=weekly --schedule=monthly --schedule=off --at= --day= --notify=issues --notify=always --notify=off --min-severity= --engines=all --engines=standard --engines=none --notify --yes --purge --status=active --status=open --status=ack --status=fixed --status=false_positive --status=all --severity= --format=text --format=json --format=md --format=html --note= --json ack fixed false-positive reopen latest profile= schedule= at= day= notify= min_severity= errors=on errors=off --errors=off --category=" ;;
+            esac ;;
+
+        analytics)
+            case $pos in
+                1) sub="list collect geo $(_cipi_apps) --json" ;;
+                2) case "$w1" in geo) sub="status update --file= --json" ;; collect) sub="$(_cipi_apps)" ;; *) sub="on off show set purge --range=today --range=7d --range=30d --range=90d --range=12m --range=24m --from= --to= --top= --json" ;; esac ;;
+                *) sub="--retention= --ip-days= --returning-days= --anonymize --purge --before= --yes --json retention= ip_days= returning_days= anonymize=on" ;;
+            esac ;;
+
+        traffic)
+            case $pos in
+                1) sub="list timing $(_cipi_apps) --range= --json" ;;
+                2) case "$w1" in timing) sub="status on off --json" ;; *) sub="--range=1h --range=24h --range=7d --range=30d --top= --json" ;; esac ;;
+            esac ;;
+
+        swap)
+            case $pos in
+                1) sub="status resize on off swappiness --json" ;;
+            esac ;;
+
+        encryption)
+            case $pos in
+                1) sub="status check enable unlock lock passphrase grow finish disable benchmark --json" ;;
+                *) sub="--size= --device= --key=keyfile --key=passphrase --only= --yes --json" ;;
+            esac ;;
+
+        balancer)
+            case $pos in
+                1) sub="list create show backend drain undrain method health canary route set domain ssl maintenance stats check apply delete --json" ;;
+                2) sub="--json --force" ;;
+                3) case "$w1" in
+                       backend) sub="add set remove" ;;
+                       method)  sub="round-robin least-conn ip-hash uri-hash random sticky" ;;
+                       health)  sub="on off /up --interval= --rise= --fall= --timeout= --expect=" ;;
+                       route)   sub="add remove" ;;
+                       maintenance) sub="on off" ;;
+                       canary)  sub="off" ;;
+                       set)     sub="timeout= connect_timeout= body= buffering= websocket= retries= keepalive= verify= expose= host= max_fails= fail_timeout= sticky_cookie= sticky_ttl=" ;;
+                       create)  sub="--domain= --backends= --aliases= --scheme= --method= --health= --tcp --port= --proxy-protocol --allow=" ;;
+                       ssl)     sub="--force-https=" ;;
+                       show|stats) sub="--json" ;;
+                       delete)  sub="--yes" ;;
+                   esac ;;
+                *) sub="--weight= --backup --no-backup --max-conns= --label= --json" ;;
+            esac ;;
+
+        shield)
+            case $pos in
+                1) sub="list $(_cipi_apps) --json" ;;
+                2) sub="harden rate ip block bots waf off status --json" ;;
+                3) case "$w2" in
+                       rate)   sub="add remove --all --json" ;;
+                       ip)     sub="allow deny remove --all --json" ;;
+                       block)  sub="add remove --all --json" ;;
+                       bots)   sub="block allow add remove --all --json" ;;
+                       waf)    sub="detect block off on set events top test exclude skip --json" ;;
+                       harden) sub="--dry-run" ;;
+                       off)    sub="--yes" ;;
+                   esac ;;
+                *) case "$w2" in
+                       rate)   sub="10r/m 30r/m 5r/s --method=POST --burst=" ;;
+                       ip)     sub="--except= --path=" ;;
+                       bots)   sub="ai seo scanners empty" ;;
+                       waf)    sub="add remove --all --paranoia= --threshold= --preset=wordpress --preset=none --body-limit= --upload-limit= --oversize=pass --oversize=block --limit= --action=blocked --action=would-block --range=24h --range=7d --path= --param= --method=POST --data= --json" ;;
+                   esac ;;
+            esac ;;
+
+        waf)
+            case $pos in
+                1) sub="status install upgrade restart failure uninstall --json" ;;
+                2) case "$w1" in failure) sub="open closed" ;; install|upgrade) sub="--binary= --force" ;; uninstall) sub="--force --yes" ;; status) sub="--json" ;; esac ;;
+            esac ;;
+
         cache)
             case $pos in
                 1) sub="list $(_cipi_apps) --json" ;;
-                2) sub="on off ttl size storage clear purge exclude object status --json" ;;
+                2) sub="on off ttl size storage clear purge exclude cookies params warm object status --json" ;;
                 3) case "$w2" in
                        on)      sub="--ttl= --size= --storage= --exclude= --no-deploy-clear --deploy-clear" ;;
                        ttl)     sub="30s 5m 10m 1h 1d" ;;
                        size)    sub="128m 256m 512m 1g" ;;
                        storage) sub="memory disk" ;;
                        exclude) sub="add remove set --json" ;;
+                       cookies|params) sub="add remove set --json" ;;
+                       warm) sub="on off now --max= --json" ;;
                        object)  sub="on off memory flush status --json" ;;
                        status)  sub="--json" ;;
                    esac ;;
                 *) case "$w2" in
                        on)      sub="--ttl= --size= --storage= --exclude= --no-deploy-clear --deploy-clear" ;;
-                       exclude) [[ "${words[vi+3]:-}" == remove ]] && sub="--all" ;;
+                       exclude|cookies) [[ "${words[vi+3]:-}" == remove ]] && sub="--all" ;;
                        object)  case "${words[vi+3]:-}" in
                                     on) sub="--memory=" ;;
                                     memory) sub="64mb 128mb 256mb 512mb 1gb" ;;
@@ -578,7 +713,7 @@ _cipi_complete() {
                        default-server) sub="status on off" ;;
                        wildcards)      sub="status sync --json" ;;
                        http2|http3)    sub="on off status" ;;
-                       real-ip)        sub="cloudflare status refresh off"; sub+=" lock unlock" ;;
+                       real-ip)        sub="cloudflare status refresh off"; sub+=" lock unlock"; sub+=" sources proxy tunnel fastly bunny cloudfront url proxy-protocol --header= --port= --json" ;;
                        upgrade)        sub="--yes" ;;
                        show|edit|set|reset) sub="$(_cipi_apps)" ;;
                    esac ;;
@@ -637,8 +772,8 @@ _cipi_complete() {
         sync)      [[ $pos -eq 1 ]] && sub="export import push list pubkey trust" ;;
         ssh)
             case $pos in
-                1) sub="list add remove rename apps hardening" ;;
-                2) case "$w1" in apps) sub="enable disable sync --json" ;; hardening) sub="high --json" ;; esac ;;
+                1) sub="list add remove rename apps hardening port" ;;
+                2) case "$w1" in apps) sub="enable disable sync --json" ;; hardening) sub="high --json" ;; port) sub="move confirm revert --json --now --minutes= --force" ;; esac ;;
                 3) case "$w1" in apps) sub="$(_cipi_apps) --all" ;; esac ;;
             esac ;;
 

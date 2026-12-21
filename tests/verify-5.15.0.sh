@@ -195,7 +195,9 @@ grep -q '_notify_fanout "$SUBJECT" "$BODY" "$NOTIFY_TRIGGER" >/dev/null 2>&1 &' 
 for e in 'nginx real-ip status --json' 'nginx real-ip cloudflare' 'nginx real-ip refresh' 'nginx real-ip off --yes'; do
     grep -q "/usr/local/bin/cipi ${e}, " "${LIB}/cipi-api-sudoers.sh" && pass "panel sudoers: ${e}" || fail "sudoers lacks ${e}"
 done
-! grep -qE 'nginx real-ip \*|nginx real-ip [a-z]+ \*|nginx real-ip off(, |$)' "${LIB}/cipi-api-sudoers.sh" \
+# 6.0.0: the sources that are given addresses (proxy, tunnel, url, proxy-protocol)
+# take arguments, and those alone; every other form stays spelled out.
+! grep -E 'nginx real-ip \*|nginx real-ip [a-z-]+ \*|nginx real-ip off(, |$)' "${LIB}/cipi-api-sudoers.sh" | grep -qvE 'nginx real-ip (proxy|tunnel|url|proxy-protocol) \*, ' \
     && pass "panel sudoers: off only with --yes, no wildcard" || fail "sudoers too wide"
 RIP="${TMP}/realip"; mkdir -p "${RIP}/conf.d" "${RIP}/ips" "${RIP}/cron"
 RN() {

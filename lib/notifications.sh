@@ -90,6 +90,9 @@ package_install|Packages|Optional package installed
 package_remove|Packages|Optional package removed
 db_create|Database|Database created
 db_delete|Database|Database deleted
+pitr_config|Database|Point-in-time recovery turned on or off
+pitr_recover|Database|Database recovered to a point in time
+pitr_fail|Backup|A base for point-in-time recovery could not be made
 db_switch|Database|Server on port 3306 replaced (MariaDB ⇄ MySQL)
 db_uninstall|Database|Database server removed from this machine
 search_install|Search|Meilisearch installed
@@ -121,10 +124,17 @@ scan_enable|Security|Nightly malware scan enabled
 scan_hit|Security|Malware scan found infected files
 scan_incomplete|Security|Malware scan did not finish
 scan_integrity|Security|Release files drifted from the deploy manifest
+log_forward|Security|Log forwarding to another server turned on or off
+secscan_issue|Security|Security Scanner found new or reopened issues on an app
+secscan_report|Security|Security Scanner report (a scan that found nothing new)
+secscan_error|Monitor|Error in an app's logs: new, or back after a week without it
 backup_fail|Backup|Backup failed
 backup_stale|Backup|Backup overdue (no successful run in its window)
 backup_config|Security|Backup destinations, settings or encryption key changed
 cron_fail|Cron|Cron job failed
+wp_update|WordPress|WordPress, its plugins or its themes updated, or a snapshot put back
+wp_update_fail|WordPress|A WordPress update did not hold and was undone
+wp_login_link|WordPress|One-time link into wp-admin made
 ini_set|PHP|PHP setting changed
 yml_apply|cipi.yml|cipi.yml applied
 yml_fail|cipi.yml|cipi.yml invalid or could not be applied
@@ -141,6 +151,9 @@ git_configure|Git|Git provider token configured
 sync_export|Sync|Apps exported
 sync_import|Sync|Apps imported
 sync_push|Sync|Apps pushed to remote
+docker_service|Services|Docker service added or removed
+mailer_config|Services|Cipi Mailer installed or removed, a domain added
+storage_config|Services|Cipi Storage installed, a bucket made public, the S3 API put on a domain
 service_restart|Services|Service restarted
 service_start|Services|Service started
 service_stop|Services|Service stopped
@@ -173,10 +186,10 @@ _notify_trigger_category_id() {   # <trigger> → its category, as an id
 # Failures and security events: what needs someone now. ntfy and Pushover
 # raise these in priority; "urgent" sends a channel these alone.
 _notify_trigger_urgent() {
-    local urgent=" ssh_login sudo su scan_hit scan_integrity scan_incomplete crowdsec_rescue"
+    local urgent=" ssh_login sudo su scan_hit scan_integrity scan_incomplete secscan_issue secscan_error crowdsec_rescue"
     urgent+=" backup_fail backup_stale deploy_fail deploy_health_fail deploy_snapshot_fail health_fail serverless_deploy_fail"
     urgent+=" monitor_services monitor_workers monitor_fs monitor_disk monitor_app_disk monitor_http_5xx monitor_tunnel monitor_mesh"
-    urgent+=" cron_fail yml_fail yml_post_fail security_upgrade_fail "
+    urgent+=" cron_fail yml_fail yml_post_fail wp_update_fail pitr_fail security_upgrade_fail "
     [[ -n "${1:-}" && "$urgent" == *" ${1} "* ]]
 }
 

@@ -1213,6 +1213,15 @@ JSON
     if [[ -n "$valkey_port" ]]; then
         app_set_json "$app_user" valkey_port "$valkey_port"
     fi
+    # Encryption at rest is on (cipi encryption): the new app's home goes onto
+    # the volume with the others'. It has no code yet — nothing runs in it.
+    if [[ -s "${CIPI_CONFIG}/encryption.json" && -f "${CIPI_LIB}/encryption.sh" ]]; then
+        source "${CIPI_LIB}/encryption.sh"; encryption_adopt_app "$app_user" || true
+    fi
+    # Logs are forwarded (cipi logs forward): the new app's are followed too.
+    if [[ -f "${CIPI_CONFIG}/logforward.json" && -f "${CIPI_LIB}/logforward.sh" ]]; then
+        source "${CIPI_LIB}/logforward.sh"; logforward_refresh || true
+    fi
     log_action "APP CREATED: $app_user domain=$domain env=${env_label} php=$php_ver engine=${db_engine:-none}${db_new:+ db=${db_new}/${db_new_engine}} octane=${octane_server:-none}${NODE_OPT_MODE:+ node=${NODE_OPT_MODE}/${NODE_OPT_VERSION}}${node_build:+ build=${node_build}}"
 
     # Email notification
@@ -2625,7 +2634,7 @@ app_delete() {
     # reload: a zone nothing uses is harmless, a vhost that names a zone that
     # is gone would stop every reload of nginx.
     declare -f cache_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/cache.sh" 2>/dev/null || true
-    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}" "/etc/nginx/cipi-webhooks/${app}.conf"; nginx_octane_upstream_remove "$app"; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
+    step "Nginx...";       rm -f "/etc/nginx/sites-enabled/${app}" "/etc/nginx/sites-available/${app}" "/etc/nginx/cipi-webhooks/${app}.conf"; nginx_octane_upstream_remove "$app"; if [[ -f "${CIPI_LIB}/shield.sh" ]]; then declare -f shield_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/shield.sh" 2>/dev/null || true; declare -f shield_remove_app >/dev/null 2>&1 && shield_remove_app "$app"; fi; if [[ -f "${CIPI_LIB}/optimizer.sh" ]]; then declare -f optimizer_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/optimizer.sh" 2>/dev/null || true; declare -f optimizer_remove_app >/dev/null 2>&1 && optimizer_remove_app "$app"; fi; if [[ -f "${CIPI_LIB}/analytics.sh" ]]; then declare -f analytics_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/analytics.sh" 2>/dev/null || true; declare -f analytics_remove_app >/dev/null 2>&1 && analytics_remove_app "$app"; fi; if [[ -f "${CIPI_LIB}/secscan.sh" ]]; then declare -f secscan_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/secscan.sh" 2>/dev/null || true; declare -f secscan_remove_app >/dev/null 2>&1 && secscan_remove_app "$app"; fi; if [[ -d "/var/lib/cipi/wp/${app}" && -f "${CIPI_LIB}/wp.sh" ]]; then declare -f wp_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/wp.sh" 2>/dev/null || true; declare -f wp_remove_app >/dev/null 2>&1 && wp_remove_app "$app"; fi; if [[ -f "${CIPI_CONFIG}/docker.json" && -f "${CIPI_LIB}/docker.sh" ]]; then declare -f docker_unlink_app >/dev/null 2>&1 || source "${CIPI_LIB}/docker.sh" 2>/dev/null || true; declare -f docker_unlink_app >/dev/null 2>&1 && docker_unlink_app "$app"; fi; if [[ -f "${CIPI_CONFIG}/storage.json" && -f "${CIPI_LIB}/storage.sh" ]]; then declare -f storage_remove_app >/dev/null 2>&1 || source "${CIPI_LIB}/storage.sh" 2>/dev/null || true; declare -f storage_remove_app >/dev/null 2>&1 && storage_remove_app "$app"; fi; if [[ -f "${CIPI_CONFIG}/logforward.json" && -f "${CIPI_LIB}/logforward.sh" ]]; then declare -f logforward_refresh >/dev/null 2>&1 || source "${CIPI_LIB}/logforward.sh" 2>/dev/null || true; declare -f logforward_refresh >/dev/null 2>&1 && logforward_refresh; fi; if declare -f cache_remove_app >/dev/null 2>&1; then cache_remove_app "$app"; fi; rm -f "$(_nginx_custom_file "$app")"; reload_nginx
     step "PHP-FPM...";     rm -f "/etc/php/${p}/fpm/pool.d/${app}.conf"; jit_fpm_global_sync "$p" "" "$app" >/dev/null 2>&1 || true; reload_php_fpm "$p" 2>/dev/null||true
     if [[ -n "$(app_get "$app" octane)" ]]; then
         rm -rf "${OCTANE_APP_INI_ROOT:?}/${app}"
@@ -2690,6 +2699,11 @@ app_delete() {
     # A certificate of the operator's own goes with the app: its key is not left on the server.
     [[ -n "$app" && "$app" != */* && -d "${CIPI_CUSTOM_CERT_DIR}/${app}" ]] && rm -rf "${CIPI_CUSTOM_CERT_DIR:?}/${app}"
     step "User & files..."
+    # Encryption at rest (cipi encryption): the app's home is a mount of the
+    # volume — it leaves the volume first, and its place is a folder again.
+    if [[ -s "${CIPI_CONFIG}/encryption.json" && -f "${CIPI_LIB}/encryption.sh" ]]; then
+        source "${CIPI_LIB}/encryption.sh"; encryption_release_app "$app" || true
+    fi
     # Kill leftover processes, userdel -r with rm -rf /home/<app> fallback (SSH keys included)
     remove_app_linux_user "$app"
     step "Config...";      app_remove "$app"
@@ -4498,8 +4512,22 @@ nginx_custom_render() {
 _create_nginx_vhost() {
     local rc=0
     _create_nginx_vhost_http "$@" || rc=$?
+    # An app with a shield (lib/shield.sh): the maps of its rules go at the
+    # top of the vhost just written. One file, written whole — nginx never
+    # has the rules without the maps, whichever way the writer returned.
+    declare -f shield_vhost_finish >/dev/null 2>&1 && shield_vhost_finish "$1"
     [[ $rc -eq 0 ]] || return $rc
+    # An app with the Optimizer on (lib/optimizer.sh): its lines go into the
+    # vhost just written — who the app is, its redirects and languages, the
+    # engine in each location that answers.
+    if [[ -f "${CIPI_LIB}/optimizer.sh" ]] && vault_read apps.json 2>/dev/null | jq -e --arg a "$1" '.[$a].optimizer.enabled == true' >/dev/null 2>&1; then
+        declare -f optimizer_vhost_finish >/dev/null 2>&1 || source "${CIPI_LIB}/optimizer.sh"
+        optimizer_vhost_finish "$1" || warn "Could not add the Optimizer's lines to the vhost of '${1}' — its pages are the app's own"
+    fi
     _nginx_vhost_tls "$1"
+    # Request times in the access logs (cipi traffic timing on): the vhost
+    # just written logs them like the others.
+    if declare -f nginx_timing_enabled >/dev/null 2>&1 && nginx_timing_enabled; then nginx_vhost_timing "/etc/nginx/sites-available/${1}" on || true; fi
     # This vhost's names may have just gained or lost HTTPS under another
     # app's wildcard, or its wildcard come or go (lib/common.sh).
     declare -f nginx_wildcard_guard_sync >/dev/null 2>&1 && nginx_wildcard_guard_sync
@@ -4632,6 +4660,18 @@ EOF
     local custom_include=""
     declare -f nginx_custom_render >/dev/null 2>&1 && custom_include=$(nginx_custom_render "$app" || true)
     [[ -n "$custom_include" ]] && route_blocks+="${custom_include}"$'\n'
+
+    # The app's shield (cipi shield <app>): rate limits, IP rules, blocked
+    # paths, refused user agents, the WAF. First in the server block — what is
+    # refused is refused before a redirect or a proxy is looked at. Only for
+    # an app that has one: lib/shield.sh is not even read for the others.
+    if vault_read apps.json 2>/dev/null | jq -e --arg a "$app" '.[$a].shield != null' >/dev/null 2>&1; then
+        # shellcheck source=/dev/null
+        declare -f shield_render >/dev/null 2>&1 || source "${CIPI_LIB}/shield.sh"
+        local shield_blocks
+        shield_blocks=$(shield_render "$app" || true)
+        [[ -n "$shield_blocks" ]] && route_blocks="${shield_blocks}"$'\n'"${route_blocks}"
+    fi
 
     # client_max_body_size: the 256M of every vhost, unless the app's own
     # directives set it for the server block — the directive twice there is

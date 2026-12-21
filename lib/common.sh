@@ -1908,6 +1908,8 @@ ensure_apps_json_api_access() {
     fi
     chgrp cipi-api "${CIPI_CONFIG}" 2>/dev/null || true
     _cipi_safe_chmod 750 "${CIPI_CONFIG}"
+    # What the API needs to know what this server can do (#651): not a secret.
+    [[ -f "${CIPI_CONFIG}/version" ]] && _cipi_safe_chmod 644 "${CIPI_CONFIG}/version"
     _update_apps_public
 }
 

@@ -1,6 +1,7 @@
-# The checks of tests/verify-*.sh that fail on master, as .github/scripts/run-tests.sh
-# normalizes them. CI fails on any other. Never add a line to hide a new failure:
-# fix the test or the code. Remove a line when its check passes again.
+# The checks of tests/verify-*.sh that fail on master in CI (.github/workflows/ci.yml: Ubuntu 24.04,
+# as root, with the tools it installs), as .github/scripts/run-tests.sh normalizes them. CI fails
+# on any other. Never add a line to hide a new failure: fix the test or the code. Remove a line
+# when its check passes again (CI says which).
 verify-4.7.18.sh: lib/migrations/X.Y.Z.sh should not exist
 verify-5.0.0.sh: syntax laravel-octane.php
 verify-5.0.0.sh: syntax laravel.php
@@ -39,7 +40,7 @@ verify-5.2.2.sh: version.md is not X.Y.Z
 verify-5.2.3.sh: README omits Bitbucket
 verify-5.2.3.sh: README omits nginx upgrade
 verify-5.2.3.sh: version.md is not X.Y.Z
-verify-5.25.0-server.sh: high calls differ: 11a12,15
+verify-5.21.0.sh: validate_permission: vp=1 disk=false cached=true include='wp-config of b'
 verify-5.3.0.sh: README omits channels
 verify-5.3.0.sh: README omits cipi monitor
 verify-5.3.0.sh: README omits cipi zt
@@ -123,7 +124,6 @@ verify-5.9.1.sh: no PHP report: Migration X.Y.Z — nginx X.Y.Z security release
 verify-5.9.1.sh: php_security_floor 8.6
 verify-5.9.1.sh: php_security_floor: X.Y.Z X.Y.Z X.Y.Z X.Y.Z X.Y.Z 
 verify-5.9.1.sh: version.md is not X.Y.Z
-verify-logrotate-duplicates.sh: (exit 1)
 verify-optimizer.sh: apply i18n: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
 verify-optimizer.sh: apply perf: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
 verify-optimizer.sh: apply: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
@@ -143,5 +143,3 @@ verify-optimizer.sh: versions: {
 verify-optimizer.sh: vhost filters: server {
 verify-optimizer.sh: vhost includes: server {
 verify-php-security-2026-12-17.sh: version.md: X.Y.Z
-verify-ssh-port.sh: locked confirm: 80/tcp 443/tcp 22422/tcp
-verify-ssh-port.sh: locked: → sshd on ports 22622 and 22722...

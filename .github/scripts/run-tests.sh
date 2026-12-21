@@ -11,9 +11,11 @@
 # a second time before it counts: a few checks depend on timing, and a
 # failure that does not come back is reported as a warning.
 #
-# The known failures are the checks that already failed on master when CI
-# started, most of them old release tests that want version.md to be their
-# own version. A known failure that passes again is reported, so that its line
+# The known failures are the checks that already failed on master in CI when
+# it started, most of them old release tests that want version.md to be their
+# own version. They were taken from CI's own runs: each part prints its
+# failures in that form at the end, and a file with new failures prints the
+# end of its output. A known failure that passes again is reported, so that its line
 # can go. A new test, or a fix, never adds a line to that file: it makes its
 # checks pass.
 #
@@ -119,9 +121,10 @@ done
 
 if $write_known; then
     {
-        echo "# The checks of tests/verify-*.sh that fail on master, as .github/scripts/run-tests.sh"
-        echo "# normalizes them. CI fails on any other. Never add a line to hide a new failure:"
-        echo "# fix the test or the code. Remove a line when its check passes again."
+        echo "# The checks of tests/verify-*.sh that fail on master in CI (.github/workflows/ci.yml: Ubuntu 24.04,"
+        echo "# as root, with the tools it installs), as .github/scripts/run-tests.sh normalizes them. CI fails"
+        echo "# on any other. Never add a line to hide a new failure: fix the test or the code. Remove a line"
+        echo "# when its check passes again (CI says which)."
         sort -u "$out/known-now"
     } > tests/known-failures.txt
     echo "tests/known-failures.txt: $(grep -vc '^#' tests/known-failures.txt) line(s)"

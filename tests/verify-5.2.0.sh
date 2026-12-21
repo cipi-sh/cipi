@@ -532,7 +532,7 @@ printf '%s\n' "$gen" | bash -n 2>/dev/null \
 printf '%s\n' "$gen" | grep -q 'complete -F _cipi_complete cipi' \
     && pass "generated script registers _cipi_complete" || fail "generated script registers nothing"
 zgen=$(bash -c 'source "'"${LIB}"'/completion.sh"; _completion_zsh_script' 2>/dev/null)
-printf '%s\n' "$zgen" | head -1 | grep -q '^#compdef cipi' \
+head -1 <<< "$zgen" | grep -q '^#compdef cipi' \
     && pass "zsh script carries the #compdef tag" || fail "zsh script has no #compdef tag"
 printf '%s\n' "$zgen" | grep -q 'bashcompinit' \
     && pass "zsh script bridges via bashcompinit" || fail "zsh script does not load bashcompinit"

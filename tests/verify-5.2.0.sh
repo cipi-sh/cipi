@@ -30,8 +30,8 @@ code_grep() {
 
 echo "=== Cipi 5.2.0 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.2.0" ]] \
-    && pass "version.md is 5.2.0" || fail "version.md is not 5.2.0"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.2.0 "$v" | sort -V | head -1)" == 5.2.0 ]] \
+    && pass "version.md is ${v} (>= 5.2.0)" || fail "version.md is not 5.2.0: ${v}"
 grep -q '^## \[5.2.0\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.2.0 entry" || fail "CHANGELOG has no 5.2.0 entry"
 [[ -f "${LIB}/migrations/5.2.0.sh" ]] \
@@ -336,7 +336,7 @@ if grep -A30 '^## \[5.2.0\]' "${ROOT}/CHANGELOG.md" | grep -q '~100'; then
 else
     pass "changelog does not quote ~100MB engine-only"
 fi
-grep -A30 '^## \[5.2.0\]' "${ROOT}/CHANGELOG.md" | grep -q 'cscli bouncers add' \
+grep -q 'cscli bouncers add' <<< "$(grep -A30 '^## \[5.2.0\]' "${ROOT}/CHANGELOG.md")" \
     && pass "changelog mentions bouncer registration" || fail "changelog silent on bouncer"
 grep -A40 '^## \[5.2.0\]' "${ROOT}/CHANGELOG.md" | grep -qi 'rescue' \
     && pass "changelog mentions the rescue listener" || fail "changelog silent on rescue"

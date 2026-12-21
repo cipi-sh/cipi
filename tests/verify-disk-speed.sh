@@ -43,8 +43,11 @@ for c in mariadb psql; do printf '#!/bin/bash\nexit 0\n' > "${D}/bin/$c"; done
 chmod +x "${D}/bin/"*
 sed "s#\"/home/#\"${D}/home/#g" "${LIB}/disk.sh" > "${D}/disk.sh"
 ! grep -n '"/home/' "${D}/disk.sh" && pass "the test copy reads only the test directory" || fail "the copy still points at /home"
+mkdir -p "${TMP}/tmpdir"
+# mktemp -d in disk.sh makes its folders here: looking at the whole of /tmp
+# counted the folders of other tests running at the same time.
 dk() {
-    PATH="${D}/bin:${PATH}" CIPI_CONFIG="${D}/etc" CIPI_LIB="${D}/lib" bash -c '
+    TMPDIR="${TMP}/tmpdir" PATH="${D}/bin:${PATH}" CIPI_CONFIG="${D}/etc" CIPI_LIB="${D}/lib" bash -c '
         set -euo pipefail
         BOLD=""; CYAN=""; DIM=""; NC=""; YELLOW=""; GREEN=""; RED=""
         error() { echo "ERROR: $*" >&2; }
@@ -71,7 +74,7 @@ jq -e '(.mariadb.databases | length) == 5 and .mariadb.on_disk_mb == 2 and (.pgs
 awk -v e="$e" 'BEGIN { exit !(e < 6.5) }' && pass "${e} s, where one after the other takes 9" || fail "took ${e} s"
 
 echo "--- nothing left behind"
-left=$(find /tmp -maxdepth 1 -newer "${D}/etc/apps.json" -name 'tmp.*' -type d 2>/dev/null | grep -v "^${TMP}$" | wc -l)
+left=$(find "${TMP}/tmpdir" -mindepth 1 -maxdepth 1 -type d | wc -l)
 [[ "$left" -eq 0 ]] && pass "the answers' folders are gone" || fail "${left} temporary folder(s) left"
 
 echo ""; echo "Result: ${PASS} passed, ${FAIL} failed"; [[ "$FAIL" -eq 0 ]]

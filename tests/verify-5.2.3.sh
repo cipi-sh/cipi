@@ -13,8 +13,8 @@ fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.2.3 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.2.3" ]] \
-    && pass "version.md is 5.2.3" || fail "version.md is not 5.2.3"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.2.3 "$v" | sort -V | head -1)" == 5.2.3 ]] \
+    && pass "version.md is ${v} (>= 5.2.3)" || fail "version.md is not 5.2.3: ${v}"
 grep -q '^## \[5.2.3\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.2.3 entry" || fail "CHANGELOG has no 5.2.3 entry"
 grep -q 'was a public URL on custom apps' "${ROOT}/CHANGELOG.md" \
@@ -283,8 +283,7 @@ if grep -E 'cipi (nginx|db|service) upgrade' "${ROOT}/setup.sh" | grep -q cron; 
 else
     pass "setup.sh does not cron nginx/db/valkey upgrades"
 fi
-grep -q 'cipi nginx upgrade' "${ROOT}/README.md" \
-    && pass "README documents cipi nginx upgrade" || fail "README omits nginx upgrade"
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
 grep -q 'manual stack upgrades' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG documents stack upgrades" || fail "CHANGELOG omits stack upgrades"
 
@@ -335,8 +334,6 @@ grep -q 'cipi git codecommit-token' "${ROOT}/cipi" \
     && pass "help lists codecommit-token" || fail "help omits codecommit-token"
 grep -q 'Git forges beyond GitHub' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG documents the new forges" || fail "CHANGELOG omits new forges"
-grep -q 'Bitbucket' "${ROOT}/README.md" \
-    && pass "README mentions Bitbucket" || fail "README omits Bitbucket"
 
 # Run detect/parse without vault (pure functions).
 eval "$(sed -n '/^_git_detect_provider()/,/^}/p; /^_git_parse_origin_repo()/,/^}/p; /^_git_parse_bitbucket_repo()/,/^}/p; /^_git_parse_azure_repo()/,/^}/p; /^_git_parse_codecommit_repo()/,/^}/p; /^_git_url_host()/,/^}/p' "${LIB}/git.sh")"

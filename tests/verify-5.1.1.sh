@@ -140,7 +140,7 @@ grep -q '_create_fpm_pool' "$M"    && pass "migration rebuilds FPM pools"    || 
 grep -q '_create_nginx_vhost' "$M" && pass "migration repairs drifted vhosts" || fail "migration repairs drifted vhosts"
 
 # ── 9. Version ──────────────────────────────────────────────────
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.1.1" ]] && pass "version.md is 5.1.1" || fail "version.md is not 5.1.1"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.1.1 "$v" | sort -V | head -1)" == 5.1.1 ]] && pass "version.md is ${v} (>= 5.1.1)" || fail "version.md is not 5.1.1: ${v}"
 grep -q '^## \[5.1.1\]' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG has a 5.1.1 entry" || fail "CHANGELOG has a 5.1.1 entry"
 
 echo ""

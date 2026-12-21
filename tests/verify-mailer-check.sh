@@ -38,7 +38,10 @@ while True:
 SILENT=$!
 sleep 0.5
 
-H="export CIPI_LIB='$LIB' CIPI_CONFIG='$TMP/cfg' PATH='$TMP/bin:'\"\$PATH\" MAILER_PROBE=127.0.0.1 MAILER_IP=203.0.113.10 MAILER_PROBE_SECS=3 MAILER_BLOCKLISTS='a.test b.test c.test';"
+mkdir -p "$TMP/tmpdir"
+# mktemp -d in mailer.sh makes its folders here: looking at the whole of /tmp
+# counted the folders of other tests running at the same time.
+H="export TMPDIR='$TMP/tmpdir' CIPI_LIB='$LIB' CIPI_CONFIG='$TMP/cfg' PATH='$TMP/bin:'\"\$PATH\" MAILER_PROBE=127.0.0.1 MAILER_IP=203.0.113.10 MAILER_PROBE_SECS=3 MAILER_BLOCKLISTS='a.test b.test c.test';"
 H+=" RED=; GREEN=; YELLOW=; CYAN=; DIM=; NC=; BOLD=; source '$LIB/common.sh' 2>/dev/null;"
 H+=" vault_read() { cat '$TMP/cfg/'\"\$1\" 2>/dev/null || echo '{}'; };"
 H+=" source '$LIB/mailer.sh'; _ml_cert() { echo /nonexistent x letsencrypt; };"
@@ -68,7 +71,7 @@ jq -e '.server[0] | .status == "skip" and (.detail | test("smtp.relay.test"))' <
     && pass "port 25 is not probed: the relay is named" || fail "relay: $(jq -c '.server[0]' <<< "$j")"
 
 echo "--- nothing left behind"
-left=$(find /tmp -maxdepth 1 -newer "$TMP/cfg" -name 'tmp.*' -type d 2>/dev/null | grep -v "^${TMP}$" | wc -l)
+left=$(find "$TMP/tmpdir" -mindepth 1 -maxdepth 1 -type d | wc -l)
 [[ "$left" -eq 0 ]] && pass "the answers' folders are gone" || fail "${left} temporary folder(s) left"
 
 echo ""; echo "Result: ${PASS} passed, ${FAIL} failed"; [[ "$FAIL" -eq 0 ]]

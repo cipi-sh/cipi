@@ -49,8 +49,8 @@ export RED="" GREEN="" YELLOW="" CYAN="" DIM="" NC="" BOLD=""
 
 echo "=== Cipi 5.5.1 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.5.1" ]] \
-    && pass "version.md is 5.5.1" || fail "version.md is not 5.5.1"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.5.1 "$v" | sort -V | head -1)" == 5.5.1 ]] \
+    && pass "version.md is ${v} (>= 5.5.1)" || fail "version.md is not 5.5.1: ${v}"
 grep -q '^## \[5.5.1\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.5.1 entry" || fail "CHANGELOG has no 5.5.1 entry"
 [[ -f "${LIB}/migrations/5.5.1.sh" ]] && pass "5.5.1 migration present" || fail "missing 5.5.1 migration"
@@ -114,6 +114,21 @@ _ensure_nginx_octane_map() { :; }
 app_log_dir() { echo "/var/log/cipi-apps/${1:-}"; }; app_log_dir_ensure() { return 0; }; app_log_links_default() { :; }   # 5.9.0: the log directory, not on this machine
 _ensure_suspended_page() { :; }
 export SUSPENDED_DIR=/var/www/cipi-suspended
+# What the generator asks since this release, none of it set for these apps:
+# a certificate of the operator's (5.12.0), a request timeout of the app's own
+# and nginx directives of its own (cipi app limits, cipi nginx). Without them
+# it stopped at the first vhost and the checks below never ran.
+app_custom_cert_active() { return 1; }
+app_request_timeout() { echo 300; }
+nginx_custom_sets() { return 1; }
+nginx_custom_render() { :; }
+export CIPI_LIB="$LIB"
+APP_COMING_SOON_FILE="coming-soon.html"
+# The helpers of common.sh it calls since, as they are.
+eval "$(fnx "${LIB}/common.sh" nginx_pp_enabled nginx_pp_port app_framework app_php_entry nginx_http3_enabled nginx_octane_upstream_name)"
+CIPI_NGINX_PP_FILE="${TMP}/no-proxy-protocol" CIPI_NGINX_HTTP3_CONF="${TMP}/no-http3"   # neither is on here
+# The Octane upstream is a file under /etc/nginx (#634): not on this machine.
+nginx_octane_upstream_write() { :; }; nginx_octane_upstream_remove() { :; }
 
 for d in shop.test tun.test wild.test oct.test susp.test cust.test; do
     mkdir -p "${TMP}/le/${d}"; : > "${TMP}/le/${d}/fullchain.pem"; : > "${TMP}/le/${d}/privkey.pem"
@@ -123,7 +138,7 @@ mkdir -p "${TMP}/origin/orig"; echo x > "${TMP}/origin/orig/cert.pem"; echo x > 
 gen="${TMP}/gen.sh"
 fnx "${LIB}/app.sh" _create_nginx_vhost _nginx_vhost_tls _create_nginx_vhost_http _nginx_cipi_yml_deny_block \
         _nginx_reverb_location_block _nginx_redirect_location_blocks _nginx_proxy_location_blocks \
-        _routes_regex_escape _www_resolve_pair \
+        _routes_regex_escape _www_resolve_pair _nginx_sensitive_files_block _nginx_build_assets_block \
     | sed -e "s#/etc/nginx/sites-available/#${TMP}/sites/#g" -e "s#/home/#${TMP}/home/#g" > "$gen"
 [[ -s "$gen" ]] || fail "could not extract the vhost generator"
 if only_test_paths "$gen" >/dev/null; then

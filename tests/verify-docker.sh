@@ -20,6 +20,10 @@ echo "=== Docker services: cipi docker ==="
 command -v jq >/dev/null 2>&1 || { echo "  (jq not installed)"; exit 1; }
 for f in docker.sh app.sh completion.sh cipi-api-sudoers.sh; do bash -n "${LIB}/${f}" && pass "${f} parses" || fail "${f} parse"; done
 REAL_DOCKER=$(command -v docker 2>/dev/null || true)
+# docker without its compose plugin cannot read a compose file: the stand-in
+# then answers for it, as on a machine with no docker at all (it failed 21
+# checks where it should have skipped the one that needs the real thing).
+if [[ -n "$REAL_DOCKER" ]] && ! "$REAL_DOCKER" compose version >/dev/null 2>&1; then REAL_DOCKER=""; fi
 
 S="${TMP}/s"; mkdir -p "$S/bin" "$S/cfg" "$S/log" "$S/etc" "$S/data" "$S/state" "$S/dockercfg"
 # nobody runs the stand-in for docker (and, through it, the real docker compose config): it may pass through.
@@ -149,6 +153,13 @@ ok=1; for bad in '--compose=/etc' "--compose=$S" '--compose=-' '--git=https://gi
 done
 [[ "$ok" == 1 ]] && pass "…but not a file or a folder of the server: from the panel a compose file is sent (stage), or the project comes from Git" || fail "panel compose"
 
+# A project is read by the real `docker compose config`, which the stand-in cannot be:
+# without it the project checks are skipped, not failed (the lines below are not
+# indented, to keep their history).
+if [[ -z "$REAL_DOCKER" ]]; then
+    echo "--- Compose projects: skipped, no docker compose here to read a compose file"
+else
+
 echo "--- a Compose project, sent as a file (the panel's way): stage, then add"
 cat > "$S/stack.yml" <<'YML'
 x-common: &common
@@ -268,6 +279,8 @@ o=$(dk remove stack); [[ "$o" == *"'stack' is removed — its data stays in $S/d
     && pass "remove: its containers and what it built go, its folder and volumes stay" || fail "remove project: $o"
 dk add stack --git=https://github.com/acme/stack.git --branch=main --path=deploy >/dev/null; dk key stack >/dev/null
 o=$(dk remove stack --purge --yes); [[ "$o" == *"removed, and its data deleted"* && ! -d "$S/data/stack" && ! -f "$S/etc/.keys/stack" ]] && grep -q 'down -v --remove-orphans' "$S/calls.log" && pass "remove --purge: its volumes, its folder and its deploy key too" || fail "purge project: $o"
+
+fi  # the Compose projects
 
 echo "--- private registries"
 o=$(printf 'tok3n-value' | bash -c "$H docker_command login ghcr.io --username=andrea" 2>&1)

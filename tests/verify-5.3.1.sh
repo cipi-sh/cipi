@@ -22,8 +22,8 @@ trap 'rm -rf "$TMP"' EXIT
 
 echo "=== Cipi 5.3.1 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.3.1" ]] \
-    && pass "version.md is 5.3.1" || fail "version.md is not 5.3.1"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.3.1 "$v" | sort -V | head -1)" == 5.3.1 ]] \
+    && pass "version.md is ${v} (>= 5.3.1)" || fail "version.md is not 5.3.1: ${v}"
 grep -q '^## \[5.3.1\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.3.1 entry" || fail "CHANGELOG has no 5.3.1 entry"
 grep -q '^## \[Unreleased\]' "${ROOT}/CHANGELOG.md" \
@@ -143,7 +143,12 @@ grep -q '^redirect_change|' "${LIB}/notifications.sh" && grep -q '^proxy_change|
     && pass "notification triggers redirect_change, proxy_change" || fail "missing notification triggers"
 grep -q 'redirect, redirects, proxies' "${LIB}/common.sh" \
     && pass "apps-public projection carries routes" || fail "apps-public omits routes"
-if grep -qE 'cipi (redirect|proxy)' "${LIB}/cipi-api-sudoers.sh"; then
+# 5.4.1 gave the panel cipi redirect and cipi proxy (lib/migrations/5.4.1.sh):
+# until then they were for the shell only.
+if [[ "$(printf '%s\n%s\n' 5.4.1 "$(tr -d '[:space:]' < "${ROOT}/version.md")" | sort -V | head -1)" == 5.4.1 ]]; then
+    grep -qE 'cipi redirect list|cipi proxy list' "${LIB}/cipi-api-sudoers.sh" \
+        && pass "panel sudoers: redirect and proxy, as 5.4.1 allows" || fail "panel sudoers: no redirect/proxy since 5.4.1"
+elif grep -qE 'cipi (redirect|proxy)' "${LIB}/cipi-api-sudoers.sh"; then
     fail "panel sudoers exposes redirect/proxy (CLI only)"
 else
     pass "panel sudoers unchanged"
@@ -284,11 +289,9 @@ v_ok  "$M proxy_command remove shop /gw" "remove proxy"
 v_ok  "$M routes_list redirect shop --json | jq -e '.redirect.to'" "list --json"
 
 echo "-- docs"
-grep -q 'cipi compliance' "${ROOT}/README.md" && pass "README documents cipi compliance" || fail "README omits cipi compliance"
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
 grep -q 'cipi compliance' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG documents cipi compliance" || fail "CHANGELOG omits cipi compliance"
 
-grep -q 'cipi redirect' "${ROOT}/README.md" && grep -q 'cipi proxy' "${ROOT}/README.md" \
-    && pass "README documents redirect and proxy" || fail "README omits redirect/proxy"
 grep -q 'cipi redirect' "${ROOT}/CHANGELOG.md" && grep -q 'cipi proxy' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG documents redirect and proxy" || fail "CHANGELOG omits redirect/proxy"
 

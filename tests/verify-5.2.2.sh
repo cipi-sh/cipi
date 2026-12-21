@@ -14,8 +14,8 @@ fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.2.2 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.2.2" ]] \
-    && pass "version.md is 5.2.2" || fail "version.md is not 5.2.2"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.2.2 "$v" | sort -V | head -1)" == 5.2.2 ]] \
+    && pass "version.md is ${v} (>= 5.2.2)" || fail "version.md is not 5.2.2: ${v}"
 grep -q '^## \[5.2.2\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.2.2 entry" || fail "CHANGELOG has no 5.2.2 entry"
 [[ ! -f "${LIB}/migrations/5.2.2.sh" ]] \
@@ -370,13 +370,7 @@ else
     pass "optional packages install only on request"
 fi
 
-echo "-- README"
-grep -q 'cipi search install' "${ROOT}/README.md" \
-    && pass "README documents cipi search install" || fail "README omits cipi search install"
-grep -q 'Meilisearch' "${ROOT}/README.md" \
-    && pass "README mentions Meilisearch" || fail "README omits Meilisearch"
-grep -q 'cipi package install' "${ROOT}/README.md" \
-    && pass "README documents cipi package install" || fail "README omits cipi package"
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

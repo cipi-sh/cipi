@@ -13,10 +13,13 @@ fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.0.5 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.0.5" ]] && pass "version.md is 5.0.5" || fail "version.md"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.0.5 "$v" | sort -V | head -1)" == 5.0.5 ]] && pass "version.md is ${v} (>= 5.0.5)" || fail "version.md: ${v}"
 [[ -f "${LIB}/migrations/5.0.5.sh" ]] && pass "migration 5.0.5 present" || fail "migration 5.0.5"
 [[ -f "${LIB}/migrations/5.0.4.sh" ]] && pass "migration 5.0.4 still present" || fail "migration 5.0.4 missing"
-[[ ! -f "${LIB}/migrations/5.0.6.sh" ]] && pass "no stray 5.0.6 migration" || fail "5.0.6 migration present"
+# Only while version.md says 5.0.5: the releases after it bring their own.
+if [[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == 5.0.5 ]]; then
+    [[ ! -f "${LIB}/migrations/5.0.6.sh" ]] && pass "no stray 5.0.6 migration" || fail "5.0.6 migration present"
+fi
 
 bash -n "${LIB}/vault.sh" && pass "vault.sh syntax" || fail "vault.sh syntax"
 bash -n "${LIB}/app.sh" && pass "app.sh syntax" || fail "app.sh syntax"

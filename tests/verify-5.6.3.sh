@@ -16,8 +16,8 @@ fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.6.3 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.6.3" ]] \
-    && pass "version.md is 5.6.3" || fail "version.md is not 5.6.3"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.6.3 "$v" | sort -V | head -1)" == 5.6.3 ]] \
+    && pass "version.md is ${v} (>= 5.6.3)" || fail "version.md is not 5.6.3: ${v}"
 grep -q '^## \[5.6.3\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.6.3 entry" || fail "CHANGELOG has no 5.6.3 entry"
 for f in common.sh php.sh php-apt.sh app.sh api.sh gui.sh node.sh migrations/5.6.3.sh; do
@@ -223,7 +223,8 @@ out=$(_php_frankenphp_report); rc=$?
 rm -f "${APPDIR}/frankenphp"
 out=$(_php_frankenphp_report); rc=$?
 [[ $rc -eq 0 && "$out" == *"no FrankenPHP binary"* ]] && pass "missing binary is reported, not failed" || fail "missing binary: rc=${rc} ${out}"
-grep -q 'runuser -u "\$app" --' "${LIB}/php.sh" && pass "php.sh runs the binary through runuser -u <app>" \
+# 5.10.0 moved the FrankenPHP binaries to lib/frankenphp.sh, which runs them as the app's user too.
+cat "${LIB}/php.sh" "${LIB}/frankenphp.sh" 2>/dev/null | grep -qE 'runuser -u "\$(app|user)" --' && pass "the FrankenPHP binary runs through runuser -u <app>" \
     || fail "php.sh does not drop to the app user"
 export PATH="$OLDPATH"
 

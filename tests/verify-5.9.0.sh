@@ -53,8 +53,8 @@ trap 'rm -rf "${TMP:?}"' EXIT
 
 echo "=== Cipi 5.9.0 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.9.0" ]] \
-    && pass "version.md is 5.9.0" || fail "version.md is not 5.9.0"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.9.0 "$v" | sort -V | head -1)" == 5.9.0 ]] \
+    && pass "version.md is ${v} (>= 5.9.0)" || fail "version.md is not 5.9.0: ${v}"
 grep -q '^## \[5.9.0\]' "${ROOT}/CHANGELOG.md" && grep -q 'BASH_VERSINFO' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.9.0 entry naming the -eq injection" || fail "CHANGELOG 5.9.0"
 for f in app.sh sync.sh php.sh api.sh gui.sh common.sh self-update.sh cipi-app-notify.sh cipi-api-sudoers.sh migrations/5.9.0.sh; do
@@ -680,7 +680,8 @@ fn deploy.sh _deploy_commit_info | hasq 'app_as "\$app" git ' && fn deploy.sh _d
     && pass "git reads a release as the app user (root does not run it on a tree the app controls)" || fail "git still runs as root on the app's releases"
 code cipi-deploy-audit.sh | hasq "safe.directory" || ! code cipi-deploy-audit.sh | hasq '_as_app git -C' \
     && fail "cipi-deploy-audit still runs git as root with safe.directory=*" || pass "cipi-deploy-audit reads REVISION, the repository and releases_log as the app user"
-grep -q 'runuser -u "\$app" -- setsid -w timeout' "${LIB}/php.sh" \
+# lib/frankenphp.sh since 5.10.0.
+cat "${LIB}/php.sh" "${LIB}/frankenphp.sh" 2>/dev/null | grep -qE 'runuser -u "\$(app|user)" -- setsid -w timeout' \
     && pass "the FrankenPHP binary of an app is asked its version without a terminal" || fail "php.sh runs the app's binary on root's terminal"
 grep -q 'pwd -P' "${LIB}/cipi-scan-manifest.sh" && fn scan.sh _scan_hash_tree | hasq 'is not inside' \
     && pass "integrity hashing stays inside the app's home" || fail "integrity hashing follows current/htdocs anywhere"

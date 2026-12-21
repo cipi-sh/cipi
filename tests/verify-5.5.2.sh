@@ -15,8 +15,8 @@ fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.5.2 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.5.2" ]] \
-    && pass "version.md is 5.5.2" || fail "version.md is not 5.5.2"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.5.2 "$v" | sort -V | head -1)" == 5.5.2 ]] \
+    && pass "version.md is ${v} (>= 5.5.2)" || fail "version.md is not 5.5.2: ${v}"
 grep -q '^## \[5.5.2\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.5.2 entry" || fail "CHANGELOG has no 5.5.2 entry"
 [[ -f "${LIB}/migrations/5.5.2.sh" ]] && pass "5.5.2 migration present" || fail "missing 5.5.2 migration"

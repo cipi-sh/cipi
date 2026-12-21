@@ -133,9 +133,12 @@ fi
     && pass "migration 4.7.18 documents consolidated db list fix" \
     || fail "migration 4.7.18 missing or incomplete"
 
-[[ ! -f "${LIB}/migrations/4.7.19.sh" ]] \
-    && pass "no migration 4.7.19 (fix lives in 4.7.18 only)" \
-    || fail "lib/migrations/4.7.19.sh should not exist"
+# Only while version.md says 4.7.18: the releases after it bring their own.
+if [[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == 4.7.18 ]]; then
+    [[ ! -f "${LIB}/migrations/4.7.19.sh" ]] \
+        && pass "no migration 4.7.19 (fix lives in 4.7.18 only)" \
+        || fail "lib/migrations/4.7.19.sh should not exist"
+fi
 
 # 4.7.16 stays a chmod-only historical step (no _cipi_config_writable retrofit).
 # Sed delimiters must be `#` — `|` + `||` in the replacement breaks self-update.

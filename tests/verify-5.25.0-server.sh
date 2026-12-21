@@ -258,6 +258,7 @@ ssh_step() {
     R="$R" PATH="${SB}:${B}:${PATH}" bash -c 'set -e; set -o pipefail; RED=""; GREEN=""; YELLOW=""; CYAN=""; DIM=""; NC=""; BOLD=""
 step_msg() { echo "STEP $*"; }
 SSH_HARDENING="$1"; SERVER_IP_GIVEN="${GIVEN:-}"; shift; SSH_PUBKEYS=("$@")
+SSH_PORT=22   # setup.sh sets it before any step (SSH_PORT= in the environment, 22 by default)
 '"${body}"$'\nsetup_ssh' S "$level" "$@" > "$R/out" 2>&1
     echo "rc=$?" >> "$R/out"
 }
@@ -275,7 +276,9 @@ grep -qx 'chpasswd root' "$RH/calls" && [[ "$(jq -r '.root_password | length' "$
 if OLD=$(git -C "$ROOT" show f3027fe:setup.sh 2>/dev/null) && [[ -n "$OLD" ]]; then
     ssh_step "$OLD" high "AllowUsers root admin" "$K1"; RO="$R"
     cmp -s "$RO/etc/ssh/sshd_config" "$RH/etc/ssh/sshd_config" && pass "high leaves the very sshd_config the previous version's installer leaves, byte for byte" || fail "high differs from the previous installer: $(diff "$RO/etc/ssh/sshd_config" "$RH/etc/ssh/sshd_config" | head -8)"
-    diff <(sed "s#${RO}#R#g" "$RO/calls") <(sed "s#${RH}#R#g" "$RH/calls") >/dev/null && pass "…with the same commands in the same order (users, groups, passwords, sshd -t, the restart)" || fail "high calls differ: $(diff <(sed "s#${RO}#R#g" "$RO/calls") <(sed "s#${RH}#R#g" "$RH/calls") | head -6)"
+    # Since 9322134 (cipi ssh port, 2026-12-18) systemd reads its units again
+    # before the restart, for the socket's port: the one command added.
+    diff <(sed "s#${RO}#R#g" "$RO/calls") <(sed "s#${RH}#R#g; /^systemctl daemon-reload$/d" "$RH/calls") >/dev/null && pass "…with the same commands in the same order (users, groups, passwords, sshd -t, the restart)" || fail "high calls differ: $(diff <(sed "s#${RO}#R#g" "$RO/calls") <(sed "s#${RH}#R#g; /^systemctl daemon-reload$/d" "$RH/calls") | head -6)"
     cmp -s "$RO/etc/sudoers.d/cipi-sudo" "$RH/etc/sudoers.d/cipi-sudo" && cmp -s "$RO/home/cipi/.ssh/authorized_keys" "$RH/home/cipi/.ssh/authorized_keys" && cmp -s <(sed "s#${RO}##g" "$RO/usr/local/bin/cipi-ssh-keys") <(sed "s#${RH}##g" "$RH/usr/local/bin/cipi-ssh-keys") \
         && [[ "$(jq -c 'del(.root_password, .ssh_hardening)' "$RH/etc/cipi/server.json")" == "$(jq -c 'del(.root_password)' "$RO/etc/cipi/server.json")" ]] \
         && pass "…the same sudoers file, keys and key helper; server.json the same but for the level now written in it" || fail "high files differ"

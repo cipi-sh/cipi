@@ -1,0 +1,29 @@
+# cipi-template: the same file is in every Cipi repository, kept in sync by the maintainers.
+#
+# Dependabot:
+# - the actions of the workflows: one pull request a week that bumps them all
+#   (.github/ needs no changelog line);
+# - the packages Cipi core depends on, where it has any: a pull request only for
+#   a security advisory. open-pull-requests-limit 0 turns off the weekly bumps
+#   of versions; the security updates (Settings → Code security) still open
+#   theirs. A bump of a package the code uses adds its line to the changelog,
+#   or a maintainer adds no-changelog.
+# Their titles follow CONTRIBUTING.md: "CI: bump …", "Dependencies: bump …".
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: CI
+  - package-ecosystem: gomod
+    directory: /lib/waf
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: Dependencies

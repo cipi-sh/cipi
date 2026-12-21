@@ -1241,19 +1241,19 @@ mariadb() { printf 'shop\t1.50\nshop_tenant1\t0.10\nstandalone\t0.02\nwpblog\t3.
 _db_pgsql_exec() { printf 'api\t0.75\n'; }
 EOS
 db() { bash -c "source '${TMP}/db.sh'; $1"; }
-links() { jq -c 'to_entries | map(select(.value.databases != null) | {(.key): [.value.databases[] | .engine + "/" + .name]}) | add // {}' "${TMP}/vault/apps.json"; }
-db '_db_link wpblog blog' | grep -q "linked to app 'blog'" && [[ "$(links)" == '{"blog":["mariadb/wpblog"]}' ]] \
-    && pass "cipi db link <db> <app>: one line in the app's entry of apps.json" || fail "link: $(links)"
+db_links() { jq -c 'to_entries | map(select(.value.databases != null) | {(.key): [.value.databases[] | .engine + "/" + .name]}) | add // {}' "${TMP}/vault/apps.json"; }
+db '_db_link wpblog blog' | grep -q "linked to app 'blog'" && [[ "$(db_links)" == '{"blog":["mariadb/wpblog"]}' ]] \
+    && pass "cipi db link <db> <app>: one line in the app's entry of apps.json" || fail "link: $(db_links)"
 [[ "$(db 'db_linked_app mariadb wpblog')" == "blog" && -z "$(db 'db_linked_app pgsql wpblog')" ]] && pass "db_linked_app: by engine and name" || fail "db_linked_app"
 db '_db_link wpblog blog' | grep -q 'already linked' && pass "linking twice says so" || fail "second link"
-db '_db_link wpblog front' | grep -q "it was linked to 'blog'" && [[ "$(links)" == '{"front":["mariadb/wpblog"]}' ]] \
-    && pass "a database is linked to one app at most: linking it elsewhere moves it" || fail "relink: $(links)"
-db '_db_link shop shop' | grep -q 'already shown as its own' && [[ "$(links)" == '{"front":["mariadb/wpblog"]}' ]] \
-    && pass "the database created with a Laravel app needs no link" || fail "own database linked: $(links)"
+db '_db_link wpblog front' | grep -q "it was linked to 'blog'" && [[ "$(db_links)" == '{"front":["mariadb/wpblog"]}' ]] \
+    && pass "a database is linked to one app at most: linking it elsewhere moves it" || fail "relink: $(db_links)"
+db '_db_link shop shop' | grep -q 'already shown as its own' && [[ "$(db_links)" == '{"front":["mariadb/wpblog"]}' ]] \
+    && pass "the database created with a Laravel app needs no link" || fail "own database linked: $(db_links)"
 db '_db_link ghostdb blog' 2>&1 | grep -q "No database 'ghostdb'" && pass "a database that does not exist is refused" || fail "link of a missing database"
 db '_db_link wpblog ghost' 2>&1 | grep -q "App 'ghost' not found" && pass "an app that does not exist is refused" || fail "link to a missing app"
 db '_db_link wpblog' 2>&1 | grep -q 'Usage: cipi db link' && db '_db_link --json blog' 2>&1 | grep -q 'Usage: cipi db link' && pass "db link wants a database and an app" || fail "db link usage"
-db '_db_unlink wpblog' | grep -q "unlinked from app 'front'" && [[ "$(links)" == '{}' ]] && pass "cipi db unlink removes it, and the empty list with it" || fail "unlink: $(links)"
+db '_db_unlink wpblog' | grep -q "unlinked from app 'front'" && [[ "$(db_links)" == '{}' ]] && pass "cipi db unlink removes it, and the empty list with it" || fail "unlink: $(db_links)"
 db '_db_unlink wpblog' | grep -q 'not linked' && pass "unlinking what is not linked says so" || fail "second unlink"
 
 rm -f "${TMP}/created"
@@ -1262,12 +1262,12 @@ grep -q "App 'ghost' not found" <<< "$out" && [[ ! -e "${TMP}/created" ]] && pas
 out=$(db '_db_create --name=wpshop --app' 2>&1)
 grep -q -- '--app needs a name' <<< "$out" && [[ ! -e "${TMP}/created" ]] && pass "db create --app without a name is refused" || fail "create --app bare: $out"
 out=$(db '_db_create --name=wpshop --app=blog')
-[[ "$(links)" == '{"blog":["mariadb/wpshop"]}' ]] && grep -q 'App: blog' <<< "$out" && pass "db create --app=<app>: created, registered and linked" || fail "create --app: $out / $(links)"
+[[ "$(db_links)" == '{"blog":["mariadb/wpshop"]}' ]] && grep -q 'App: blog' <<< "$out" && pass "db create --app=<app>: created, registered and linked" || fail "create --app: $out / $(db_links)"
 grep -qE 'Engine: +mariadb +Database: +wpshop +User: +wpshop +Password: +secretpw' <<< "$out" \
     && pass "the line the panel API reads from db create is unchanged" || fail "create output changed: $out"
-out=$(db '_db_create --name=plain'); ! grep -q 'App:' <<< "$out" && [[ "$(links)" == '{"blog":["mariadb/wpshop"]}' ]] && pass "db create without --app links nothing" || fail "plain create linked"
+out=$(db '_db_create --name=plain'); ! grep -q 'App:' <<< "$out" && [[ "$(db_links)" == '{"blog":["mariadb/wpshop"]}' ]] && pass "db create without --app links nothing" || fail "plain create linked"
 db '_db_link wpblog blog' >/dev/null
-db '_db_delete wpshop --force' >/dev/null; [[ "$(links)" == '{"blog":["mariadb/wpblog"]}' ]] && pass "db delete drops the link with the database" || fail "delete kept the link: $(links)"
+db '_db_delete wpshop --force' >/dev/null; [[ "$(db_links)" == '{"blog":["mariadb/wpblog"]}' ]] && pass "db delete drops the link with the database" || fail "delete kept the link: $(db_links)"
 
 # cipi db list: four columns for a parser, the app in --json.
 tbl=$(db '_db_list' < /dev/null)
@@ -1313,20 +1313,20 @@ id() { [[ "\${1:-}" == "-u" ]] && { command id -u; return; }; return 0; }
 CIPI_API_ROOT='${TMP}/opt/api'; CIPI_GUI_ROOT='${TMP}/opt/gui'
 app_as() { echo "AS \$1" >> '${TMP}/as'; shift; "\$@"; }
 EOS
-rd() { bash -c "source '${TMP}/rd.sh'; $1"; }
+dump_rd() { bash -c "source '${TMP}/rd.sh'; $1"; }
 if [[ "$(id -u)" -eq 0 ]]; then
-    [[ "$(rd 'db_dump_reader /home/shop/dump.sql.gz')" == "shop" ]] && pass "a dump in an app's home is opened by the app user" || fail "reader for a home: $(rd 'db_dump_reader /home/shop/dump.sql.gz')"
-    [[ "$(rd "db_dump_reader '${TMP}/opt/api/storage/app/cipi-db-uploads/x.sql.gz'")" == "www-data" ]] && pass "a dump uploaded through the panel is opened by www-data" || fail "reader for the panel tree"
-    [[ -z "$(rd 'db_dump_reader /var/log/cipi/backups/x.sql.gz')" ]] && pass "a file of root's is opened by root, as before" || fail "reader for a root path"
+    [[ "$(dump_rd 'db_dump_reader /home/shop/dump.sql.gz')" == "shop" ]] && pass "a dump in an app's home is opened by the app user" || fail "reader for a home: $(dump_rd 'db_dump_reader /home/shop/dump.sql.gz')"
+    [[ "$(dump_rd "db_dump_reader '${TMP}/opt/api/storage/app/cipi-db-uploads/x.sql.gz'")" == "www-data" ]] && pass "a dump uploaded through the panel is opened by www-data" || fail "reader for the panel tree"
+    [[ -z "$(dump_rd 'db_dump_reader /var/log/cipi/backups/x.sql.gz')" ]] && pass "a file of root's is opened by root, as before" || fail "reader for a root path"
 else
-    [[ -z "$(rd 'db_dump_reader /home/shop/dump.sql.gz')" ]] && pass "not root: nothing to drop (the caller has no more rights than its own)" || fail "reader when not root"
+    [[ -z "$(dump_rd 'db_dump_reader /home/shop/dump.sql.gz')" ]] && pass "not root: nothing to drop (the caller has no more rights than its own)" || fail "reader when not root"
 fi
 mkdir -p "${TMP}/d"; printf 'SELECT 1;\n' | gzip > "${TMP}/d/a.sql.gz"; printf 'SELECT 2;\n' > "${TMP}/d/b.sql"
 rm -f "${TMP}/as"
-[[ "$(rd "_db_dump_cat '${TMP}/d/a.sql.gz' shop")" == "SELECT 1;" && "$(rd "_db_dump_cat '${TMP}/d/b.sql' www-data")" == "SELECT 2;" ]] \
+[[ "$(dump_rd "_db_dump_cat '${TMP}/d/a.sql.gz' shop")" == "SELECT 1;" && "$(dump_rd "_db_dump_cat '${TMP}/d/b.sql' www-data")" == "SELECT 2;" ]] \
     && [[ "$(tr '\n' ' ' < "${TMP}/as")" == "AS shop AS www-data " ]] && pass "_db_dump_cat with a user: gunzip or cat run as that user" || fail "dump cat as a user: $(cat "${TMP}/as" 2>/dev/null)"
 rm -f "${TMP}/as"
-[[ "$(rd "_db_dump_cat '${TMP}/d/a.sql.gz'")" == "SELECT 1;" && ! -e "${TMP}/as" ]] && pass "_db_dump_cat without a user: as before" || fail "dump cat plain"
+[[ "$(dump_rd "_db_dump_cat '${TMP}/d/a.sql.gz'")" == "SELECT 1;" && ! -e "${TMP}/as" ]] && pass "_db_dump_cat without a user: as before" || fail "dump cat plain"
 rs=$(fn db.sh db_restore_database)
 grep -q 'reader=$(db_dump_reader "$file")' <<< "$rs" && [[ "$(grep -c '_db_dump_cat "$file" "$reader"' <<< "$rs")" == "2" ]] \
     && pass "both engines restore through the reader" || fail "db_restore_database does not use the reader"

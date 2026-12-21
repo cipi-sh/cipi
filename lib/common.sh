@@ -2516,15 +2516,42 @@ remove_app_linux_user() {
     return 0
 }
 
-# Drop Linux users / homes that look like Cipi apps but are no longer in apps.json
-# (incomplete delete, failed create, or old userdel -r failure). Requires a Cipi
-# footprint so unrelated local accounts are never touched.
+# Drop the Linux users Cipi created for an app that apps.json no longer lists
+# (an incomplete delete, a failed create, an old `userdel -r` failure). Runs
+# after every self-update (every night) and every `cipi app delete`.
+#
+# Only a member of cipi-apps is an app user: Cipi creates each one with
+# `useradd -G cipi-apps`, and nothing else on a server is in that group. Until
+# 6.0.3 a ~/.deployer folder, a ~/.ssh/id_ed25519 key or a vhost of the same
+# name counted too, and the account of a person who had made an Ed25519 key on
+# the server was deleted, home included, by the next nightly update (#653).
+#
+# And the list of apps must have been read. When apps.json cannot be read or
+# decrypted (a lost vault key: the next cipi command makes a new one, and the
+# old file no longer decrypts), or lists no app while cipi-apps still has
+# members, nothing is removed: it is said and logged. Until 6.0.3 the list was
+# then empty, and every app user would have been taken for an orphan (#653).
+#
+# CIPI_HOME_ROOT is for the tests (tests/verify-6.0.3.sh); /home on a server.
 purge_orphan_app_users() {
-    local registered="" u home footprint purged=0
+    local raw registered members u home purged=0
+    local homes="${CIPI_HOME_ROOT:-/home}"
     [[ -f "${CIPI_CONFIG}/apps.json" ]] || return 0
-    registered=$(vault_read apps.json 2>/dev/null | jq -r 'keys[]' 2>/dev/null || true)
+    if ! raw=$(vault_read apps.json 2>/dev/null) \
+        || ! jq -e 'type == "object"' >/dev/null 2>&1 <<< "$raw"; then
+        warn "Orphan app users: apps.json could not be read — nothing removed"
+        log_action "ORPHAN SWEEP SKIPPED: apps.json could not be read"
+        return 0
+    fi
+    registered=$(jq -r 'keys[]' <<< "$raw")
+    members=$(getent group cipi-apps 2>/dev/null | cut -d: -f4)
+    if [[ -z "$registered" && -n "$members" ]]; then
+        warn "Orphan app users: apps.json lists no app, but cipi-apps has members (${members}) — nothing removed"
+        log_action "ORPHAN SWEEP SKIPPED: apps.json lists no app, cipi-apps has ${members}"
+        return 0
+    fi
 
-    for home in /home/*/; do
+    for home in "${homes}"/*/; do
         [[ -d "$home" ]] || continue
         u=$(basename "$home")
         validate_username "$u" || continue
@@ -2532,17 +2559,12 @@ purge_orphan_app_users() {
         if printf '%s\n' "$registered" | grep -Fxq "$u"; then
             continue
         fi
-
-        footprint=false
-        if id "$u" &>/dev/null && id -nG "$u" 2>/dev/null | grep -qw cipi-apps; then
-            footprint=true
-        fi
-        [[ -d "${home}.deployer" ]] && footprint=true
-        [[ -f "${home}.ssh/id_ed25519" ]] && footprint=true
-        [[ -f "/etc/nginx/sites-available/${u}" ]] && footprint=true
-        [[ "$footprint" == "true" ]] || continue
+        # An app user, and nothing else: an existing user in cipi-apps.
+        id "$u" &>/dev/null || continue
+        id -nG "$u" 2>/dev/null | tr ' ' '\n' | grep -Fxq cipi-apps || continue
 
         info "Purging orphan app user '${u}'..."
+        log_action "ORPHAN APP USER PURGED: ${u} (in cipi-apps, not in apps.json)"
         rm -f "/etc/nginx/sites-enabled/${u}" "/etc/nginx/sites-available/${u}"
         rm -f /etc/php/*/fpm/pool.d/"${u}.conf"
         rm -f "/etc/supervisor/conf.d/${u}.conf"

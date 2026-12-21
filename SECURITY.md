@@ -29,11 +29,9 @@ Instead, use one of the following channels:
 2. Click **Report a vulnerability**.
 3. Submit a private report with the details below.
 
-This keeps the issue confidential until a fix is available.
+This keeps the issue confidential until a fix is available. If you cannot use GitHub, open an issue that asks for a private contact and says nothing about the problem: a maintainer will answer it.
 
-### Alternative: Email
-
-We aim to acknowledge reports within an initial assessment within **60 days**.
+We acknowledge every report and send a first assessment within **60 days**.
 
 ## What to Include
 
@@ -57,11 +55,16 @@ The following are **in scope** for this repository:
 - Deploy webhooks, Git integration, and backup/sync tooling shipped with Cipi
 - Security-sensitive defaults and isolation between apps on a Cipi-managed server
 
-Related projects maintained under [cipi-sh](https://github.com/cipi-sh) may have their own `SECURITY.md` files:
+Every other repository of [cipi-sh](https://github.com/cipi-sh) has its own `SECURITY.md` and its own private reporting:
 
-- [cipi/gui](https://github.com/cipi-sh/gui) — optional web control panel
-- [cipi/cli](https://github.com/cipi-sh/cli) — standalone API client
-- [cipi/whmcs](https://github.com/cipi-sh/whmcs) — WHMCS provisioning module
+- [cipi/api](https://github.com/cipi-sh/api) — the REST API and the server's MCP
+- [cipi/gui](https://github.com/cipi-sh/gui) — the optional web panel
+- [cipi-cli](https://github.com/cipi-sh/cli) — the command-line client for laptops and CI
+- [cipi/sdk](https://github.com/cipi-sh/sdk) — the PHP SDK
+- [cipi/agent](https://github.com/cipi-sh/agent) — the package inside a Laravel app
+- [Cipi Cache](https://github.com/cipi-sh/cache-wp) and [cipi/cache](https://github.com/cipi-sh/cache-php) — page cache purging
+- [the WHMCS module](https://github.com/cipi-sh/whmcs)
+- [cipi.sh](https://github.com/cipi-sh/website) — the website
 
 If you are unsure where a report belongs, submit it here and we will route it to the right maintainers.
 

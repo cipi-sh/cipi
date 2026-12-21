@@ -553,6 +553,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi service list *, \
                                /usr/local/bin/cipi service restart *, \
                                /usr/local/bin/cipi status, \
+                               /usr/local/bin/cipi version, \
                                /usr/local/bin/cipi zt status, \
                                /usr/local/bin/cipi zt status *, \
                                /usr/local/bin/cipi zt tailscale enable *, \

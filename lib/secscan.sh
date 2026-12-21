@@ -169,12 +169,23 @@ _ss_tools_update() {   # what the engines read: Nuclei's templates, WPScan's dat
     return 0
 }
 
-_ss_pkg_install() { ( source "${CIPI_LIB}/package.sh"; package_command install "$1" ); }
+# The engines are what `cipi secscan tools install` and `cipi secscan <app> on --engines=…`
+# ask for by name: that is the yes `cipi package install` wants. 6.0.0 did not pass it, and
+# from the panel — no terminal to answer — every engine was refused ("pass --yes").
+_ss_pkg_install() { ( source "${CIPI_LIB}/package.sh"; package_command install "$1" --yes ); }
 _ss_kind_label() { case "${1:-}" in laravel) echo Laravel ;; custom) echo PHP ;; wordpress) echo WordPress ;; symfony) echo Symfony ;; node) echo Node.js ;; laravel-rust) echo Rust ;; laravel-go) echo Go ;; *) echo "${1:-app}" ;; esac; }
 
 _ss_tools_install() {   # <all|standard> [kind]
-    local set="${1:-all}" kind="${2:-}" pkg n=0 failed=""
+    local set="${1:-all}" kind="${2:-}" pkg n=0 failed="" list
     [[ -f "${CIPI_LIB}/package.sh" ]] || { error "cipi package is not there"; return 1; }
+    list=$(_ss_packages "$set" "$kind" | paste -sd' ' -)
+    [[ -n "$list" ]] || return 0
+    # In a terminal, asked once for all of them (each package then says where it comes from);
+    # with --yes, or from the panel, the command itself is the yes.
+    if [[ -t 0 && "${ARG_yes:-}" != true ]]; then
+        echo -e "  ${DIM}Packages: ${list} — each from its own upstream, checked against its checksum${NC}"
+        confirm "Install the engines?" || { info "The engines are not installed: cipi secscan tools install"; return 0; }
+    fi
     while IFS= read -r pkg; do
         [[ -n "$pkg" ]] || continue
         # Each in a shell of its own: one that cannot be installed does not stop the others.

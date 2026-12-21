@@ -564,6 +564,8 @@ selfupdate_command() {
         _cipi_ensure_config_writable || true
     fi
     echo "$nv" > "${CIPI_CONFIG}/version"
+    # Not a secret: the panel's API reads it, whatever the umask (#651).
+    chmod 644 "${CIPI_CONFIG}/version" 2>/dev/null || true
     # What is installed now: the delay counts from the next commit.
     [[ -n "$new_sha" ]] && _su_state_write "$(_su_state | jq -c --arg s "$new_sha" '.installed_sha = $s | del(.pending) | del(.held)')"
     # The release's list of signers, as shipped: what --verify=on offers to

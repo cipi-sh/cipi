@@ -4,6 +4,18 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [6.0.2] — 2026-12-21
+
+### Fixed
+
+- **The scanner's engines could not be installed from the panel** — every one was refused with `Installing packages is never implicit: pass --yes`, and the Security scanner went on with Cipi's own checks alone. `cipi secscan tools install` and `cipi secscan <app> on --engines=…` asked `cipi package install` for each engine without the yes those commands are themselves: from a terminal it asked once per package, from the panel (no terminal) it refused. They pass it now. In a terminal, without `--yes`, the scanner asks once for all of them, with the list; a no installs nothing.
+- **Balancers and the other Cipi 6 sections answered 503, "an unknown Cipi version", on a server that runs 6.0.1** (#651). The panel's API reads `/etc/cipi/version` to know what the server can do; setup and every self-update wrote it with the umask they ran under, and on a server set up with a stricter one than 022 it was root's alone — the API's fallback, `cipi version` without sudo, cannot run either (the binary is root's). The file is not a secret: setup and self-update write it 644, the API's access sweep keeps it so (`/etc/cipi` stays `root:cipi-api 750`), and the panel's sudoers let the API ask `sudo cipi version` as well (with cipi/api 1.63.2). Migration 6.0.2 makes it 644 where it is not (a link is left as it is).
+
+### Tests
+
+- `tests/verify-6.0.2.sh` (15): every engine asked of `cipi package` with `--yes`, as the panel's job runs it; in a terminal, asked once, and a no installs nothing; the version file written 644 by setup and self-update, kept so, `cipi version` in the panel's sudoers; the migration from 600, run again, on a link, without the file.
+- `verify-secscan`, `verify-5.11.2` (the whitelist, split and checked) and `verify-5.14.0` pass as before.
+
 ## [6.0.1] — 2026-12-21
 
 **The panel's Mailer and Disk sections no longer seem to hang.** Both read a command of the server that did its questions one after the other, and one of them had no limit.

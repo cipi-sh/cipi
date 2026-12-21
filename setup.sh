@@ -1732,8 +1732,10 @@ EOF
         [ -f "/etc/cipi/$f" ] && vault_seal "$f"
     done
 
-    # Version
+    # Version — not a secret: the panel's API reads it to know what this server
+    # can do, whatever the umask setup ran with (#651).
     echo "$BUILD" > /etc/cipi/version
+    chmod 644 /etc/cipi/version
 
     # Sudoers for the panel (www-data runs cipi via sudo — restricted to API
     # commands only). Written only when the API or the GUI is installed, so a

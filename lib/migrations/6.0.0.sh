@@ -44,7 +44,12 @@ cache_wp_folder_maps() (
     # shellcheck source=/dev/null
     source "${CIPI_LIB}/cache.sh" 2>/dev/null || { echo "  WARNING: ${CIPI_LIB}/cache.sh could not be read — maps unchanged"; return_; }
 
-    if [[ ! -f "$CACHE_MAPS_FILE" || -L "$CACHE_MAPS_FILE" ]]; then
+    # A link is not Cipi's: not followed, not replaced.
+    if [[ -L "$CACHE_MAPS_FILE" ]]; then
+        echo "  page cache: ${CACHE_MAPS_FILE} is a link — not followed, left as it is"
+        return_
+    fi
+    if [[ ! -f "$CACHE_MAPS_FILE" ]]; then
         echo "  page cache: no maps on this server (no app had its cache on)"
         return_
     fi

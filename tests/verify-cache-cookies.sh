@@ -186,7 +186,14 @@ echo "nginx \$*" >> "$MG/calls.log"
 exit 0
 EOF
 printf '%s\n' '#!/bin/bash' "echo \"systemctl \$*\" >> '$MG/calls.log'" > "$MG/bin/systemctl"
-chmod +x "$MG/bin/nginx" "$MG/bin/systemctl"
+# install: the real one, unless no-write — then only folders (install -d). From #649 (Davide Prevosto).
+REAL_INSTALL=$(command -v install)
+cat > "$MG/bin/install" <<EOF
+#!/bin/bash
+if [[ -f "$MG/no-write" && " \$* " != *" -d "* ]]; then echo "install: cannot write" >> "$MG/calls.log"; exit 1; fi
+exec "$REAL_INSTALL" "\$@"
+EOF
+chmod +x "$MG/bin/nginx" "$MG/bin/systemctl" "$MG/bin/install"
 F="$MG/confd/cipi-cache-maps.conf"
 # The maps as 5.34 wrote them: the same text, with the rule and its comment of then.
 printf '%s\n' "$MAPS" | sed -e 's#"~\*^/((wp/)?(wp-admin(/|\$)|wp-login\\.php|wp-cron\\.php|xmlrpc\\.php|wp-comments-post\\.php)|wp-json(/|\$)|cipi/)" 1;#"~*^/(wp-admin(/|$)|wp-login\\.php|wp-cron\\.php|xmlrpc\\.php|wp-comments-post\\.php|wp-json(/|$)|cipi/)" 1;#' \
@@ -195,14 +202,14 @@ grep -qF '"~*^/(wp-admin(/|$)|wp-login\.php|wp-cron\.php|xmlrpc\.php|wp-comments
 printf '%s\n' "$MAPS" > "$MG/new"
 [[ "$(diff "$MG/old" "$MG/new" | grep -c '^[<>]')" == 6 ]] && pass "… they differ from the new ones by the rule and its comment only" || fail "diff: $(diff "$MG/old" "$MG/new")"
 setup() {   # [old|none|new]
-    rm -rf "$MG/confd" "$MG/calls.log" "$MG/refuse" "$MG/refuse-after" "$MG/log" "$MG/before"; mkdir -p "$MG/confd" "$MG/log"
+    rm -rf "$MG/confd" "$MG/calls.log" "$MG/refuse" "$MG/refuse-after" "$MG/no-write" "$MG/log" "$MG/before"; mkdir -p "$MG/confd" "$MG/log"
     case "${1:-old}" in old) cp -p "$MG/old" "$F" ;; new) cp -p "$MG/new" "$F" ;; esac
     printf 'fastcgi_cache_path /x levels=1:2 keys_zone=cipi_blog:10m max_size=256m inactive=3600s use_temp_path=off;\n' > "$MG/confd/cipi-cache-blog.conf"
     cp -Rp "$MG/confd" "$MG/before"
 }
 migrate() {   # as self-update runs a migration: a child bash under set -euo pipefail
     env -i PATH="$MG/bin:$(dirname "$BASH"):/usr/local/bin:/usr/bin:/bin" HOME="$MG" \
-        CIPI_LIB="$LIB" CIPI_CONFIG="$MG/cfg" CIPI_LOG="$MG/log" \
+        CIPI_LIB="${CIPI_LIB_T:-$LIB}" CIPI_CONFIG="$MG/cfg" CIPI_LOG="$MG/log" \
         CACHE_CONF_DIR="$MG/confd" CACHE_ROOT="$MG/root" CIPI_LOGROTATE_D="$MG/logrotate.d" \
         "$BASH" -c 'set -euo pipefail; "$0" "$1"' "$BASH" "$M" 2>&1
 }
@@ -229,6 +236,20 @@ out=$(migrate); rc=$?
 setup; touch "$MG/refuse-after"
 out=$(migrate); rc=$?
 [[ $rc -eq 0 ]] && cmp -s "$MG/old" "$F" && [[ "$(calls 'systemctl reload')" == 0 ]] && grep -q 'put back as they were' <<< "$out" && pass "nginx refuses the new maps: put back as they were, no reload, the update goes on" || fail "refuse-after rc=${rc}: ${out}"
+# Three more from #649 (Davide Prevosto): a link, a write that fails, no cache.sh.
+setup; rm -f "$F"; ln -s "$MG/old" "$F"
+out=$(migrate); rc=$?
+[[ $rc -eq 0 && -L "$F" ]] && cmp -s "$MG/old" "$F" && [[ ! -s "$MG/calls.log" ]] && grep -q 'is a link — not followed' <<< "$out" \
+    && pass "maps that are a link: not followed, not touched, said so, the update goes on" || fail "link rc=${rc}: ${out}"
+# The write itself fails (a full disk, a read-only /etc): install makes the folder, then cannot copy the file.
+setup; touch "$MG/no-write"
+out=$(migrate); rc=$?; rm -f "$MG/no-write"
+[[ $rc -eq 0 ]] && diff -r "$MG/before" "$MG/confd" >/dev/null && grep -q "could not write ${F} — left as it was" <<< "$out" && [[ "$(calls 'systemctl reload')" == 0 ]] \
+    && grep -q 'install: cannot write' "$MG/calls.log" && pass "maps it cannot write: left as they were, no reload, the update goes on" || fail "unwritable rc=${rc}: ${out} $(cat "$MG/calls.log" 2>/dev/null)"
+setup; rm -rf "$MG/lib"; cp -R "$LIB" "$MG/lib"; rm -f "$MG/lib/cache.sh"
+out=$(CIPI_LIB_T="$MG/lib" migrate); rc=$?
+[[ $rc -eq 0 ]] && diff -r "$MG/before" "$MG/confd" >/dev/null && grep -q 'cache.sh could not be read' <<< "$out" && [[ ! -s "$MG/calls.log" ]] \
+    && pass "no cache.sh to read: nothing touched, the update goes on" || fail "no cache.sh rc=${rc}: ${out}"
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

@@ -54,6 +54,9 @@
 [[ -z "${MAILER_PROBE:-}" ]]     && readonly MAILER_PROBE="gmail-smtp-in.l.google.com"
 [[ -z "${MAILER_F2B:-}" ]]       && readonly MAILER_F2B="/etc/fail2ban/jail.d/cipi-mailer.conf"
 [[ -z "${MAILER_BLOCKLISTS:-}" ]] && readonly MAILER_BLOCKLISTS="zen.spamhaus.org bl.spamcop.net b.barracudacentral.org"
+# How long the probe of port 25 may take in all, connecting included: a provider that drops the
+# port (rather than refusing it) leaves a connection waiting two minutes for an answer.
+[[ -z "${MAILER_PROBE_SECS:-}" ]] && readonly MAILER_PROBE_SECS=8
 
 _ml_state() { vault_read mailer.json 2>/dev/null | jq -c 'if type == "object" then . else {} end' 2>/dev/null || echo '{}'; }
 _ml_save() { vault_write mailer.json; }
@@ -196,24 +199,45 @@ _ml_dkim_public() { sed -n 's/.*p=\([A-Za-z0-9+\/=]*\).*/\1/p' <(tr -d '"\n\t ' 
 
 _ml_row() { jq -n --arg id "$1" --arg st "$2" --arg t "$3" --arg d "${4:-}" --arg fix "${5:-}" '{id: $id, status: $st, title: $t, detail: (if $d == "" then null else $d end), fix: (if $fix == "" then null else $fix end)}'; }
 
+# The greeting of the mail server on port 25 that the probe reaches, or nothing — in
+# MAILER_PROBE_SECS at most, connecting included.
+_ml_probe25() {
+    timeout "$MAILER_PROBE_SECS" bash -c 'exec 3<>"/dev/tcp/$1/$2" && IFS= read -r -t "$3" r <&3 && printf "%s\n" "$r"' _ \
+        "$MAILER_PROBE" "${MAILER_PROBE_PORT:-25}" "$MAILER_PROBE_SECS" 2>/dev/null | head -c 120 || true
+}
+
 mailer_check_server_json() {
-    local rows="[]" ip h ptr fwd probe st cert key kind end r listed="" unknown="" zone rev a
+    local rows="[]" ip h ptr fwd probe st cert key kind end r listed="" unknown="" zone rev="" a ask relay
     ip=$(_ml_ip); h=$(_ml_get '.hostname // ""'); [[ -n "$h" ]] || h="${MAILER_HOSTNAME_HINT:-}"
+    relay=$(_ml_get '.relay.host // ""')
     add() { rows=$(jq -c --argjson r "$1" '. + [$r]' <<< "$rows"); }
+    # Every question that goes out is asked at once, each into a file of its own: the
+    # check takes as long as the slowest of them, not as long as all of them together.
+    ask=$(mktemp -d)
+    [[ -n "$relay" ]] || _ml_probe25 > "${ask}/probe" &
+    if [[ -n "$h" ]]; then
+        _ml_dig A "$h" > "${ask}/a" &
+        _ml_dig -x "${ip:-0.0.0.0}" > "${ask}/ptr" &
+    fi
+    if [[ "$ip" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+        rev="${BASH_REMATCH[4]}.${BASH_REMATCH[3]}.${BASH_REMATCH[2]}.${BASH_REMATCH[1]}"
+        for zone in $MAILER_BLOCKLISTS; do _ml_dig A "${rev}.${zone}" > "${ask}/bl.${zone}" & done
+    fi
+    wait
     # 1. out: the recipients' port 25
-    if [[ "$(_ml_get '.relay != null')" == true ]]; then add "$(_ml_row port25 skip "Port 25 out" "mail leaves through the relay $(_ml_get '.relay.host'): this server's own port 25 is not used")"
+    if [[ -n "$relay" ]]; then add "$(_ml_row port25 skip "Port 25 out" "mail leaves through the relay ${relay}: this server's own port 25 is not used")"
     else
-        probe=$( { exec 3<>"/dev/tcp/${MAILER_PROBE}/${MAILER_PROBE_PORT:-25}" && IFS= read -r -t 8 r <&3 && echo "$r"; } 2>/dev/null | head -c 120 || true)
+        probe=$(cat "${ask}/probe" 2>/dev/null || true)
         if [[ "$probe" == 220* ]]; then add "$(_ml_row port25 ok "Port 25 out" "this server reaches other mail servers")"
-        else add "$(_ml_row port25 fail "Port 25 out" "no answer from ${MAILER_PROBE}:${MAILER_PROBE_PORT:-25} — the provider of this server is most likely blocking it" "Ask the provider to open outbound port 25 for ${ip:-this server}, or send through a relay: cipi mailer relay <host> --user=<user>. The port clients sign in on does not change this.")"; fi
+        else add "$(_ml_row port25 fail "Port 25 out" "no answer from ${MAILER_PROBE}:${MAILER_PROBE_PORT:-25} in ${MAILER_PROBE_SECS} s — the provider of this server is most likely blocking it" "Ask the provider to open outbound port 25 for ${ip:-this server}, or send through a relay: cipi mailer relay <host> --user=<user>. The port clients sign in on does not change this.")"; fi
     fi
     # 2. the name it presents, and the way back from its address
     if [[ -z "$h" ]]; then add "$(_ml_row hostname skip "Its name" "not installed yet: cipi mailer install --hostname=mail.example.com")"
     else
-        fwd=$(_ml_dig A "$h" | grep -E '^[0-9.]+$' | head -n 1 || true)
+        fwd=$(grep -E '^[0-9.]+$' "${ask}/a" 2>/dev/null | head -n 1 || true)
         if [[ -n "$ip" && "$fwd" == "$ip" ]]; then add "$(_ml_row hostname ok "Its name" "${h} is ${ip}")"
         else add "$(_ml_row hostname fail "Its name" "${h} is ${fwd:-nowhere}, this server is ${ip:-unknown}" "DNS: ${h}.  A  ${ip:-<the address of this server>}")"; fi
-        ptr=$(_ml_dig -x "${ip:-0.0.0.0}" | head -n 1 | sed 's/\.$//' || true)
+        ptr=$(head -n 1 "${ask}/ptr" 2>/dev/null | sed 's/\.$//' || true)
         if [[ -n "$ptr" && "${ptr,,}" == "${h,,}" ]]; then add "$(_ml_row ptr ok "Reverse DNS" "${ip} is ${ptr}, and ${ptr} is ${ip}")"
         elif [[ -n "$ptr" ]]; then add "$(_ml_row ptr warn "Reverse DNS" "${ip} is ${ptr}, not ${h}: some recipients want the two to be the same" "In the provider's panel set the reverse DNS (PTR) of ${ip} to ${h}")"
         else add "$(_ml_row ptr fail "Reverse DNS" "${ip:-this server} has no reverse DNS: Gmail, Outlook and many others refuse mail from it" "In the provider's panel set the reverse DNS (PTR) of ${ip:-the address} to ${h}")"; fi
@@ -225,16 +249,16 @@ mailer_check_server_json() {
         fi
     fi
     # 3. blocklists
-    if [[ "$ip" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-        rev="${BASH_REMATCH[4]}.${BASH_REMATCH[3]}.${BASH_REMATCH[2]}.${BASH_REMATCH[1]}"
+    if [[ -n "$rev" ]]; then
         for zone in $MAILER_BLOCKLISTS; do
-            a=$(_ml_dig A "${rev}.${zone}" | grep -E '^127\.' | head -n 1 || true)
+            a=$(grep -E '^127\.' "${ask}/bl.${zone}" 2>/dev/null | head -n 1 || true)
             # 127.255.255.x: the list refuses the resolver that asked — not an answer about the address.
             if [[ "$a" == 127.255.255.* ]]; then unknown+="${zone} "; elif [[ -n "$a" ]]; then listed+="${zone} "; fi
         done
         if [[ -n "$listed" ]]; then add "$(_ml_row blocklist fail "Blocklists" "${ip} is listed on ${listed% }" "Ask each list to remove it (their own site says how); mail from a listed address is refused or goes to spam")"
         else add "$(_ml_row blocklist ok "Blocklists" "${ip} is on none of the lists asked${unknown:+ (${unknown% } would not answer this resolver)}")"; fi
     fi
+    rm -rf "${ask:?}"
     printf '%s\n' "$rows"
 }
 
@@ -243,20 +267,28 @@ mailer_domain_records_json() {   # <domain> — what to publish, and whether eac
     s=$(_ml_state); sel=$(jq -r --arg d "$d" '.domains[$d].selector' <<< "$s"); pub=$(_ml_dkim_public "$d" "$sel"); ip=$(_ml_ip); h=$(jq -r '.hostname' <<< "$s"); relay=$(jq -r '.relay.host // ""' <<< "$s")
     add() { rows=$(jq -c --argjson r "$1" '. + [$r]' <<< "$rows"); }
     rec() { jq -n --arg id "$1" --arg st "$2" --arg t "$3" --arg name "$4" --arg type "$5" --arg value "$6" --arg d "${7:-}" '{id: $id, status: $st, title: $t, record: {name: $name, type: $type, value: $value}, detail: (if $d == "" then null else $d end)}'; }
-    spf=$(_ml_txt "$d" | grep -i '^v=spf1' | head -n 1 || true)
+    # The four questions at once, as for the server.
+    local ask; ask=$(mktemp -d)
+    _ml_txt "$d" > "${ask}/spf" &
+    _ml_txt "${sel}._domainkey.${d}" > "${ask}/dkim" &
+    _ml_txt "_dmarc.${d}" > "${ask}/dmarc" &
+    _ml_dig MX "$d" > "${ask}/mx" &
+    wait
+    spf=$(grep -i '^v=spf1' "${ask}/spf" | head -n 1 || true)
     want="v=spf1 ip4:${ip:-<this server>} ~all"
     if [[ -z "$spf" ]]; then add "$(rec spf fail "SPF" "$d" TXT "$want" "no SPF record: recipients cannot tell this server may send for ${d}")"
     elif [[ -n "$relay" ]]; then add "$(rec spf warn "SPF" "$d" TXT "$spf" "mail leaves through ${relay}: the record has to include what that relay says (its include:)")"
     elif [[ -n "$ip" && ( "$spf" == *"ip4:${ip}"* || "$spf" == *"a:${h}"* ) ]]; then add "$(rec spf ok "SPF" "$d" TXT "$spf")"
     else add "$(rec spf warn "SPF" "$d" TXT "${spf/ ~all/ ip4:${ip} ~all}" "there is a record, and this server (${ip}) is not named in it: add ip4:${ip} to it — one SPF record, not two")"; fi
-    have=$(_ml_txt "${sel}._domainkey.${d}" | tr -d ' ' | sed -n 's/.*p=\([A-Za-z0-9+\/=]*\).*/\1/p' | head -n 1 || true)
+    have=$(tr -d ' ' < "${ask}/dkim" | sed -n 's/.*p=\([A-Za-z0-9+\/=]*\).*/\1/p' | head -n 1 || true)
     if [[ -n "$pub" && "$have" == "$pub" ]]; then add "$(rec dkim ok "DKIM" "${sel}._domainkey.${d}" TXT "v=DKIM1; k=rsa; p=${pub}")"
     elif [[ -n "$have" ]]; then add "$(rec dkim fail "DKIM" "${sel}._domainkey.${d}" TXT "v=DKIM1; k=rsa; p=${pub}" "the record holds another key: signatures would not verify")"
     else add "$(rec dkim fail "DKIM" "${sel}._domainkey.${d}" TXT "v=DKIM1; k=rsa; p=${pub}" "no record: signatures cannot be verified")"; fi
-    dmarc=$(_ml_txt "_dmarc.${d}" | grep -i '^v=DMARC1' | head -n 1 || true)
+    dmarc=$(grep -i '^v=DMARC1' "${ask}/dmarc" | head -n 1 || true)
     if [[ -n "$dmarc" ]]; then add "$(rec dmarc ok "DMARC" "_dmarc.${d}" TXT "$dmarc")"
     else add "$(rec dmarc warn "DMARC" "_dmarc.${d}" TXT "v=DMARC1; p=none; rua=mailto:postmaster@${d}" "no policy: Gmail and Yahoo ask one of whoever sends in volume. p=none only reports; tighten it once the reports are clean")"; fi
-    mx=$(_ml_dig MX "$d" | head -n 1 || true)
+    mx=$(head -n 1 "${ask}/mx" || true)
+    rm -rf "${ask:?}"
     [[ -n "$mx" ]] && add "$(jq -n --arg m "$mx" '{id: "mx", status: "ok", title: "MX", record: null, detail: ("replies and bounces go to " + $m)}')" \
         || add "$(jq -n --arg d "$d" '{id: "mx", status: "warn", title: "MX", record: null, detail: ($d + " receives no mail: replies and bounces are lost, and some recipients distrust a sender that cannot be answered")}')"
     printf '%s\n' "$rows"
@@ -267,6 +299,9 @@ _ml_mark() { case "$1" in ok) echo "${GREEN}✓${NC}" ;; warn) echo "${YELLOW}!$
 _ml_check() {
     local d="${1:-}"; [[ "$d" == --* ]] && d=""
     local j server domains='{}' x
+    # The public address once, in this shell: every check below runs in a subshell of
+    # its own and would otherwise ask the internet for it again.
+    [[ -n "${MAILER_IP:-}" ]] || server_public_ip > /dev/null 2>&1 || true
     server=$(mailer_check_server_json)
     if mailer_installed; then
         for x in $(_ml_state | jq -r '.domains // {} | keys[]'); do [[ -z "$d" || "$d" == "$x" ]] && domains=$(jq -c --arg d "$x" --argjson r "$(mailer_domain_records_json "$x")" '.[$d] = $r' <<< "$domains"); done

@@ -51,6 +51,34 @@ _disk_kb() {
     [[ "$kb" =~ ^[0-9]+$ ]] && echo "$kb" || echo 0
 }
 
+# Sizes of several trees, measured side by side (a few at a time): "<KiB><TAB><dir>"
+# for each one that is there. On a server with many apps — or one app with many
+# releases — measuring one after the other is what made the report slow.
+_disk_kbs() {
+    [[ $# -gt 0 ]] || return 0
+    # shellcheck disable=SC2016
+    printf '%s\0' "$@" | xargs -0 -r -n 1 -P "$(_disk_jobs)" sh -c \
+        'kb=$(du -skx "$1" 2>/dev/null | awk "NR == 1 { print \$1 }"); case "$kb" in ""|*[!0-9]*) ;; *) printf "%s\t%s\n" "$kb" "$1" ;; esac' _ \
+        2>/dev/null || true
+}
+
+# How many measures at once: the cores, from 2 to 4 — the disk is shared by all of them.
+_disk_jobs() {
+    local n
+    n=$(nproc 2>/dev/null || echo 2)
+    [[ "$n" =~ ^[0-9]+$ ]] || n=2
+    (( n > 4 )) && n=4
+    (( n < 2 )) && n=2
+    echo "$n"
+}
+
+# The KiB of <dir> in what _disk_kbs printed, 0 when it is not there.
+_disk_kb_of() {
+    local kb
+    kb=$(awk -F'\t' -v d="$2" '$2 == d { print $1; exit }' <<< "$1")
+    [[ "$kb" =~ ^[0-9]+$ ]] && echo "$kb" || echo 0
+}
+
 _disk_gb() {
     awk -v kb="${1:-0}" 'BEGIN { printf "%.2f", kb / 1048576 }'
 }
@@ -92,7 +120,13 @@ _disk_limit_warn() {
 # What MariaDB and PostgreSQL report for every database, as the row lines of
 # `cipi disk db` (row|<engine>|<database>|<KiB>|), without the engine totals.
 _disk_sql_sizes() {
-    { ( _disk_db_mariadb rows ) || true; ( _disk_db_pgsql rows ) || true; } | grep '^row|' || true
+    local ask
+    ask=$(mktemp -d)
+    ( _disk_db_mariadb rows ) > "${ask}/1" 2>/dev/null &
+    ( _disk_db_pgsql rows )   > "${ask}/2" 2>/dev/null &
+    wait
+    cat "${ask}/1" "${ask}/2" 2>/dev/null | grep '^row|' || true
+    rm -rf "${ask:?}"
 }
 
 # Database names of an app: its own, and DB_DATABASE of shared/.env when the
@@ -111,11 +145,11 @@ _disk_app_dbnames() {
     fi
 }
 
-# _disk_app_usage <app> <engine> [sql sizes] — prints "<files KiB> <database KiB>".
+# _disk_app_usage <app> <engine> [sql sizes] [files KiB, measured already] — prints "<files KiB> <database KiB>".
 _disk_app_usage() {
-    local app="$1" engine="${2:-mariadb}" sizes="${3:-}"
-    local files_kb db_kb=0 name kb
-    files_kb=$(_disk_kb "/home/${app}")
+    local app="$1" engine="${2:-mariadb}" sizes="${3:-}" files_kb="${4:-}"
+    local db_kb=0 name kb
+    [[ "$files_kb" =~ ^[0-9]+$ ]] || files_kb=$(_disk_kb "/home/${app}")
     [[ "$engine" == "pgsql" ]] || engine="mariadb"
     while IFS= read -r name; do
         [[ -n "$name" ]] || continue
@@ -155,14 +189,24 @@ _disk_report() {
         echo -ne "  ${DIM}Measuring ${n} app(s)…${NC}\r" >&2
     fi
 
-    local sql_sizes=""
-    [[ "$n" -gt 0 ]] && sql_sizes=$(_disk_sql_sizes)
+    # What the databases report, while the homes of the apps are measured — a few at a time.
+    local sql_sizes="" homes="" ask dirs=() app
+    if [[ "$n" -gt 0 ]]; then
+        ask=$(mktemp -d)
+        _disk_sql_sizes > "${ask}/sql" &
+        local asked=$!
+        while IFS='|' read -r app _; do [[ -n "$app" ]] && dirs+=("/home/${app}"); done <<< "$apps"
+        homes=$(_disk_kbs "${dirs[@]}")
+        wait "$asked" || true
+        sql_sizes=$(cat "${ask}/sql" 2>/dev/null || true)
+        rm -rf "${ask:?}"
+    fi
 
     # rows: <total KiB>|<app>|<files KiB>|<database KiB>|<limit GB or empty>, largest first
-    local rows="" app engine limit files_kb db_kb
+    local rows="" engine limit files_kb db_kb
     while IFS='|' read -r app engine limit; do
         [[ -n "$app" ]] || continue
-        read -r files_kb db_kb <<< "$(_disk_app_usage "$app" "$engine" "$sql_sizes")"
+        read -r files_kb db_kb <<< "$(_disk_app_usage "$app" "$engine" "$sql_sizes" "$(_disk_kb_of "$homes" "/home/${app}")")"
         rows+="$((files_kb + db_kb))|${app}|${files_kb}|${db_kb}|${limit}"$'\n'
     done <<< "$apps"
     rows=$(printf '%s' "$rows" | sort -t'|' -k1,1nr -k2,2)
@@ -292,15 +336,20 @@ _disk_db_mariadb() {
     if ! grep -q '^datadir|' <<< "$out"; then
         echo "note|mariadb|$(db_mysql_label) did not answer — check: cipi service list"
     fi
+    # Every database's directory measured side by side, and the whole data directory with them.
+    local dirs=() sizes
+    while IFS='|' read -r _ name _; do [[ -n "$name" ]] && dirs+=("${dir}/${name}"); done <<< "$(grep '^db|' <<< "$out" || true)"
+    [[ "$only" == "rows" ]] || dirs+=("$dir")
+    sizes=$(_disk_kbs "${dirs[@]}")
     while IFS='|' read -r _ name kb; do
         [[ -n "$name" ]] || continue
         [[ "$kb" =~ ^[0-9]+$ ]] || kb=0
         # The files include space the server has not handed back; whichever is larger.
-        du_kb=$(_disk_kb "${dir}/${name}")
+        du_kb=$(_disk_kb_of "$sizes" "${dir}/${name}")
         if (( du_kb > kb )); then kb=$du_kb; fi
         echo "row|mariadb|${name}|${kb}|"
     done <<< "$(grep '^db|' <<< "$out" || true)"
-    [[ "$only" == "rows" ]] || echo "sum|mariadb|on_disk|$(_disk_kb "$dir")"
+    [[ "$only" == "rows" ]] || echo "sum|mariadb|on_disk|$(_disk_kb_of "$sizes" "$dir")"
 }
 
 _disk_db_pgsql() {
@@ -372,12 +421,17 @@ _disk_db_meilisearch() {
 }
 
 # Each collector in a subshell of its own: what one of them sources or exports
-# (a password) stays there.
+# (a password) stays there. The four at once, each into a file, printed in order.
 _disk_db_collect() {
-    ( _disk_db_mariadb )     || true
-    ( _disk_db_pgsql )       || true
-    ( _disk_db_valkey )      || true
-    ( _disk_db_meilisearch ) || true
+    local ask
+    ask=$(mktemp -d)
+    ( _disk_db_mariadb )     > "${ask}/1" 2>/dev/null &
+    ( _disk_db_pgsql )       > "${ask}/2" 2>/dev/null &
+    ( _disk_db_valkey )      > "${ask}/3" 2>/dev/null &
+    ( _disk_db_meilisearch ) > "${ask}/4" 2>/dev/null &
+    wait
+    cat "${ask}/1" "${ask}/2" "${ask}/3" "${ask}/4" 2>/dev/null || true
+    rm -rf "${ask:?}"
 }
 
 _disk_db_report() {

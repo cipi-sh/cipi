@@ -4,6 +4,21 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [6.0.1] — 2026-12-21
+
+**The panel's Mailer and Disk sections no longer seem to hang.** Both read a command of the server that did its questions one after the other, and one of them had no limit.
+
+### Fixed
+
+- **`cipi mailer check`** could take about two minutes: the probe of port 25 waited 8 seconds for the greeting, but had no limit on connecting, and a provider that drops the port (rather than refusing it) leaves a connection waiting for the system's own timeout. Now the probe takes `MAILER_PROBE_SECS` (8) at most in all, connecting included, and says so ("no answer … in 8 s"). Everything else it asks — the name of the server, its reverse DNS, each blocklist, each domain's SPF, DKIM, DMARC and MX — is asked at the same time, each into a file of its own, and read in the same order as before: the check takes as long as its slowest question, not as long as all of them together. The public address of the server is found once, not once for the server and again for every domain.
+- **`cipi disk`** and **`cipi disk db`** measured the home of every app, then every database's directory, one after the other, and asked MariaDB and PostgreSQL in turn. They measure a few at a time now (as many as the cores, from 2 to 4: the disk is shared by all of them), while the databases are asked; `cipi disk db` asks its four engines at once and prints them in the same order. The figures are the same.
+
+### Tests
+
+- `tests/verify-mailer-check.sh` (7): a dig that takes a second for each answer, a port 25 that accepts and says nothing, one that is closed, a relay — the check in under 6 s where 6.0.0 took 17, the rows in their order, nothing left behind.
+- `tests/verify-disk-speed.sh` (6): six apps and five databases where every measure takes a second — the same figures in 4 s where 6.0.0 took 13, and 4 where it took 10 for `cipi disk db`.
+- `verify-mailer` (50) and the disk checks of `verify-5.5.0` pass as before.
+
 ## [6.0.0] — 2026-12-18
 
 **Cipi 6.** What a server in front of the public needs, and until now took another product beside Cipi: a firewall for each app with a WAF, a balancer across servers, encryption at rest, a security scanner with a register of issues, analytics, point-in-time recovery of a database, a layer that changes what an app answers. Each is a command, each is off until asked, each is in the panel API's whitelist only as far as a panel should reach. Nothing an app does today changes by updating: **every new feature is opt-in**, and the only thing the migration writes is the page cache's map for WordPress in `/wp/`.

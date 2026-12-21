@@ -95,6 +95,11 @@ for t in tests/verify-*.sh; do
         say error "$name" "$line"
         new=$((new + 1))
     done <<< "$fresh"
+    if [[ -n "$fresh" && "$gh_actions" == "true" ]]; then
+        echo "::group::${name}: the end of its output"
+        tail -n 60 "$out/$name.log"
+        echo "::endgroup::"
+    fi
     fails_of "$out/$name.log" | sed "s/^/${name}: /" >> "$out/known-now"
 
     if (( rc != 0 )) && [[ -z "$(fails_of "$out/$name.log")" ]]; then

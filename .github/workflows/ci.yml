@@ -100,7 +100,11 @@ jobs:
     # which the tests would find and use in place of their stubs, and it changes
     # every week. Cipi runs as root on a server, and so do these tests here.
     runs-on: ubuntu-24.04
-    container: ubuntu:24.04
+    container:
+      image: ubuntu:24.04
+      # chattr +i, which Cipi puts on the vault's folder: a container may not
+      # without it.
+      options: --cap-add LINUX_IMMUTABLE
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -113,10 +117,12 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update -qq
+          # docker.io and docker-compose-v2 for "docker compose config" alone,
+          # which verify-docker.sh runs on the files it checks: no daemon.
           apt-get install -y -qq --no-install-recommends \
-            bc bzip2 ca-certificates curl file git gnupg iproute2 jq logrotate lsof \
-            nodejs openssl perl php-cli php-sqlite3 procps python3 sqlite3 sudo \
-            unzip xz-utils zip >/dev/null
+            bc bzip2 ca-certificates curl docker-compose-v2 docker.io file git gnupg \
+            iproute2 jq logrotate lsof nodejs openssl perl php-cli php-sqlite3 procps \
+            python3 sqlite3 sudo unzip xz-utils zip >/dev/null
       - uses: actions/checkout@v5
         with:
           persist-credentials: false

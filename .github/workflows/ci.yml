@@ -118,11 +118,15 @@ jobs:
         run: |
           apt-get update -qq
           # docker.io and docker-compose-v2 for "docker compose config" alone,
-          # which verify-docker.sh runs on the files it checks: no daemon.
+          # which verify-docker.sh runs on the files it checks: no daemon. PHP
+          # with the extensions of a Cipi server: the apps the tests deploy load
+          # their own vendor/ (phpdotenv needs mbstring).
           apt-get install -y -qq --no-install-recommends \
             bc bzip2 ca-certificates curl docker-compose-v2 docker.io file git gnupg \
-            iproute2 jq logrotate lsof nodejs openssl perl php-cli php-sqlite3 procps \
-            python3 sqlite3 sudo unzip xz-utils zip >/dev/null
+            iproute2 jq logrotate lsof nodejs openssl perl procps python3 sqlite3 sudo \
+            unzip xz-utils zip \
+            php-cli php-curl php-gd php-igbinary php-intl php-mbstring php-mysql \
+            php-pgsql php-redis php-sqlite3 php-xml php-zip >/dev/null
       - uses: actions/checkout@v5
         with:
           persist-credentials: false

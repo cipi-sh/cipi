@@ -157,6 +157,13 @@ check_requirements() {
         echo -e "${RED}Error: requires Ubuntu 24.04+ (found: ${VERSION_ID:-unknown})${NC}"
         exit 1
     fi
+    # A release after 24.04 that is not 26.04 installs (5.5.0 decided so), but
+    # nobody tests Cipi on it: an interim release has nine months of updates,
+    # and the README and cipi.sh name only the two LTS releases. Said, not refused.
+    case "${VERSION_ID:-}" in
+        24.04|26.04) ;;
+        *) echo -e "${YELLOW}Ubuntu ${VERSION_ID} is not an LTS release: Cipi is built and tested on 24.04 LTS and 26.04 LTS. It installs here, untested.${NC}" ;;
+    esac
 
     echo -e "${GREEN}✓ Ubuntu $VERSION_ID — root${NC}"
 }

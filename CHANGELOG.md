@@ -4,6 +4,23 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [6.0.4] — 2026-12-21
+
+### Changed
+
+- **`setup.sh` says so when the server's Ubuntu is not 24.04 or 26.04 LTS.** The installer has accepted any Ubuntu from 24.04 on since 5.5.0, while the README and cipi.sh name only the two LTS releases. On 24.10, 25.04, 25.10 or 26.10 it now prints `Ubuntu 26.10 is not an LTS release: Cipi is built and tested on 24.04 LTS and 26.04 LTS. It installs here, untested.` and goes on as before. Nothing else changes: 24.04 and 26.04 install without the line, anything before 24.04 is refused as before.
+
+Nothing to do on update: the line is printed only by a new install.
+
+### Notes
+
+- **A contribution the changelog left out.** Davide Prevosto's pull request #594 (`25bc6dc`, merged on 2026-12-03) made the summary of `cipi app create` go on when the deploy key cannot read the repository yet, rather than stop. Thank you, Davide.
+
+### Tests
+
+- `tests/verify-6.0.4.sh` (12): 24.04 and 26.04 install with nothing to say; 24.10, 25.04, 25.10 and 26.10 install with the line; 22.04 is refused, as before. On 6.0.3 the four interim releases installed without a word.
+- `verify-5.5.0` (the installer's checks of the server) passes as before.
+
 ## [6.0.3] — 2026-12-21
 
 **The nightly sweep of orphan app users no longer touches accounts that are not apps** (#653). After every self-update (every night at 03:50) and every `cipi app delete`, Cipi removes the Linux users of apps that `apps.json` no longer lists. It could take a person's account for one of them.

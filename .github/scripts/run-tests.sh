@@ -107,7 +107,11 @@ for t in tests/verify-*.sh; do
     if (( rc != 0 )) && [[ -z "$(fails_of "$out/$name.log")" ]]; then
         echo "${name}: (exit ${rc})" >> "$out/known-now"
         if ! grep -Fxq -- "${name}: (exit ${rc})" "$known" && ! $write_known; then
-            say error "$name" "exit ${rc} without a FAIL line (124: it ran for more than 600 s)"
+            if (( rc == 124 )); then
+                say error "$name" "exit 124 without a FAIL line: it ran for more than 600 s"
+            else
+                say error "$name" "exit ${rc} without a FAIL line: it stopped before its summary"
+            fi
             tail -20 "$out/$name.log"
             new=$((new + 1))
         fi

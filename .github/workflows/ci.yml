@@ -1,7 +1,7 @@
 # Every pull request into master or latest, and every push to them:
 # CHANGELOG.md is in order and version.md says its latest release, the scripts
 # parse, the Python helpers compile, the PHP files lint, the WAF builds,
-# ShellCheck finds no error in the files the pull request changes, and the
+# ShellCheck finds no error in any shell script, and the
 # whole suite of tests/verify-*.sh runs in four parts at once
 # (.github/scripts/run-tests.sh: a FAIL line tests/known-failures.txt does not
 # list fails the run).
@@ -64,15 +64,12 @@ jobs:
         run: |
           git ls-files 'lib/*.cjs' 'lib/*.js' 'lib/**/*.js' | while IFS= read -r f; do node --check "$f" || exit 1; done
 
-      - name: ShellCheck errors in the files this pull request changes
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+      - name: ShellCheck errors in every shell script
+        # Errors only: the older libraries have many warnings, and a pull request
+        # is not the place to rewrite them. Four processes at once.
         run: |
-          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- 'cipi' 'setup.sh' '*.sh')
-          if [ "${#files[@]}" -eq 0 ]; then echo "No shell script changed."; exit 0; fi
-          printf '%s\n' "${files[@]}"
-          shellcheck --severity=error --external-sources "${files[@]}"
+          git ls-files -z 'cipi' 'setup.sh' '*.sh' \
+            | xargs -0 -P 4 -n 8 shellcheck --severity=error --external-sources
 
   waf:
     runs-on: ubuntu-24.04
@@ -129,6 +126,9 @@ jobs:
             php-pgsql php-redis php-sqlite3 php-xml php-zip >/dev/null
       - uses: actions/checkout@v5
         with:
+          # The whole history: some tests compare a step with the file of an
+          # older release (git show <commit>:setup.sh), and skip it without one.
+          fetch-depth: 0
           persist-credentials: false
       - name: tests/verify-*.sh, part ${{ matrix.shard }} of 4
         run: bash .github/scripts/run-tests.sh --shard ${{ matrix.shard }}/4

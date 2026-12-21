@@ -95,7 +95,12 @@ jobs:
       - run: go test ./...
 
   tests:
+    # In a plain Ubuntu 24.04 container, as root, with the tools below and no
+    # others: the runner's own image has nginx, Docker, the AWS CLI and more,
+    # which the tests would find and use in place of their stubs, and it changes
+    # every week. Cipi runs as root on a server, and so do these tests here.
     runs-on: ubuntu-24.04
+    container: ubuntu:24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -103,11 +108,18 @@ jobs:
         shard: [1, 2, 3, 4]
     name: tests (${{ matrix.shard }}/4)
     steps:
+      - name: The tools the tests use
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            bc bzip2 ca-certificates curl file git gnupg iproute2 jq logrotate lsof \
+            nodejs openssl perl php-cli php-sqlite3 procps python3 sqlite3 sudo \
+            unzip xz-utils zip >/dev/null
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: The tools some tests run for real
-        run: command -v logrotate >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq logrotate; }
       - name: tests/verify-*.sh, part ${{ matrix.shard }} of 4
         run: bash .github/scripts/run-tests.sh --shard ${{ matrix.shard }}/4
 

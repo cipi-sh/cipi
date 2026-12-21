@@ -122,6 +122,14 @@ if $write_known; then
     echo "tests/known-failures.txt: $(grep -vc '^#' tests/known-failures.txt) line(s)"
 fi
 
+if [[ "$gh_actions" == "true" ]]; then
+    # The list this run would write, for the files of this part: what to
+    # compare with tests/known-failures.txt when the runner changes.
+    echo "::group::The failures of this run, as tests/known-failures.txt lists them"
+    sort -u "$out/known-now"
+    echo "::endgroup::"
+fi
+
 echo
 echo "=== ${ran} test files, ${new} new failure(s), ${flaky} passed on the second run ==="
 (( new == 0 ))

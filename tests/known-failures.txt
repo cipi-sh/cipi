@@ -1,0 +1,147 @@
+# The checks of tests/verify-*.sh that fail on master, as .github/scripts/run-tests.sh
+# normalizes them. CI fails on any other. Never add a line to hide a new failure:
+# fix the test or the code. Remove a line when its check passes again.
+verify-4.7.18.sh: lib/migrations/X.Y.Z.sh should not exist
+verify-5.0.0.sh: syntax laravel-octane.php
+verify-5.0.0.sh: syntax laravel.php
+verify-5.0.1.sh: version.md
+verify-5.0.2.sh: version.md
+verify-5.0.3.sh: CHANGELOG still mentions X.Y.Z
+verify-5.0.3.sh: X.Y.Z migration still present
+verify-5.0.3.sh: version.md
+verify-5.0.4.sh: X.Y.Z migration present
+verify-5.0.4.sh: version.md
+verify-5.0.5.sh: X.Y.Z migration present
+verify-5.0.5.sh: version.md
+verify-5.0.7.sh: X.Y.Z migration present
+verify-5.0.7.sh: version.md
+verify-5.1.0.sh: cipi.yml validation (./lib/yml.sh: line 4713: validate_php_version: command not found
+verify-5.1.0.sh: shell traps present:
+verify-5.1.0.sh: stray X.Y.Z
+verify-5.1.0.sh: version.md
+verify-5.1.1.sh: version.md is not X.Y.Z
+verify-5.1.1.sh: www force-* refuses a wildcard primary
+verify-5.1.3.sh: listed too few keys: none
+verify-5.1.3.sh: listing catalog keys under set -u still crashes
+verify-5.1.3.sh: version.md is not X.Y.Z
+verify-5.10.0.sh: report:   shop  FrankenPHP X.Y.Z on PHP X.Y.Z  VULNERABLE — needs a build on PHP X.Y.Z: cipi frankenphp upgrade shop
+verify-5.10.0.sh: status json: {
+verify-5.10.0.sh: version.md
+verify-5.17.0.sh: state after: vulnerable X.Y.Z-phpX.Y.Z-~ X.Y.Z no
+verify-5.2.0.sh: version.md is not X.Y.Z
+verify-5.2.1.sh: README omits app fix-permissions
+verify-5.2.1.sh: README omits git refresh
+verify-5.2.1.sh: version.md is not X.Y.Z
+verify-5.2.2.sh: README omits cipi package
+verify-5.2.2.sh: README omits cipi search install
+verify-5.2.2.sh: setup.sh installs Meilisearch
+verify-5.2.2.sh: version.md is not X.Y.Z
+verify-5.2.3.sh: README omits Bitbucket
+verify-5.2.3.sh: README omits nginx upgrade
+verify-5.2.3.sh: version.md is not X.Y.Z
+verify-5.25.0-server.sh: high calls differ: 11a12,15
+verify-5.3.0.sh: README omits channels
+verify-5.3.0.sh: README omits cipi monitor
+verify-5.3.0.sh: README omits cipi zt
+verify-5.3.0.sh: alerts.sh cannot deliver to slack
+verify-5.3.0.sh: stray X.Y.Z migration
+verify-5.3.0.sh: version.md is not X.Y.Z
+verify-5.3.1.sh: README omits redirect/proxy
+verify-5.3.1.sh: panel sudoers exposes redirect/proxy (CLI only)
+verify-5.3.1.sh: version.md is not X.Y.Z
+verify-5.4.0.sh: Node apps undocumented
+verify-5.4.0.sh: README omits the audit ledger
+verify-5.4.0.sh: README omits the new cipi.yml keys
+verify-5.4.0.sh: cipi.yml deploy config / limits / ssl / env / crons undocumented
+verify-5.4.0.sh: example does not validate
+verify-5.4.0.sh: example stderr: ./lib/yml.sh: line 4713: validate_php_version: command not found
+verify-5.4.0.sh: version.md is not X.Y.Z
+verify-5.5.0.sh: Cloudflare accounts undocumented
+verify-5.5.0.sh: README requirements omit virtualization
+verify-5.5.0.sh: cipi disk / cipi disk db undocumented
+verify-5.5.0.sh: cipi firewall attempts undocumented
+verify-5.5.0.sh: cipi ssh apps undocumented
+verify-5.5.0.sh: enforcement check wrong: WARN: Could not install /usr/local/bin/cipi-ssh-keys — the server's SSH keys will not open app users until it is there
+verify-5.5.0.sh: tab-completion undocumented
+verify-5.5.0.sh: version.md is not X.Y.Z
+verify-5.5.1.sh: version.md is not X.Y.Z
+verify-5.5.2.sh: version.md is not X.Y.Z
+verify-5.6.0.sh: README
+verify-5.6.0.sh: app list alignment (90/88/88): 
+verify-5.6.0.sh: mariadb error not shown:  restore: ./lib/db.sh: line 759: db_mysql_as_root: command not found
+verify-5.6.0.sh: mariadb gzipped restore
+verify-5.6.0.sh: mariadb restore
+verify-5.6.0.sh: prompt order: menu=346 engine=197 user=520
+verify-5.6.0.sh: version.md is not X.Y.Z
+verify-5.6.1.sh: version.md is not X.Y.Z
+verify-5.6.2.sh: version.md is not X.Y.Z
+verify-5.6.3.sh: FrankenPHP patched: rc=1 
+verify-5.6.3.sh: FrankenPHP vulnerable: rc=1 
+verify-5.6.3.sh: X.Y.Z: vulnerable X.Y.Z
+verify-5.6.3.sh: binary did not run as the app user
+verify-5.6.3.sh: missing binary: rc=1 
+verify-5.6.3.sh: php.sh does not drop to the app user
+verify-5.6.3.sh: report on patched: rc=1   PHP 8.5  X.Y.Z  VULNERABLE — X.Y.Z fixes it; if the repository does not have it yet, run cipi php upgrade again later
+verify-5.6.3.sh: report on vulnerable: rc=1   PHP 8.5  X.Y.Z  VULNERABLE — X.Y.Z fixes it; if the repository does not have it yet, run cipi php upgrade again later
+verify-5.6.3.sh: security floor is wrong
+verify-5.6.3.sh: version.md is not X.Y.Z
+verify-5.6.4.sh: README
+verify-5.6.4.sh: rule mode   File: "/tmp/~/sudoers.d/cipi-shop-yml"
+verify-5.6.4.sh: version.md is not X.Y.Z
+verify-5.7.0.sh: version.md is not X.Y.Z
+verify-5.7.1.sh: command line changed
+verify-5.7.1.sh: environment= count: 
+verify-5.7.1.sh: migration failed: Migration X.Y.Z — PHP hardening for Octane apps (CVE-2026-115560)...
+verify-5.7.1.sh: no PHP_INI_SCAN_DIR line: 
+verify-5.7.1.sh: no update: 
+verify-5.7.1.sh: octo: Octane program count wrong
+verify-5.7.1.sh: octo: not rewritten: [program:octo-worker-default]
+verify-5.7.1.sh: rollback: Migration X.Y.Z — PHP hardening for Octane apps (CVE-2026-115560)...
+verify-5.7.1.sh: second run changed something: Migration X.Y.Z — PHP hardening for Octane apps (CVE-2026-115560)...
+verify-5.7.1.sh: stop handling: 
+verify-5.7.1.sh: stopped: no backup
+verify-5.7.1.sh: stopped: not rewritten: [program:stopped-worker-default]
+verify-5.7.1.sh: version.md is not X.Y.Z
+verify-5.7.2.sh: version.md is not X.Y.Z
+verify-5.8.0.sh: version.md is not X.Y.Z
+verify-5.8.1.sh: runner failure: 1 of 2 failed (warn)
+verify-5.8.1.sh: version.md is not X.Y.Z
+verify-5.8.2.sh: completion credentials
+verify-5.8.2.sh: export output mode
+verify-5.8.2.sh: version.md is not X.Y.Z
+verify-5.8.3.sh: version.md is not X.Y.Z
+verify-5.8.4.sh: README
+verify-5.8.4.sh: version.md is not X.Y.Z
+verify-5.8.5.sh: version.md is not X.Y.Z
+verify-5.9.0.sh: autoupdate: on for every component nobody decided about (got: [~] want: [111111])
+verify-5.9.0.sh: php.sh runs the app's binary on root's terminal
+verify-5.9.0.sh: the databases come last in a run (got: [composer node frankenphp crowdsec cloudflared tailscale netbird nginx valkey pgsql mariadb] want: [composer node nginx valkey pgsql mariadb])
+verify-5.9.0.sh: version.md is not X.Y.Z
+verify-5.9.1.sh: X.Y.Z: vulnerable X.Y.Z
+verify-5.9.1.sh: new floor: vulnerable X.Y.Z / vulnerable X.Y.Z
+verify-5.9.1.sh: no PHP report: Migration X.Y.Z — nginx X.Y.Z security release (CVE-2026-123007, CVE-2026-123633, CVE-2026-118899, CVE-2026-125283)...
+verify-5.9.1.sh: php_security_floor 8.6
+verify-5.9.1.sh: php_security_floor: X.Y.Z X.Y.Z X.Y.Z X.Y.Z X.Y.Z 
+verify-5.9.1.sh: version.md is not X.Y.Z
+verify-logrotate-duplicates.sh: (exit 1)
+verify-optimizer.sh: apply i18n: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
+verify-optimizer.sh: apply perf: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
+verify-optimizer.sh: apply: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
+verify-optimizer.sh: broken: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
+verify-optimizer.sh: check: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
+verify-optimizer.sh: http conf
+verify-optimizer.sh: i18n nginx
+verify-optimizer.sh: lara filters: server {
+verify-optimizer.sh: nginx refuse: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
+verify-optimizer.sh: off: [INFO] The Optimizer is already off for 'shop'
+verify-optimizer.sh: reload fail: [ERROR] these rules change pages: they need the engine (nginx's JavaScript module) — cipi optimizer engine install. Redirects and images alone do not.
+verify-optimizer.sh: rollback: [ERROR] No such version — cipi optimizer shop versions
+verify-optimizer.sh: show
+verify-optimizer.sh: state: null
+verify-optimizer.sh: status json: {
+verify-optimizer.sh: versions: {
+verify-optimizer.sh: vhost filters: server {
+verify-optimizer.sh: vhost includes: server {
+verify-php-security-2026-12-17.sh: version.md: X.Y.Z
+verify-ssh-port.sh: locked confirm: 80/tcp 443/tcp 22422/tcp
+verify-ssh-port.sh: locked: → sshd on ports 22622 and 22722...

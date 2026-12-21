@@ -1,0 +1,41 @@
+# cipi-template: the same file is in every Cipi repository, kept in sync by the maintainers.
+name: Feature request
+description: Something Cipi core could do for you
+labels: ["type: feature", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. The most useful requests start from the problem, not from the solution: tell us what you are trying to do and what gets in the way.
+
+        Cipi stays self-hosted, native (no containers for apps), isolated per app, safe by default and opt-in: ideas that fit those principles are the ones that get built.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How would it work for you? A command, an option, a screen…
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today instead
+      description: Workarounds, other tools, scripts.
+  - type: textarea
+    id: who
+    attributes:
+      label: Who else would use it
+      description: Your kind of project, team or hosting, if it helps us judge how common it is.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to open a pull request for this, with some guidance.

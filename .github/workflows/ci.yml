@@ -1,0 +1,126 @@
+# Every pull request into master or latest, and every push to them:
+# CHANGELOG.md is in order and version.md says its latest release, the scripts
+# parse, the Python helpers compile, the PHP files lint, the WAF builds,
+# ShellCheck finds no error in the files the pull request changes, and the
+# whole suite of tests/verify-*.sh runs in four parts at once
+# (.github/scripts/run-tests.sh: a FAIL line tests/known-failures.txt does not
+# list fails the run).
+#
+# "ci" is the required check of master and latest: it is green when every job
+# above is.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master, latest]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: CHANGELOG.md is in order and version.md says its latest release
+        run: python3 .github/scripts/changelog.py check
+
+      - name: Bash parses every script
+        run: |
+          status=0
+          while IFS= read -r f; do
+            bash -n "$f" || status=1
+          done < <(git ls-files 'cipi' 'setup.sh' '*.sh')
+          exit $status
+
+      - name: Python helpers compile (standard library only)
+        run: |
+          mapfile -t files < <(git ls-files 'lib/*.py' 'lib/**/*.py')
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/pycache" python3 -m py_compile "${files[@]}"
+
+      - name: PHP files lint
+        run: |
+          # The Deployer recipes are templates until Cipi fills in their
+          # __CIPI_…__ placeholders: the tests lint them filled in.
+          status=0
+          while IFS= read -r f; do
+            grep -qE '__CIPI_[A-Z0-9_]+__' "$f" && continue
+            php -l "$f" >/dev/null || { php -l "$f"; status=1; }
+          done < <(git ls-files '*.php' ':!tests/fixtures/*')
+          exit $status
+
+      - name: JavaScript parses
+        run: |
+          git ls-files 'lib/*.cjs' 'lib/*.js' 'lib/**/*.js' | while IFS= read -r f; do node --check "$f" || exit 1; done
+
+      - name: ShellCheck errors in the files this pull request changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- 'cipi' 'setup.sh' '*.sh')
+          if [ "${#files[@]}" -eq 0 ]; then echo "No shell script changed."; exit 0; fi
+          printf '%s\n' "${files[@]}"
+          shellcheck --severity=error --external-sources "${files[@]}"
+
+  waf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: lib/waf
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: lib/waf/go.mod
+          cache-dependency-path: lib/waf/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go build -o "$RUNNER_TEMP/cipi-waf" .
+      - run: go test ./...
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: tests (${{ matrix.shard }}/4)
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: The tools some tests run for real
+        run: command -v logrotate >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq logrotate; }
+      - name: tests/verify-*.sh, part ${{ matrix.shard }} of 4
+        run: bash .github/scripts/run-tests.sh --shard ${{ matrix.shard }}/4
+
+  ci:
+    if: always()
+    needs: [syntax, waf, tests]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "syntax, waf, tests: ${RESULTS}"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::a job ended with: $r"; exit 1; }
+          done

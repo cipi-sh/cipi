@@ -1,0 +1,12 @@
+# cipi-template: the same file is in every Cipi repository, kept in sync by the maintainers.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/cipi-sh/cipi/security/advisories/new
+    about: Never in a public issue. Only the maintainers see a private report.
+  - name: Docs, guides and the Help Center
+    url: https://cipi.sh/help
+    about: How to install, deploy, configure and run Cipi.
+  - name: Releases and security notes on Telegram
+    url: https://t.me/cipicloud
+    about: Announcements only. Issues and questions belong here on GitHub.

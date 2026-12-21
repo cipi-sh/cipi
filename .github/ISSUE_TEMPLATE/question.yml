@@ -1,0 +1,25 @@
+# cipi-template: the same file is in every Cipi repository, kept in sync by the maintainers.
+name: Question
+description: How do I…? The docs did not answer it
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Most answers are in the docs and guides: https://cipi.sh/help — search with Ctrl/Cmd+K. If they don't answer your question, ask here: we will answer it and improve the docs, so the next person finds it.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you read or tried
+      description: The pages, the commands, what happened.
+  - type: input
+    id: cipi-version
+    attributes:
+      label: Cipi version
+      description: "`sudo cipi version`, if it is about a server."

@@ -1,0 +1,68 @@
+# A release of Cipi, when a merge into master changes version.md: the tag
+# X.Y.Z on that commit, and the GitHub release "Version X.Y.Z" with the
+# release's section of CHANGELOG.md as its notes.
+#
+# latest does not move here. Servers install latest every night, so it moves by
+# a pull request from master that a maintainer merges: this run's summary has
+# the link that opens it. The signed tag vX.Y.Z stays by hand
+# (scripts/sign-release.sh, with the maintainer's key: never in CI).
+#
+# Actions → release → Run workflow does the same for the version of master
+# now, if it has no tag yet.
+name: release
+
+on:
+  push:
+    branches: [master]
+    paths: [version.md]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The version, its changelog entry, no tag yet
+        id: which
+        run: |
+          v="$(tr -d '[:space:]' < version.md)"
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version.md says '${v}', not X.Y.Z"; exit 1
+          fi
+          python3 .github/scripts/changelog.py check
+          if ! python3 .github/scripts/changelog.py notes "$v" > "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no section ## [${v}]"; exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/${v}" >/dev/null; then
+            echo "${v} is tagged already: nothing to do."
+            v=""
+          fi
+          echo "version=${v}" >> "$GITHUB_OUTPUT"
+
+      - name: Tag and release
+        if: steps.which.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.which.outputs.version }}
+        run: |
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Version ${VERSION}" --notes-file "$RUNNER_TEMP/notes.md"
+          {
+            echo "### Cipi ${VERSION} is tagged"
+            echo
+            echo "- Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${VERSION}"
+            echo "- Next: [open the pull request that moves latest to it](https://github.com/${GITHUB_REPOSITORY}/compare/latest...master?expand=1&title=${VERSION}%3A%20latest) — every server installs latest at night."
+            echo "- Then: the signed tag v${VERSION} (scripts/sign-release.sh), the website, the Telegram post."
+          } >> "$GITHUB_STEP_SUMMARY"

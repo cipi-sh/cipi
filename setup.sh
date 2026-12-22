@@ -102,6 +102,14 @@ detect_container() {
     echo "$v"
 }
 
+# The releases Cipi is built and tested on. A later one has been let through
+# since 4.6.5, but it may lack what the installer needs: the archives of 25.04
+# and 25.10 stop at PHP 8.4. confirm_plan says so, and not check_requirements:
+# every step clears the screen, and the plan is what is read before the question.
+_ubuntu_tested() {
+    [[ "$1" == "24.04" || "$1" == "26.04" ]]
+}
+
 check_requirements() {
     step_msg "Checking requirements..."
 
@@ -157,13 +165,6 @@ check_requirements() {
         echo -e "${RED}Error: requires Ubuntu 24.04+ (found: ${VERSION_ID:-unknown})${NC}"
         exit 1
     fi
-    # A release after 24.04 that is not 26.04 installs (5.5.0 decided so), but
-    # nobody tests Cipi on it: an interim release has nine months of updates,
-    # and the README and cipi.sh name only the two LTS releases. Said, not refused.
-    case "${VERSION_ID:-}" in
-        24.04|26.04) ;;
-        *) echo -e "${YELLOW}Ubuntu ${VERSION_ID} is not an LTS release: Cipi is built and tested on 24.04 LTS and 26.04 LTS. It installs here, untested.${NC}" ;;
-    esac
 
     echo -e "${GREEN}✓ Ubuntu $VERSION_ID — root${NC}"
 }
@@ -551,8 +552,9 @@ collect_ssh_keys() {
 # they are saved.
 confirm_plan() {
     detect_server_ip
-    local os k ip_note
+    local os ver k ip_note
     os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu}")
+    ver=$(. /etc/os-release 2>/dev/null; echo "${VERSION_ID:-}")
     ip_note=$(_server_ip_note)
 
     clear
@@ -563,7 +565,13 @@ confirm_plan() {
     echo -e "  ${BOLD}Server${NC}"
     echo -e "  IP:             ${CYAN}${SERVER_IP:-unknown}${NC}${ip_note:+ ${DIM}(${ip_note})${NC}}"
     echo -e "  Hostname:       ${CYAN}$(hostname)${NC}"
-    echo -e "  OS:             ${CYAN}${os}${NC}"
+    if _ubuntu_tested "$ver"; then
+        echo -e "  OS:             ${CYAN}${os}${NC}"
+    else
+        echo -e "  OS:             ${CYAN}${os}${NC} — ${YELLOW}not tested${NC}"
+        echo -e "  ${YELLOW}Cipi is built and tested on Ubuntu 24.04 LTS and 26.04 LTS.${NC}"
+        echo -e "  ${YELLOW}On this release the install may stop halfway: a 26.04 LTS server is the safe choice.${NC}"
+    fi
     echo ""
     echo -e "  ${BOLD}SSH access${NC}"
     if [[ "$SSH_HARDENING" == "low" ]]; then

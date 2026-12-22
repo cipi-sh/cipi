@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -78,10 +78,10 @@ jobs:
       run:
         working-directory: lib/waf
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: lib/waf/go.mod
           cache-dependency-path: lib/waf/go.sum
@@ -124,7 +124,7 @@ jobs:
             unzip xz-utils zip \
             php-cli php-curl php-gd php-igbinary php-intl php-mbstring php-mysql \
             php-pgsql php-redis php-sqlite3 php-xml php-zip >/dev/null
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # The whole history: some tests compare a step with the file of an
           # older release (git show <commit>:setup.sh), and skip it without one.

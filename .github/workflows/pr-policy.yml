@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: The checker of the base branch
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/scripts
@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: The checker of the pull request (used only where the base has none yet)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
           path: head

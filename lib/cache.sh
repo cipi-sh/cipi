@@ -380,6 +380,31 @@ _cache_maps_ensure() {
     rm -f "$tmp"
 }
 
+# Why a request is kept out of the app's cache, for X-Cache-Skip (#647):
+# X-Cache-Status says BYPASS, and not which rule. The first that applies, from
+# the variables cache_render gives to nginx: auth, cookie, uri, exclude, args.
+# Args is last: the back office with a query string is skipped for being the
+# back office. The word is the rule's, never what matched it: the name of a
+# cookie or a path would tell every visitor what the site runs. Only next to a
+# BYPASS: a static file never asked the cache, whatever cookies came with it.
+# Otherwise empty, and nginx sends no header with an empty value.
+# The braces: in "$name0" the 0 is part of the name.
+_cache_why_map() {   # <app> <excludes> <cookies> <params>
+    local app="$1" own_uri="0" own_cookie="0" args="\${cipi_cache_skip_args}"
+    if [[ -n "$2" ]]; then own_uri="\${cipi_cache_skip_${app}}"; fi
+    if [[ -n "$3" ]]; then own_cookie="\${cipi_cache_own_cookie_${app}}"; fi
+    if [[ -n "$4" ]]; then args="\${cipi_cache_skip_args_${app}}"; fi
+    echo
+    echo "map \"\${upstream_cache_status}:\${cipi_cache_skip_auth}\${cipi_cache_skip_cookie}${own_cookie}\${cipi_cache_skip_uri}${own_uri}${args}\" \$cipi_cache_why_${app} {"
+    echo "    default \"\";"
+    echo "    ~^BYPASS:1 auth;"
+    echo "    ~^BYPASS:0(1|01) cookie;"
+    echo "    ~^BYPASS:0001 uri;"
+    echo "    ~^BYPASS:00001 exclude;"
+    echo "    ~^BYPASS:000001 args;"
+    echo "}"
+}
+
 # The app's zone: where its pages are kept, how much of the disk they may
 # take, and room in memory for as many keys as that size holds. `inactive` is
 # how long a page nobody asks for stays: an hour, or the time to live when
@@ -455,6 +480,7 @@ _cache_zone_ensure() {   # <app> <fastcgi|proxy>
             echo "    1 \"\$cipi_cache_path?${CACHE_TRACKING_MARK}\";"
             echo "}"
         fi
+        _cache_why_map "$app" "$excludes" "$cookies" "$params"
     } > "$tmp"
     if [[ -f "$file" && ! -L "$file" ]] && cmp -s "$tmp" "$file"; then
         rm -f "$tmp"; return 0
@@ -474,7 +500,8 @@ _cache_render_off_storage() {   # <app>
 
 # For _create_nginx_vhost_http: writes the server's maps and the app's zone,
 # and sets what goes in the vhost —
-#   CACHE_HEADER_LINE   in the server block (X-Cache-Status: HIT, MISS, BYPASS…);
+#   CACHE_HEADER_LINE   in the server block (X-Cache-Status: HIT, MISS, BYPASS…
+#                       and X-Cache-Skip: the rule that kept a request out);
 #   CACHE_FPM_BLOCK     in `location ~ \.php$`;
 #   CACHE_PROXY_BLOCK   in `location @octane`.
 # All empty, and the zone removed, when the app's cache is off. The header
@@ -514,6 +541,7 @@ cache_render() {   # <app>
         keyuri="\$cipi_cache_key_uri_${app}"
     fi
     CACHE_HEADER_LINE='    add_header X-Cache-Status $upstream_cache_status always;'$'\n'
+    CACHE_HEADER_LINE+="    add_header X-Cache-Skip \$cipi_cache_why_${app} always;"$'\n'
     if [[ "$kind" == fastcgi ]]; then
         CACHE_FPM_BLOCK="        fastcgi_cache cipi_${app};
         fastcgi_cache_key \"\$scheme\$request_method\$host${keyuri}\";

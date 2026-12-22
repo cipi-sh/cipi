@@ -53,8 +53,8 @@ trap 'rm -rf "${TMP:?}"' EXIT
 echo "=== Cipi 5.9.1 regression checks ==="
 
 # ── 0. release files ─────────────────────────────────────────
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.9.1" ]] \
-    && pass "version.md is 5.9.1" || fail "version.md is not 5.9.1"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.9.1 "$v" | sort -V | head -1)" == 5.9.1 ]] \
+    && pass "version.md is ${v} (>= 5.9.1)" || fail "version.md is not 5.9.1: ${v}"
 grep -q '^## \[5.9.1\]' "${ROOT}/CHANGELOG.md" && grep -q 'CVE-2026-123007' "${ROOT}/CHANGELOG.md" && grep -q 'CVE-2026-123633' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.9.1 entry naming the two CVEs" || fail "CHANGELOG 5.9.1"
 for f in common.sh nginx.sh php.sh pending.sh stack-upgrade.sh api.sh gui.sh app.sh ini.sh yml.sh service.sh self-update.sh completion.sh migrations/5.9.1.sh; do

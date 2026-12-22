@@ -132,7 +132,7 @@ out=$(SUDO_USER=www-data BK _bk_destination_command edit offsite --region=us-eas
     && pass "destination edit without a secret: the secret kept" || fail "s3 edit keep: ${out}"
 out=$(SUDO_USER=www-data BK _bk_destination_command add leak --bucket=x1 --key=k --secret=s < /dev/null); grep -q 'From the panel a secret key comes on standard input' <<< "$out" && ! jq -e '.s3_destinations.leak' "$B/cfg/backup.json" >/dev/null \
     && pass "destination add --secret= from the panel: refused, nothing saved" || fail "s3 add www-data inline: ${out}"
-out=$(printf '\n' | BK _bk_destination_command add empty --bucket=x1 --key=k --secret-stdin < /dev/null); grep -q 'empty secret\|nothing on standard input' <<< "$out" && ! jq -e '.s3_destinations.empty' "$B/cfg/backup.json" >/dev/null \
+out=$(BK _bk_destination_command add empty --bucket=x1 --key=k --secret-stdin < /dev/null); grep -q 'empty secret\|nothing on standard input' <<< "$out" && ! jq -e '.s3_destinations.empty' "$B/cfg/backup.json" >/dev/null \
     && pass "--secret-stdin with nothing to read: refused" || fail "stdin empty: ${out}"
 out=$(BK _bk_destination_command add shellmade --bucket=acme-shell --key=AKIASHELL --secret=fromshell --json < /dev/null); [[ "$(jq -r '.s3_destinations.shellmade.aws_secret' "$B/cfg/backup.json")" == fromshell ]] \
     && pass "at the server's shell --secret= still works" || fail "shell secret: ${out}"

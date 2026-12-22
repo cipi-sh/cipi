@@ -19,7 +19,11 @@ for f in "${LIB}/common.sh" "${LIB}/app.sh" "${LIB}/nginx.sh" "${LIB}/sync.sh" \
          "${LIB}/ssl.sh" "${LIB}/health.sh" "${LIB}/cipi-health-check.sh" \
          "${LIB}/notifications.sh" "${LIB}/migrations/5.0.0.sh" \
          "${LIB}/deployer/laravel.php" "${LIB}/deployer/laravel-octane.php"; do
-    if [[ "$f" == *.php ]]; then
+    if [[ "$f" == *.php ]] && grep -qE '__CIPI_[A-Z0-9_]+__' "$f"; then
+        # A template since the hooks came (__CIPI_HOOK_…__): verify-5.17.0.sh
+        # and verify-5.18.0.sh lint the recipes it makes.
+        echo "  (skip: $(basename "$f") is a template)"
+    elif [[ "$f" == *.php ]]; then
         php -l "$f" &>/dev/null && pass "syntax $(basename "$f")" || fail "syntax $(basename "$f")"
     else
         bash -n "$f" && pass "syntax $(basename "$f")" || fail "syntax $(basename "$f")"

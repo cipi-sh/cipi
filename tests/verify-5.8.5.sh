@@ -44,8 +44,8 @@ trap 'unlock_all; rm -rf "${TMP:?}"' EXIT
 
 echo "=== Cipi 5.8.5 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.8.5" ]] \
-    && pass "version.md is 5.8.5" || fail "version.md is not 5.8.5"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.8.5 "$v" | sort -V | head -1)" == 5.8.5 ]] \
+    && pass "version.md is ${v} (>= 5.8.5)" || fail "version.md is not 5.8.5: ${v}"
 grep -q '^## \[5.8.5\]' "${ROOT}/CHANGELOG.md" && grep -q 'inter-device move failed' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.8.5 entry naming the mv error" || fail "CHANGELOG 5.8.5"
 for f in api.sh vault.sh; do

@@ -18,7 +18,7 @@ trap 'rm -rf "${TMP:?}"' EXIT
 echo "=== PHP security release of 2026-12-17 ==="
 
 bash -n "${LIB}/common.sh" && bash -n "${LIB}/migrations/5.34.0.sh" && pass "common.sh and migration 5.34.0 parse" || fail "parse"
-[[ "$(cat "${ROOT}/version.md")" == "5.34.0" ]] && pass "version.md: 5.34.0" || fail "version.md: $(cat "${ROOT}/version.md")"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.34.0 "$v" | sort -V | head -1)" == 5.34.0 ]] && pass "version.md is ${v} (>= 5.34.0)" || fail "version.md: ${v}"
 
 mkdir -p "${TMP}/bin"
 setphp() {   # <branch> <full> [extra] [package version]

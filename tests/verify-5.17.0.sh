@@ -618,6 +618,8 @@ source "${LIB}/app.sh"
 source "${LIB}/cache.sh"
 eval "\$(declare -f _create_nginx_vhost _create_nginx_vhost_http _nginx_vhost_tls | sed 's|/etc/nginx/sites-available/|$CG/sites/|g')"
 _nginx_custom_dir() { echo "$CG/custom"; }
+# The Octane upstream of "fast" is a file under /etc/nginx/conf.d (#634): not on this machine.
+nginx_octane_upstream_write() { :; }; nginx_octane_upstream_remove() { :; }
 CACHEHARNESS
 CH="source '$CG/h.sh';"
 cache() { bash -c "$CH cache_command \"\$@\"" _ "$@" 2>&1; }

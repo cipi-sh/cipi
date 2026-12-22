@@ -1,0 +1,148 @@
+# Every pull request into master or latest, and every push to them:
+# CHANGELOG.md is in order and version.md says its latest release, the scripts
+# parse, the Python helpers compile, the PHP files lint, the WAF builds,
+# ShellCheck finds no error in any shell script, and the
+# whole suite of tests/verify-*.sh runs in four parts at once
+# (.github/scripts/run-tests.sh: a FAIL line tests/known-failures.txt does not
+# list fails the run).
+#
+# "ci" is the required check of master and latest: it is green when every job
+# above is.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master, latest]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: CHANGELOG.md is in order and version.md says its latest release
+        run: python3 .github/scripts/changelog.py check
+
+      - name: Bash parses every script
+        run: |
+          status=0
+          while IFS= read -r f; do
+            bash -n "$f" || status=1
+          done < <(git ls-files 'cipi' 'setup.sh' '*.sh')
+          exit $status
+
+      - name: Python helpers compile (standard library only)
+        run: |
+          mapfile -t files < <(git ls-files 'lib/*.py' 'lib/**/*.py')
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/pycache" python3 -m py_compile "${files[@]}"
+
+      - name: PHP files lint
+        run: |
+          # The Deployer recipes are templates until Cipi fills in their
+          # __CIPI_…__ placeholders: the tests lint them filled in.
+          status=0
+          while IFS= read -r f; do
+            grep -qE '__CIPI_[A-Z0-9_]+__' "$f" && continue
+            php -l "$f" >/dev/null || { php -l "$f"; status=1; }
+          done < <(git ls-files '*.php' ':!tests/fixtures/*')
+          exit $status
+
+      - name: JavaScript parses
+        run: |
+          git ls-files 'lib/*.cjs' 'lib/*.js' 'lib/**/*.js' | while IFS= read -r f; do node --check "$f" || exit 1; done
+
+      - name: ShellCheck errors in every shell script
+        # Errors only: the older libraries have many warnings, and a pull request
+        # is not the place to rewrite them. Four processes at once.
+        run: |
+          git ls-files -z 'cipi' 'setup.sh' '*.sh' \
+            | xargs -0 -P 4 -n 8 shellcheck --severity=error --external-sources
+
+  waf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: lib/waf
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: lib/waf/go.mod
+          cache-dependency-path: lib/waf/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go build -o "$RUNNER_TEMP/cipi-waf" .
+      - run: go test ./...
+
+  tests:
+    # In a plain Ubuntu 24.04 container, as root, with the tools below and no
+    # others: the runner's own image has nginx, Docker, the AWS CLI and more,
+    # which the tests would find and use in place of their stubs, and it changes
+    # every week. Cipi runs as root on a server, and so do these tests here.
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:24.04
+      # chattr +i, which Cipi puts on the vault's folder: a container may not
+      # without it.
+      options: --cap-add LINUX_IMMUTABLE
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: tests (${{ matrix.shard }}/4)
+    steps:
+      - name: The tools the tests use
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          # docker.io and docker-compose-v2 for "docker compose config" alone,
+          # which verify-docker.sh runs on the files it checks: no daemon. PHP
+          # with the extensions of a Cipi server: the apps the tests deploy load
+          # their own vendor/ (phpdotenv needs mbstring).
+          apt-get install -y -qq --no-install-recommends \
+            bc bzip2 ca-certificates curl docker-compose-v2 docker.io file git gnupg \
+            iproute2 jq logrotate lsof nodejs openssl perl procps python3 sqlite3 sudo \
+            unzip xz-utils zip \
+            php-cli php-curl php-gd php-igbinary php-intl php-mbstring php-mysql \
+            php-pgsql php-redis php-sqlite3 php-xml php-zip >/dev/null
+      - uses: actions/checkout@v5
+        with:
+          # The whole history: some tests compare a step with the file of an
+          # older release (git show <commit>:setup.sh), and skip it without one.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: tests/verify-*.sh, part ${{ matrix.shard }} of 4
+        run: bash .github/scripts/run-tests.sh --shard ${{ matrix.shard }}/4
+
+  ci:
+    if: always()
+    needs: [syntax, waf, tests]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "syntax, waf, tests: ${RESULTS}"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::a job ended with: $r"; exit 1; }
+          done

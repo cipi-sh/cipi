@@ -1,0 +1,54 @@
+# The rules of CONTRIBUTING.md that a machine can check, on every pull request:
+# the title and every commit message, the branch, no AI attribution anywhere,
+# and an entry in the changelog when the code changes. A required check of the
+# default branch: a pull request that fails it cannot be merged.
+#
+# The checker is .github/scripts/pr_policy.py, taken from the base branch (a
+# pull request cannot change the rules it is checked against). Run it before
+# you push:  python3 .github/scripts/pr_policy.py range origin/master..HEAD
+# cipi-template: the same file is in every Cipi repository, kept in sync by the maintainers.
+name: pr-policy
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-policy:
+    name: pr-policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The checker of the base branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/scripts
+          path: base
+          persist-credentials: false
+
+      - name: The checker of the pull request (used only where the base has none yet)
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+          path: head
+          persist-credentials: false
+
+      - name: Check the title, the commits, the branch and the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POLICY_CHANGELOG: "CHANGELOG.md"
+          POLICY_CHANGELOG_EXEMPT: "^(?:\\.github/|docs/|tests/|LICENSE|\\.gitignore$|README\\.md$|SECURITY\\.md$|CONTRIBUTING\\.md$|AGENTS\\.md$|CLAUDE\\.md$)"
+          POLICY_RELEASE_FROM: "latest=master"
+        run: |
+          script=base/.github/scripts/pr_policy.py
+          [ -f "$script" ] || script=head/.github/scripts/pr_policy.py
+          python3 "$script" pr

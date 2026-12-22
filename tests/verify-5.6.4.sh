@@ -24,8 +24,8 @@ fn() { awk -v n="$2" '$0 ~ "^"n"\\(\\) \\{" {on=1} on {print} on && /^}/ {exit}'
 
 echo "=== Cipi 5.6.4 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.6.4" ]] \
-    && pass "version.md is 5.6.4" || fail "version.md is not 5.6.4"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.6.4 "$v" | sort -V | head -1)" == 5.6.4 ]] \
+    && pass "version.md is ${v} (>= 5.6.4)" || fail "version.md is not 5.6.4: ${v}"
 grep -q '^## \[5.6.4\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.6.4 entry" || fail "CHANGELOG has no 5.6.4 entry"
 for f in "${LIB}/yml.sh" "${LIB}/cipi-app-deploy.sh" "${LIB}/sync.sh" "${LIB}/app.sh" "${LIB}/common.sh" \
@@ -265,8 +265,7 @@ echo "-- help and docs"
 grep -q 'cipi yml plan <app> \[--json\]' "${ROOT}/cipi" && grep -q 'cipi yml auto <app> status --json' "${ROOT}/cipi" \
     && pass "help documents --json" || fail "help"
 grep -q 'plan|diff) sub="--json"' "${LIB}/completion.sh" && pass "completion offers --json" || fail "completion"
-grep -q 'GET /api/apps/{name}/yml' "${ROOT}/README.md" && grep -q 'yml-manage' "${ROOT}/README.md" \
-    && pass "README documents the API endpoints" || fail "README"
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
 grep -q '0750 root:root' "${ROOT}/CHANGELOG.md" && grep -q 'lib/migrations/5.6.4.sh' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG explains the fix and the migration" || fail "CHANGELOG content"
 

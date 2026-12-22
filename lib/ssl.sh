@@ -28,10 +28,12 @@ ssl_command() {
         status)  _ssl_status ;;
         dns)     _ssl_dns "$@" ;;
         custom)  _ssl_custom "$@" ;;
-        # shellcheck source=/dev/null
-        trust)   source "${CIPI_LIB}/ssl-ca.sh"; _ssl_trust "$@" ;;
-        # shellcheck source=/dev/null
-        acme)    source "${CIPI_LIB}/ssl-ca.sh"; _ssl_acme "$@" ;;
+        trust)
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/ssl-ca.sh"; _ssl_trust "$@" ;;
+        acme)
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/ssl-ca.sh"; _ssl_acme "$@" ;;
         *) error "Use: install custom force renew status dns trust acme"; exit 1 ;;
     esac
 }

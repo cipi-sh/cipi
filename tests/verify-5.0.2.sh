@@ -13,7 +13,7 @@ fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.0.2 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.0.2" ]] && pass "version.md is 5.0.2" || fail "version.md"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.0.2 "$v" | sort -V | head -1)" == 5.0.2 ]] && pass "version.md is ${v} (>= 5.0.2)" || fail "version.md: ${v}"
 [[ -f "${LIB}/migrations/5.0.2.sh" ]] && pass "migration 5.0.2 present" || fail "migration 5.0.2"
 grep -q '_create_deployer_config_for_app' "${LIB}/migrations/5.0.2.sh" && pass "migration regenerates deploy.php" || fail "migration regenerate"
 

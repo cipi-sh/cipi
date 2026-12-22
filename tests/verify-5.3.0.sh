@@ -27,8 +27,8 @@ code_grep() {
 
 echo "=== Cipi 5.3.0 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.3.0" ]] \
-    && pass "version.md is 5.3.0" || fail "version.md is not 5.3.0"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.3.0 "$v" | sort -V | head -1)" == 5.3.0 ]] \
+    && pass "version.md is ${v} (>= 5.3.0)" || fail "version.md is not 5.3.0: ${v}"
 grep -q '^## \[5.3.0\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.3.0 entry" || fail "CHANGELOG has no 5.3.0 entry"
 [[ -f "${LIB}/migrations/5.3.0.sh" ]] \
@@ -41,10 +41,13 @@ grep -q '^## \[5.3.0\]' "${ROOT}/CHANGELOG.md" \
     && pass "lib/alerts.sh present" || fail "missing lib/alerts.sh"
 [[ -f "${LIB}/cipi-monitor.sh" ]] \
     && pass "lib/cipi-monitor.sh helper present" || fail "missing lib/cipi-monitor.sh"
-[[ ! -f "${LIB}/migrations/5.3.1.sh" ]] \
-    && pass "no stray 5.3.1 migration" || fail "stray 5.3.1 migration"
-[[ ! -f "${LIB}/migrations/5.4.0.sh" ]] \
-    && pass "no stray 5.4.0 migration" || fail "stray 5.4.0 migration"
+# Only while version.md says 5.3.0: the releases after it bring their own.
+if [[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == 5.3.0 ]]; then
+    [[ ! -f "${LIB}/migrations/5.3.1.sh" ]] \
+        && pass "no stray 5.3.1 migration" || fail "stray 5.3.1 migration"
+    [[ ! -f "${LIB}/migrations/5.4.0.sh" ]] \
+        && pass "no stray 5.4.0 migration" || fail "stray 5.4.0 migration"
+fi
 
 echo "-- syntax"
 for f in "${ROOT}/cipi" "${LIB}/zt.sh" "${LIB}/ssl.sh" "${LIB}/crowdsec.sh" \
@@ -318,13 +321,8 @@ else
     fail "monitor.sh/alerts.sh missing functions after source"
 fi
 
-echo "-- README / changelog intent"
-grep -q 'cipi zt enable' "${ROOT}/README.md" \
-    && pass "README documents cipi zt enable" || fail "README omits cipi zt"
-grep -q 'cipi monitor' "${ROOT}/README.md" \
-    && pass "README documents cipi monitor" || fail "README omits cipi monitor"
-grep -q 'notifications channel add' "${ROOT}/README.md" \
-    && pass "README documents alert channels" || fail "README omits channels"
+echo "-- changelog intent"
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
 grep -q 'HTTP-01' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG mentions HTTP-01 lock friction" || fail "CHANGELOG omits HTTP-01"
 grep -q '/cipi/webhook' "${ROOT}/CHANGELOG.md" \

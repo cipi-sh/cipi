@@ -17,10 +17,13 @@ check() { if eval "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
 echo "=== Cipi 5.1.0 regression checks ==="
 
 # ── Release plumbing
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.1.0" ]] && pass "version.md is 5.1.0" || fail "version.md"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.1.0 "$v" | sort -V | head -1)" == 5.1.0 ]] && pass "version.md is ${v} (>= 5.1.0)" || fail "version.md: ${v}"
 [[ -f "${LIB}/migrations/5.1.0.sh" ]] && pass "migration 5.1.0 present" || fail "migration 5.1.0"
 [[ -f "${LIB}/migrations/5.0.18.sh" ]] && pass "migration 5.0.18 still present" || fail "5.0.18 missing"
-[[ ! -f "${LIB}/migrations/5.1.1.sh" ]] && pass "no stray 5.1.1 migration" || fail "stray 5.1.1"
+# Only while version.md says 5.1.0: the releases after it bring their own.
+if [[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == 5.1.0 ]]; then
+    [[ ! -f "${LIB}/migrations/5.1.1.sh" ]] && pass "no stray 5.1.1 migration" || fail "stray 5.1.1"
+fi
 
 echo "-- syntax"
 for f in "${ROOT}/cipi" "${ROOT}/setup.sh" "${LIB}"/*.sh "${LIB}/migrations/5.1.0.sh"; do
@@ -163,6 +166,8 @@ set -uo pipefail
 RED=''; GREEN=''; YELLOW=''; CYAN=''; DIM=''; NC=''; BOLD=''
 CIPI_LIB=LIBDIR; CIPI_CONFIG=/tmp/cipi-t; CIPI_LOG=/tmp/cipi-t
 info(){ :; }; warn(){ :; }; error(){ :; }; success(){ :; }; step(){ :; }
+# The example names a PHP version through two helpers of common.sh.
+validate_php_version(){ [[ "$1" =~ ^8\.[3-6]$ ]]; }; php_app_default(){ echo 8.5; }
 source LIBDIR/yml.sh
 ok(){ [[ "$(_yml_parse "$1" "$2" | jq -r .ok)" == "true" ]]; }
 _yml_example > TMPDIR/example.yml
@@ -624,12 +629,35 @@ files = [os.path.join(root, 'cipi')] + glob.glob(os.path.join(root, 'lib', '*.sh
 bad = []
 
 # 1. `local a="$1" b="...${a}..."` — bash expands ${a} before local assigns it.
+#    Only the `local` statement itself counts: in `local i; i=$(...); i="${i#x}"`
+#    the later statements run after local has assigned.
+def first_statement(s):
+    depth, q, i = 0, None, 0
+    while i < len(s):
+        c = s[i]
+        if q:
+            if c == '\\' and q == '"':
+                i += 2
+                continue
+            if c == q:
+                q = None
+        elif c in '"\'':
+            q = c
+        elif c == '(':
+            depth += 1
+        elif c == ')' and depth:
+            depth -= 1
+        elif depth == 0 and (c == ';' or s.startswith('&&', i) or s.startswith('||', i)):
+            return s[:i]
+        i += 1
+    return s
+
 for f in files:
     for n, line in enumerate(open(f, encoding='utf-8'), 1):
         st = line.strip()
         if not st.startswith(('local ', 'declare ')):
             continue
-        body = st.split(None, 1)[1] if ' ' in st else ''
+        body = first_statement(st.split(None, 1)[1] if ' ' in st else '')
         names = [(m.group(1), m.start(1)) for m in re.finditer(r'(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=', body)]
         for i, (nm, pos) in enumerate(names):
             earlier = [x for x, _ in names[:i]]
@@ -643,9 +671,12 @@ for f in files:
 
 # 2. a non-predicate helper whose last statement is a conditional AND-list
 #    returns non-zero on the ordinary path and aborts its caller.
+#    Helpers whose status is their answer, and helpers every caller checks
+#    (`|| …`, `if`, `[[ -n "$(…)" ]]`), are listed here.
 PREDICATES = {'app_exists', '_smtp_is_enabled', '_deploy_cfg_bool', 'nginx_default_server_enabled',
               '_bk_configured', '_bk_has_s3', 'php_is_installed', '_bk_profile_exists',
-              '_zt_ssh_ingress_present'}
+              '_zt_ssh_ingress_present', 'deploy_timeout_valid', 'app_has_agent', '_search_installed',
+              '_an_save', '_ss_save', '_pkg_up_current', '_pkg_candidate'}
 for f in files:
     lines = open(f, encoding='utf-8').read().split('\n')
     for i, l in enumerate(lines):
@@ -660,6 +691,9 @@ for f in files:
         if not re.match(r'^(\[\[.*\]\]|\[.*\])\s*&&\s*\S', last):
             continue
         if 'return' in last or 'exit' in last:
+            continue
+        # `[[ … ]] && a || b`: the status is b's, the fallback.
+        if re.search(r'\|\|\s*(echo|printf|true|:)\b', last):
             continue
         fn = '?'
         for k in range(j, -1, -1):

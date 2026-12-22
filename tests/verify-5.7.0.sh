@@ -39,8 +39,8 @@ fn() {
 
 echo "=== Cipi 5.7.0 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.7.0" ]] \
-    && pass "version.md is 5.7.0" || fail "version.md is not 5.7.0"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.7.0 "$v" | sort -V | head -1)" == 5.7.0 ]] \
+    && pass "version.md is ${v} (>= 5.7.0)" || fail "version.md is not 5.7.0: ${v}"
 grep -q '^## \[5.7.0\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.7.0 entry" || fail "CHANGELOG has no 5.7.0 entry"
 for f in "${LIB}/api.sh" "${LIB}/gui.sh" "${LIB}/common.sh" "${LIB}/app.sh" "${LIB}/sync.sh" \

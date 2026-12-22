@@ -67,7 +67,7 @@ Commits, pull requests, issues, comments and code are signed by the person who i
 
 ### The changelog
 
-Where the repository has a `CHANGELOG.md`, a pull request that changes the code adds its entry: one line under `## [Unreleased]` (or in the release's section, in the core), written for the people who use it. Don't change the version: a maintainer does that at release. Documentation, tests and CI need no entry; a maintainer can label a pull request `no-changelog` when nobody using it would notice the change.
+Where the repository has a `CHANGELOG.md`, a pull request that changes the code adds its entry under `## [Unreleased]`, at the top (write the heading if it is not there), in the words of the people who use it. Don't change the version: a maintainer does that at release. Documentation, tests and CI need no entry; a maintainer can label a pull request `no-changelog` when nobody using it would notice the change.
 
 ### Check before you push
 

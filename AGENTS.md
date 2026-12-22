@@ -12,7 +12,7 @@ Instructions for AI coding agents (Claude Code, Cursor, Copilot…) and for peop
 | --- | --- |
 | Stack | Bash (lib/*.sh), Python 3 helpers (lib/*.py), PHP Deployer recipes (lib/deployer), a Go WAF daemon (lib/waf), Node (lib/optimizer) |
 | Default branch | `master` — branch from it, open pull requests against it, never push to it |
-| Release | A pull request into `master` with `version.md` and the `CHANGELOG.md` section; merging it tags `X.Y.Z` (release workflow). Then a pull request `master` → `latest` (every server installs it at night) and a signed tag `vX.Y.Z`. |
+| Release | A release is a pull request into `master` that runs `python3 .github/scripts/changelog.py release X.Y.Z`: on merge, the release workflow tags `X.Y.Z`. Then a pull request `master` → `latest`: every server installs `latest` at night. |
 | Tests | [Run the tests](#run-the-tests) |
 
 It is one of the ten repositories of the Cipi ecosystem: [cipi](https://github.com/cipi-sh/cipi) (the core), [website](https://github.com/cipi-sh/website), [api](https://github.com/cipi-sh/api), [gui](https://github.com/cipi-sh/gui), [cli](https://github.com/cipi-sh/cli), [sdk](https://github.com/cipi-sh/sdk), [cache-wp](https://github.com/cipi-sh/cache-wp), [cache-php](https://github.com/cipi-sh/cache-php), [agent](https://github.com/cipi-sh/agent), [whmcs](https://github.com/cipi-sh/whmcs). The core is the source of truth: the API calls `sudo cipi …`; the panel, the SDK, cipi-cli and WHMCS call the API; the website documents all of it.
@@ -35,7 +35,7 @@ It is one of the ten repositories of the Cipi ecosystem: [cipi](https://github.c
 - **Branches**: `feature/<issue>-<name>`, `fix/<issue>-<name>` or `fix/<version>`, `docs/…`, `ci/…`, `deps/…`, `refactor/…`, `test/…`, `security/…`, `version-X.Y.Z`. Never a branch named after a tool (`claude/…`, `copilot/…`).
 - **Commit messages and pull request titles**: `<version or area>: <what changed for the user> (#issue)`, 100 characters at most, no `feat:`/`fix:` prefix, no period, no emoji, a blank line before the body: `Shield: the WAF's events by path (--path=)`, `6.0.1: cipi mailer check and cipi disk no longer seem to hang`. Check them with `python3 .github/scripts/pr_policy.py range origin/master..HEAD`.
 - **No AI attribution, anywhere.** Never add `Co-authored-by:` or any other trailer for an AI tool, a "Generated with/by …" line, a robot emoji, or a tool's name or address as author or committer, in commits, pull requests, issues, comments or code. The person who asked for the change signs it. If a tool adds such a line by itself, remove it before you push; the `pr-policy` check refuses it.
-- **The changelog**: a change to the code adds its entry to `CHANGELOG.md`, where there is one (under `## [Unreleased]` where the file has that section).
+- **The changelog**: a change to the code adds its entry to `CHANGELOG.md`, where there is one, under `## [Unreleased]` at the top (write the heading if it is not there). Never a version: the release does that.
 - **Never** push to `master` (only pull requests reach it, with `ci` and `pr-policy` green), tag (the release workflow does), publish a release, or run anything against a real server you were not given for that purpose.
 - **Never** put secrets (tokens, `.env` values, keys) in code, tests, logs, issues or pull requests. Never invent facts, output, issue numbers or CVE identifiers.
 
@@ -53,8 +53,9 @@ Everything is in **English**: code, comments, messages, docs, commits, pull requ
 
 ### Branches and releases
 
-- Develop on **`master`**. **`latest`** is the release channel: every server installs it at night (`cipi self-update`, 03:50) and every new install clones it. Only pull requests reach either branch, with the checks `ci` and `pr-policy` green; `latest` takes a pull request **from `master` only**, opened by a maintainer after a release is tagged. Contributors never target `latest` or `3.x`.
-- A release is `version.md`, a `## [X.Y.Z] — YYYY-MM-DD` section at the top of `CHANGELOG.md`, the migration if any, the tests, in one pull request into `master`. Merging it makes the tag `X.Y.Z` and the GitHub release (`.github/workflows/release.yml`); then a pull request `master` → `latest`, and the signed tag `vX.Y.Z` (`scripts/sign-release.sh`, by hand). Maintainers do it; contributors don't touch `version.md`.
+- Develop on **`master`**. **`latest`** is what every server installs at night (`cipi self-update`, 03:50) and every new install clones. Only pull requests reach either branch, with `ci` and `pr-policy` green; `latest` takes them **from `master` only**. Contributors never target `latest` or `3.x`.
+- `master` can be released at any time: merge finished work only, off until the user turns it on.
+- A release is a pull request into `master` that runs `python3 .github/scripts/changelog.py release X.Y.Z` (it dates the changelog's section and writes `version.md`). Merging it makes the tag and the GitHub release; then a pull request `master` → `latest`. Maintainers do it; contributors don't touch `version.md`.
 - CI runs the whole suite in four parts (`.github/scripts/run-tests.sh`). `tests/known-failures.txt` lists the checks that already failed when CI started; CI fails on any other. Never add a line to it to get a pull request through: fix the test or the code.
 
 ### Bash
@@ -71,12 +72,12 @@ Everything is in **English**: code, comments, messages, docs, commits, pull requ
 
 ### Tests (`tests/verify-*.sh`)
 
-- One file per release (`verify-6.0.2.sh`) or per topic (`verify-shield.sh`). Plain Bash: `pass`/`fail` counters, a temp dir under `/tmp` removed by a trap, stubs in `tests/fixtures/`, no root, no network, run from the repository root, `=== N passed, M failed ===`, non-zero exit on failure.
+- One file per topic (`verify-shield.sh`): add your checks to the one of your area, or start one. The `verify-X.Y.Z.sh` files are the releases of the past. Plain Bash: `pass`/`fail` counters, a temp dir under `/tmp` removed by a trap, stubs in `tests/fixtures/`, no root, no network, run from the repository root, `=== N passed, M failed ===`, non-zero exit on failure.
 - The whole suite before a pull request, as CI runs it: `bash .github/scripts/run-tests.sh` (new failures only; `tests/known-failures.txt` lists the old ones).
 
 ### Migrations (`lib/migrations/X.Y.Z.sh`)
 
-- Needed whenever a server installed before the release would be wrong after it. `self-update` runs, in version order, every migration newer than the server's recorded version, as root.
+- Needed whenever a server installed before the release would be wrong after it. The file is named after the release that ships it: the issue says which. If it is there already, add your step to it. `self-update` runs, in version order, every migration newer than the server's recorded version, as root.
 - Header (what, why, issue) → `set -uo pipefail` → `echo "Migration X.Y.Z — …"` → the work → `echo "Migration X.Y.Z complete"` → `exit 0`.
 - **Idempotent** (a second run changes nothing), **tolerant** (no feature, no file: nothing to do), **careful** (check before changing, never follow links, validate before reload). Exit non-zero only when the update must not be recorded.
 - Tested from the old state, twice, and on the edge cases.

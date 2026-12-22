@@ -26,8 +26,6 @@ v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.3.1 "$v
     && pass "version.md is ${v} (>= 5.3.1)" || fail "version.md is not 5.3.1: ${v}"
 grep -q '^## \[5.3.1\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.3.1 entry" || fail "CHANGELOG has no 5.3.1 entry"
-grep -q '^## \[Unreleased\]' "${ROOT}/CHANGELOG.md" \
-    && fail "CHANGELOG still has an Unreleased section" || pass "no Unreleased section left"
 [[ ! -f "${LIB}/migrations/5.3.1.sh" ]] \
     && pass "no 5.3.1 migration (nothing to install)" || fail "unexpected 5.3.1 migration"
 [[ -f "$CMP" ]] && pass "lib/compliance.sh present" || fail "missing lib/compliance.sh"

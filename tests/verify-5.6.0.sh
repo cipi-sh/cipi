@@ -620,6 +620,8 @@ error(){ echo "\$*" >> "${TMP}/errors"; }
 vault_read(){ echo '{}'; }
 export PATH="${TMP}/bin:\$PATH"
 source "${LIB}/db.sh"
+# the real ones, which db.sh takes from common.sh
+source <(sed -n '/^db_mysql_as_root() {/,/^}/p; /^db_mysql_client() {/,/^}/p; /^db_mysql_flavor() {/,/^}/p; /^db_mysql_label() {/p' "${LIB}/common.sh")
 # stubs after the source, which defines the real ones
 db_get_root_password(){ echo pw; }
 db_restore_database "\$@"

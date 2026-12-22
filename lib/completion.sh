@@ -304,7 +304,7 @@ _cipi_complete() {
 
         db)
             case $pos in
-                1) sub="engines install uninstall default switch create list delete link unlink backup restore password upgrade slowlog pitr" ;;
+                1) sub="engines install uninstall default switch create list delete link unlink backup restore read-dump password upgrade slowlog pitr" ;;
                 2) case "$w1" in
                        pitr) sub="status on off base points recover --days= --yes --restart --purge --to= --ago=15m --as= --skip-refused --json" ;;
                        slowlog) sub="status on off digest clear --seconds= --no-index --range=24h --range=7d --top= --db= --json $(_cipi_apps)" ;;

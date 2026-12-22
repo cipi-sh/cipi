@@ -160,8 +160,20 @@ _api_sync_token_abilities_file() {
     return 1
 }
 
+# The abilities a token has only when it names them: `*` does not cover them
+# (the API checks), and nothing gives them by default — not the checklist, not
+# a token made without a terminal. dbs-download takes a whole database off the
+# server (#642), and the tokens made before it existed were not made for that.
+_API_ABILITIES_BY_NAME=" dbs-download "
+_api_ability_by_name() { [[ "$_API_ABILITIES_BY_NAME" == *" ${1:-} "* ]]; }
+
 _api_token_abilities_default() {
-    _api_ability_lines | cut -d'|' -f1 | paste -sd, -
+    local a out=""
+    while IFS= read -r a; do
+        [[ -n "$a" ]] || continue
+        _api_ability_by_name "$a" || out+="${out:+,}${a}"
+    done < <(_api_ability_lines | cut -d'|' -f1)
+    printf '%s\n' "$out"
 }
 
 # Run $@ with a wall-clock limit when GNU `timeout` exists (prevents hung `cipi api status`).
@@ -263,7 +275,8 @@ _api_pending_jobs_count() {
     echo "$c"
 }
 
-# Terminal checklist (no whiptail): toggle numbers, Enter to confirm. Default: all on.
+# Terminal checklist (no whiptail): toggle numbers, Enter to confirm. Default: all on,
+# but the ones given by name alone (_API_ABILITIES_BY_NAME).
 # NOTE: This is often run inside $(...) for assignment; stdout is captured, so all UI must go to stderr.
 #       Reads must use /dev/tty so input is not lost when stdin is not the TTY in a subshell.
 _api_token_select_abilities() {
@@ -280,6 +293,7 @@ _api_token_select_abilities() {
     local i
     for ((i = 0; i < n; i++)); do
         sel[i]=1
+        if _api_ability_by_name "${keys[i]}"; then sel[i]=0; fi
     done
 
     while true; do
@@ -310,7 +324,14 @@ _api_token_select_abilities() {
                 # Not "all of the above": the wildcard, which also covers
                 # what later versions of the API add.
                 echo -e "  ${GREEN}✓${NC} Full access — every ability, including the ones later versions add" >&2
-                echo "*"
+                # An ability full access does not cover stays as it was ticked.
+                local full="*"
+                for ((i = 0; i < n; i++)); do
+                    _api_ability_by_name "${keys[i]}" || continue
+                    if [[ ${sel[i]} -eq 1 ]]; then full+=",${keys[i]}"
+                    else echo -e "  ${DIM}·${NC} not ${CYAN}${keys[i]}${NC}: it is given by name (tick it, then f)" >&2; fi
+                done
+                echo "$full"
                 return 0
                 ;;
             a | all)
@@ -1488,7 +1509,8 @@ api_token_create() {
     # cipi api token create [--name=<slug>] [--full-access | --abilities=a,b,…] [--expires=YYYY-MM-DD]
     # Without flags it asks, as it always did. --full-access is the role that
     # may do everything: the wildcard ability `*`, which also covers the
-    # abilities later versions of the API add.
+    # abilities later versions of the API add — not the ones given by name
+    # (_API_ABILITIES_BY_NAME): --full-access --abilities=dbs-download has both.
     parse_args "$@"
     local flags=false
     [[ -n "${ARG_name:-}${ARG_abilities:-}${ARG_expires:-}${ARG_full_access:-}" ]] && flags=true
@@ -1515,6 +1537,12 @@ api_token_create() {
     local abilities_str a known
     if [[ "${ARG_full_access:-}" == "true" || "${ARG_abilities:-}" == "*" || "${ARG_abilities:-}" == "full-access" ]]; then
         abilities_str="*"
+        # --full-access --abilities=dbs-download: what full access does not cover.
+        local -a named=()
+        IFS=, read -ra named <<< "${ARG_abilities:-}"
+        for a in "${named[@]}"; do
+            if _api_ability_by_name "$a"; then abilities_str+=",${a}"; fi
+        done
     elif [[ -n "${ARG_abilities:-}" ]]; then
         [[ "${ARG_abilities}" =~ ^[a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*$ ]] \
             || { error "Invalid --abilities. A comma-separated list such as apps-view,deploy-manage — or --full-access"; exit 1; }

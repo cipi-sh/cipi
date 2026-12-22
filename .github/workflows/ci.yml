@@ -19,8 +19,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the one before. A commit of
+# master or latest has a run of its own that nothing stops: latest waits for the
+# one of a release (latest.yml).
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:

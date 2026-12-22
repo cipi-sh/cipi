@@ -2,10 +2,10 @@
 # X.Y.Z on that commit, and the GitHub release "Version X.Y.Z" with the
 # release's section of CHANGELOG.md as its notes.
 #
-# latest does not move here. Servers install latest every night, so it moves by
-# a pull request from master that a maintainer merges: this run's summary has
-# the link that opens it. The signed tag vX.Y.Z stays by hand
-# (scripts/sign-release.sh, with the maintainer's key: never in CI).
+# latest does not move here: it moves by itself when ci is green on this
+# commit (latest.yml), and servers install it that night. The signed tag
+# vX.Y.Z stays by hand (scripts/sign-release.sh, with the maintainer's key:
+# never in CI).
 #
 # Actions → release → Run workflow does the same for the version of master
 # now, if it has no tag yet.
@@ -63,6 +63,6 @@ jobs:
             echo "### Cipi ${VERSION} is tagged"
             echo
             echo "- Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${VERSION}"
-            echo "- Next: [open the pull request that moves latest to it](https://github.com/${GITHUB_REPOSITORY}/compare/latest...master?expand=1&title=${VERSION}%3A%20latest) — every server installs latest at night."
+            echo "- latest moves to it when [ci](https://github.com/${GITHUB_REPOSITORY}/actions/workflows/ci.yml) is green on this commit ([the workflow](https://github.com/${GITHUB_REPOSITORY}/actions/workflows/latest.yml)) — every server installs latest at night."
             echo "- Then: the signed tag v${VERSION} (scripts/sign-release.sh), the website, the Telegram post."
           } >> "$GITHUB_STEP_SUMMARY"

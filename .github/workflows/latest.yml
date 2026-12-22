@@ -1,0 +1,49 @@
+# latest follows every release by itself: when ci is green on the commit of
+# master that carries a release's tag, latest moves to that tag. Every server
+# installs latest at night (cipi self-update, 03:50) and every new install
+# clones it, so a release whose tests fail stops here: fix the test or run ci
+# again, and latest moves when it passes.
+#
+# A commit of master that is not a release moves nothing. The steps are in
+# .github/scripts/move-latest.sh (tests/verify-release-latest.sh).
+#
+# Actions → latest → Run workflow does the same for the version of master now.
+name: latest
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  checks: read
+
+concurrency:
+  group: latest
+  cancel-in-progress: false
+
+jobs:
+  move:
+    # A push to master of this repository: "branches" above also matches a pull
+    # request that comes from a fork's branch named master.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - name: latest to the release that passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PASSED: ${{ github.event.workflow_run.head_sha }}
+        run: bash .github/scripts/move-latest.sh ${PASSED:+"$PASSED"}

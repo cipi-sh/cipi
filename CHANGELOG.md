@@ -8,7 +8,7 @@ All notable changes to Cipi are documented in this file.
 
 ### Changed
 
-- **The installer says when Cipi is not tested on the server's Ubuntu.** Cipi is built and tested on 24.04 LTS and 26.04 LTS, the two releases the README and cipi.sh name. Since 4.6.5 `setup.sh` has let any later one through without a word, and there the install may stop halfway: the archives of 25.04 and 25.10, for example, have no PHP newer than 8.4, and Cipi installs 8.6 or 8.5. The plan now says `not tested` next to the server's OS, and why, on the same screen as *Proceed with the installation?*: `n` leaves the server as it was. Nothing else changes: 24.04 and 26.04 read the same plan as before, a later release still installs if you go on (or if there is no terminal to ask), anything before 24.04 is refused.
+- **The installer says when Cipi is not tested on the server's Ubuntu.** Cipi is built and tested on 24.04 LTS and 26.04 LTS, the two releases the README and cipi.sh name. Since 4.6.5 `setup.sh` has let any later one through without a word, and there it stops halfway, because the repositories it takes packages from do not cover the interim releases. In December 2026: 25.04 and 25.10 have no PHP 8.5 or 8.6, so it stops after SSH, nginx and MariaDB are set up; 26.10 has no nginx.org repository, so it stops after SSH; 24.10 is no longer in Ubuntu's main archive. The plan now says `not tested` next to the server's OS, and why, on the same screen as *Proceed with the installation?*: `n` leaves the server as it was. Nothing else changes: 24.04 and 26.04 read the same plan as before, the installer still goes on if you say so (or if there is no terminal to ask), anything before 24.04 is refused.
 
 Nothing to do on update: only a new install shows the plan.
 

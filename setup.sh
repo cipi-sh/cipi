@@ -103,9 +103,10 @@ detect_container() {
 }
 
 # The releases Cipi is built and tested on. A later one has been let through
-# since 4.6.5, but it may lack what the installer needs: the archives of 25.04
-# and 25.10 stop at PHP 8.4. confirm_plan says so, and not check_requirements:
-# every step clears the screen, and the plan is what is read before the question.
+# since 4.6.5, but the repositories the installer uses do not cover the interim
+# releases: in December 2026 there was no PHP 8.5 or 8.6 for 25.04 and 25.10, and
+# no nginx.org for 26.10. confirm_plan says so, and not check_requirements: every
+# step clears the screen, and the plan is what is read before the question.
 _ubuntu_tested() {
     [[ "$1" == "24.04" || "$1" == "26.04" ]]
 }
@@ -570,7 +571,7 @@ confirm_plan() {
     else
         echo -e "  OS:             ${CYAN}${os}${NC} — ${YELLOW}not tested${NC}"
         echo -e "  ${YELLOW}Cipi is built and tested on Ubuntu 24.04 LTS and 26.04 LTS.${NC}"
-        echo -e "  ${YELLOW}On this release the install may stop halfway: a 26.04 LTS server is the safe choice.${NC}"
+        echo -e "  ${YELLOW}On this release the install is likely to stop halfway: use a 26.04 LTS server.${NC}"
     fi
     echo ""
     echo -e "  ${BOLD}SSH access${NC}"

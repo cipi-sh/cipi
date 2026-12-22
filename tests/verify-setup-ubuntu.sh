@@ -56,7 +56,7 @@ echo "--- any other release after 24.04"
 # 28.04 will be an LTS: the note does not say otherwise.
 for u in "24.10|Ubuntu 24.10" "25.04|Ubuntu 25.04" "25.10|Ubuntu 25.10" "26.10|Ubuntu 26.10" "28.04|Ubuntu 28.04 LTS"; do
     out=$(ANSWER=y run "${u%%|*}" "${u#*|}"); rc=$?; s=$(screen <<< "$out")
-    [[ $rc -eq 0 && "$out" == *"@INSTALL@"* && "$s" == *"OS:             ${u#*|} — not tested"*"$NOTE"*"may stop halfway"*"Proceed with the installation?"* ]] \
+    [[ $rc -eq 0 && "$out" == *"@INSTALL@"* && "$s" == *"OS:             ${u#*|} — not tested"*"$NOTE"*"likely to stop halfway"*"Proceed with the installation?"* ]] \
         && pass "${u#*|}: on the screen of the question, the plan says it is not tested" || fail "${u#*|} (rc=${rc}), on the last screen: ${s}"
     [[ "$out" != *"not an LTS"* && "$out" != *"It installs here"* ]] && pass "…and promises nothing nobody has tried" || fail "${u#*|} says too much: ${out}"
 done

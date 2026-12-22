@@ -392,12 +392,15 @@ newroot 24.04 openvz
 grep -q 'an OpenVZ / Virtuozzo container' <<< "$(req check_requirements)" && pass "OpenVZ named in the error" || fail "OpenVZ not named"
 newroot 24.04 rkt
 grep -q 'a container (rkt)' <<< "$(req check_requirements)" && pass "an unknown container type is still named" || fail "unknown container type not named"
-for v in 24.04 24.10 26.04; do
+for v in 24.04 26.04; do
     newroot "$v"; out=$(req check_requirements); rc=$?
     [[ $rc -eq 0 ]] && grep -q "Ubuntu ${v}" <<< "$out" && pass "Ubuntu ${v} on a full VM passes" || fail "Ubuntu ${v} rejected (rc=${rc}): ${out}"
 done
-newroot 22.04; out=$(req check_requirements); rc=$?
-[[ $rc -eq 1 ]] && grep -q 'requires Ubuntu 24.04+ (found: 22.04)' <<< "$out" && pass "Ubuntu 22.04 on a full VM: version error" || fail "22.04 not rejected (rc=${rc}): ${out}"
+# 24.10 passed until 6.0.4 (more in verify-setup-ubuntu.sh)
+for v in 22.04 24.10; do
+    newroot "$v"; out=$(req check_requirements); rc=$?
+    [[ $rc -eq 1 ]] && grep -q "requires Ubuntu 24.04 LTS or 26.04 LTS (found: ${v})" <<< "$out" && pass "Ubuntu ${v} on a full VM: version error" || fail "${v} not rejected (rc=${rc}): ${out}"
+done
 sed -n '/^check_requirements()/,/^}/p' "${ROOT}/setup.sh" | grep -v '^ *#' | grep -qw 'bc' \
     && fail "version check still needs bc (not installed yet at that point)" || pass "version check does not need bc"
 

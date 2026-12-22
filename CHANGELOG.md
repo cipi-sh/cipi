@@ -4,6 +4,22 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [6.0.4] — 2026-12-22
+
+### Changed
+
+- **The installer runs on Ubuntu 24.04 LTS and 26.04 LTS only.** Those are the two releases Cipi is built and tested on, and the only two the README and cipi.sh name. Since 4.6.5 `setup.sh` has let any later one through without a word, and there it stopped halfway, because the repositories it takes packages from do not cover the interim releases. In December 2026: 25.04 and 25.10 have no PHP 8.5 or 8.6, so it stopped after SSH, nginx and MariaDB were set up; 26.10 has no nginx.org repository, so it stopped after SSH; 24.10 is no longer in Ubuntu's main archive. On any other release `setup.sh` now ends with an error at its first step, before it changes anything, and says which release to use.
+
+Nothing to do on update: a server that already runs Cipi is not checked, whatever its Ubuntu.
+
+### Notes
+
+- **A contribution the changelog left out.** Davide Prevosto's pull request #594 (`25bc6dc`, merged on 2026-12-03) made the summary of `cipi app create` go on when the deploy key cannot read the repository yet, rather than stop. Thank you, Davide.
+
+### Tests
+
+- `tests/verify-setup-ubuntu.sh` (13): 24.04 and 26.04 go on; 22.04, 23.10, 24.10, 25.04, 25.10, 26.10, 28.04 and a server with no version are refused, with the reason left on the screen, and the check runs before any step that changes the server. `tests/verify-5.5.0.sh` expected 24.10 to pass: it now expects the error.
+
 ## [6.0.3] — 2026-12-21
 
 **The nightly sweep of orphan app users no longer touches accounts that are not apps** (#653). After every self-update (every night at 03:50) and every `cipi app delete`, Cipi removes the Linux users of apps that `apps.json` no longer lists. It could take a person's account for one of them.

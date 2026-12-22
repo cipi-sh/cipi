@@ -102,15 +102,6 @@ detect_container() {
     echo "$v"
 }
 
-# The releases Cipi is built and tested on. A later one has been let through
-# since 4.6.5, but the repositories the installer uses do not cover the interim
-# releases: in December 2026 there was no PHP 8.5 or 8.6 for 25.04 and 25.10, and
-# no nginx.org for 26.10. confirm_plan says so, and not check_requirements: every
-# step clears the screen, and the plan is what is read before the question.
-_ubuntu_tested() {
-    [[ "$1" == "24.04" || "$1" == "26.04" ]]
-}
-
 check_requirements() {
     step_msg "Checking requirements..."
 
@@ -160,12 +151,21 @@ check_requirements() {
         exit 1
     fi
 
-    # sort -V, not bc: bc is installed later by this script, and on an image
-    # without it every release failed this check, 24.04 included.
-    if [ "$(printf '%s\n' "24.04" "${VERSION_ID:-0}" | sort -V | head -1)" != "24.04" ]; then
-        echo -e "${RED}Error: requires Ubuntu 24.04+ (found: ${VERSION_ID:-unknown})${NC}"
-        exit 1
-    fi
+    # The two releases Cipi is built and tested on: a new one is added here once
+    # it is tested. The repositories the installer uses do not cover the interim
+    # releases (in December 2026: no PHP 8.5 or 8.6 for 25.04 and 25.10, no
+    # nginx.org for 26.10), and an install that stops halfway leaves the server
+    # half set up.
+    case "${VERSION_ID:-}" in
+        24.04|26.04) ;;
+        *)
+            echo -e "${RED}Error: Cipi requires Ubuntu 24.04 LTS or 26.04 LTS (found: ${VERSION_ID:-unknown})${NC}"
+            echo ""
+            echo "Cipi is built and tested on those two releases only."
+            echo "Nothing was changed on this server. Use a fresh one with Ubuntu 26.04 LTS."
+            exit 1
+            ;;
+    esac
 
     echo -e "${GREEN}✓ Ubuntu $VERSION_ID — root${NC}"
 }
@@ -553,9 +553,8 @@ collect_ssh_keys() {
 # they are saved.
 confirm_plan() {
     detect_server_ip
-    local os ver k ip_note
+    local os k ip_note
     os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu}")
-    ver=$(. /etc/os-release 2>/dev/null; echo "${VERSION_ID:-}")
     ip_note=$(_server_ip_note)
 
     clear
@@ -566,13 +565,7 @@ confirm_plan() {
     echo -e "  ${BOLD}Server${NC}"
     echo -e "  IP:             ${CYAN}${SERVER_IP:-unknown}${NC}${ip_note:+ ${DIM}(${ip_note})${NC}}"
     echo -e "  Hostname:       ${CYAN}$(hostname)${NC}"
-    if _ubuntu_tested "$ver"; then
-        echo -e "  OS:             ${CYAN}${os}${NC}"
-    else
-        echo -e "  OS:             ${CYAN}${os}${NC} — ${YELLOW}not tested${NC}"
-        echo -e "  ${YELLOW}Cipi is built and tested on Ubuntu 24.04 LTS and 26.04 LTS.${NC}"
-        echo -e "  ${YELLOW}On this release the install is likely to stop halfway: use a 26.04 LTS server.${NC}"
-    fi
+    echo -e "  OS:             ${CYAN}${os}${NC}"
     echo ""
     echo -e "  ${BOLD}SSH access${NC}"
     if [[ "$SSH_HARDENING" == "low" ]]; then

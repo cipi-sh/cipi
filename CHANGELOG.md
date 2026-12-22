@@ -8,9 +8,9 @@ All notable changes to Cipi are documented in this file.
 
 ### Changed
 
-- **The installer says when Cipi is not tested on the server's Ubuntu.** Cipi is built and tested on 24.04 LTS and 26.04 LTS, the two releases the README and cipi.sh name. Since 4.6.5 `setup.sh` has let any later one through without a word, and there it stops halfway, because the repositories it takes packages from do not cover the interim releases. In December 2026: 25.04 and 25.10 have no PHP 8.5 or 8.6, so it stops after SSH, nginx and MariaDB are set up; 26.10 has no nginx.org repository, so it stops after SSH; 24.10 is no longer in Ubuntu's main archive. The plan now says `not tested` next to the server's OS, and why, on the same screen as *Proceed with the installation?*: `n` leaves the server as it was. Nothing else changes: 24.04 and 26.04 read the same plan as before, the installer still goes on if you say so (or if there is no terminal to ask), anything before 24.04 is refused.
+- **The installer runs on Ubuntu 24.04 LTS and 26.04 LTS only.** Those are the two releases Cipi is built and tested on, and the only two the README and cipi.sh name. Since 4.6.5 `setup.sh` has let any later one through without a word, and there it stopped halfway, because the repositories it takes packages from do not cover the interim releases. In December 2026: 25.04 and 25.10 have no PHP 8.5 or 8.6, so it stopped after SSH, nginx and MariaDB were set up; 26.10 has no nginx.org repository, so it stopped after SSH; 24.10 is no longer in Ubuntu's main archive. On any other release `setup.sh` now ends with an error at its first step, before it changes anything, and says which release to use.
 
-Nothing to do on update: only a new install shows the plan.
+Nothing to do on update: a server that already runs Cipi is not checked, whatever its Ubuntu.
 
 ### Notes
 
@@ -18,7 +18,7 @@ Nothing to do on update: only a new install shows the plan.
 
 ### Tests
 
-- `tests/verify-setup-ubuntu.sh` (16): the check and the plan run on 24.04, 24.10, 25.04, 25.10, 26.04, 26.10 and 28.04, and the note has to be on the screen of the question, after the last time it is cleared; `n` installs nothing; no terminal goes on; 22.04 is refused. On 6.0.3 no later release had a word about it.
+- `tests/verify-setup-ubuntu.sh` (13): 24.04 and 26.04 go on; 22.04, 23.10, 24.10, 25.04, 25.10, 26.10, 28.04 and a server with no version are refused, with the reason left on the screen, and the check runs before any step that changes the server. `tests/verify-5.5.0.sh` expected 24.10 to pass: it now expects the error.
 
 ## [6.0.3] — 2026-12-21
 

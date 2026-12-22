@@ -1579,13 +1579,8 @@ install_cipi() {
         chmod -R go-w /opt/cipi/lib/waf
     fi
 
-    # Cipi API package (for cipi api)
-    if [ -d "cipi-install/cipi-api" ]; then
-        rm -rf /opt/cipi/cipi-api 2>/dev/null
-        cp -a cipi-install/cipi-api /opt/cipi/cipi-api
-    fi
-
-    # Cipi GUI is installed via Composer from https://github.com/cipi-sh/gui (cipi gui)
+    # The panel's API and GUI are not here: `cipi api` and `cipi gui` install
+    # their latest release (Packagist; the tags of github.com/cipi-sh/gui).
 
     # Worker helper
     cp cipi-install/lib/cipi-worker.sh /usr/local/bin/cipi-worker

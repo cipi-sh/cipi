@@ -955,13 +955,17 @@ POOL
 }
 
 _api_create_nginx_vhost() {
-    local domain="$1"
+    local domain="$1" tun="" https=""
+    if panel_on_cf_tunnel api "$domain"; then
+        tun=$'\n'"$(panel_tunnel_block)"
+        https=$'\n        fastcgi_param HTTPS $cipi_https if_not_empty;'
+    fi
     cat > /etc/nginx/sites-available/cipi-api <<EOF
 server {
     listen 80;
     listen [::]:80;
     server_name ${domain};
-    root ${CIPI_API_ROOT}/public;
+    root ${CIPI_API_ROOT}/public;${tun}
     index index.php;
     access_log /var/log/nginx/cipi-api-access.log;
     error_log /var/log/nginx/cipi-api-error.log;
@@ -988,7 +992,7 @@ server {
     }
     location ~ \.php$ {
         fastcgi_pass unix:/run/php/cipi-api.sock;
-        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;${https}
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
         fastcgi_read_timeout 300;
@@ -1249,8 +1253,9 @@ _api_show_fpm_summary() {
         --resolve "${domain}:443:127.0.0.1" \
         --resolve "${domain}:80:127.0.0.1" \
         "https://${domain}/cipi-api-fpm-status" 2>/dev/null) || status=""
+    # The header: on the Cloudflare tunnel :80 answers what came through it only.
     [[ -z "$status" ]] && status=$(_api_timeout 5 curl -s --max-time 4 \
-        --resolve "${domain}:80:127.0.0.1" \
+        -H 'CF-Ray: cipi' --resolve "${domain}:80:127.0.0.1" \
         "http://${domain}/cipi-api-fpm-status" 2>/dev/null) || true
     if [[ -n "$status" ]] && echo "$status" | grep -q '^pool:'; then
         active=$(echo "$status" | awk -F: '/^active processes:/   {gsub(/ /,"",$2); print $2}')
@@ -1310,7 +1315,9 @@ _api_ssl_issue() {
         --register-unsafely-without-email \
         --redirect 2>&1 | certbot_output_filter; then
         [[ "$own" == true ]] && panel_custom_cert_after api 0
-        nginx -t 2>&1 && systemctl reload nginx 2>/dev/null || true
+        # On the tunnel, certbot's redirect on :80 would send it round in circles.
+        if panel_on_cf_tunnel api "$domain"; then panel_vhost_sync api || true
+        else nginx -t 2>&1 && systemctl reload nginx 2>/dev/null || true; fi
         log_action "API SSL INSTALLED: $domain"
         cipi_notify \
             "Cipi API SSL installed: ${domain} on $(hostname)" \
@@ -1351,6 +1358,17 @@ _api_set_app_url() {
     panel_env_set "$envf" APP_URL "https://${1}" || true
 }
 
+# The tunnel's route, DNS record and Access application are tied to the domain
+# the API has now: with 80/443 closed, a move would have left it unreachable.
+_api_require_off_tunnel() {   # [move]
+    local zd; zd=$(vault_read zt.json 2>/dev/null | jq -r '.api.domain // empty' 2>/dev/null) || zd=""
+    [[ -z "$zd" ]] && return 0
+    error "The API (${zd}) is routed through Cloudflare Zero Trust"
+    echo -e "  ${DIM}First: cipi zt hostname remove --api${NC}"
+    [[ "${1:-}" == move ]] && echo -e "  ${DIM}After the move: cipi zt hostname add --api (and cipi zt access enable --api)${NC}"
+    return 1
+}
+
 # Same app, tokens, database and IP whitelist on a new domain. The old
 # certificate is deleted and one is issued for the new domain (--no-ssl skips
 # it), since a vhost rewritten from scratch no longer carries certbot's lines.
@@ -1368,6 +1386,7 @@ api_move() {
     old=$(panel_domain api) || old=""
     [[ "$new" == "$old" ]] && { info "The API is already at ${new}"; return 0; }
     panel_domain_check "$new" api || exit 1
+    _api_require_off_tunnel move || exit 1
     # The new name must already point here, or the move ends on http://
     # with the old certificate gone. --no-ssl is a move staged on purpose.
     [[ "${ARG_no_ssl:-}" == "true" ]] || panel_dns_check "$new" || exit 1
@@ -1460,6 +1479,8 @@ api_remove() {
         info "API is not installed — nothing to remove"
         return 0
     fi
+
+    _api_require_off_tunnel || exit 1
 
     local domain
     domain=$(panel_domain api) || domain=""

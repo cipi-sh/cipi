@@ -298,7 +298,7 @@ _panel_custom_cert_apply() {   # <api|gui> <domain>
     local d; d=$(custom_cert_dir "cipi-$1")
     "_${1}_create_nginx_vhost" "$2" || return 1
     nginx_ensure_ssl_snippet || return 1
-    nginx_vhost_apply_tls "/etc/nginx/sites-available/cipi-$1" "${d}/cert.pem" "${d}/key.pem" redirect
+    nginx_vhost_apply_tls "/etc/nginx/sites-available/cipi-$1" "${d}/cert.pem" "${d}/key.pem" "$(panel_tls_mode "$1" "$2")"
 }
 
 panel_custom_cert_install() {   # <api|gui> <domain>

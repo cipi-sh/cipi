@@ -1507,7 +1507,7 @@ show_help_topic() {
             _help_cmd "cipi zt access disable <app>"  "Drop Access; hostname stays public"
             _help_cmd "cipi zt ssh enable --hostname=" "SSH over the tunnel (port 22 stays open)"
             _help_cmd "cipi zt ssh disable"           "Remove SSH from the tunnel"
-            _help_cmd "cipi zt lock http [--yes]"     "80/443: CF IPs only, or closed"
+            _help_cmd "cipi zt lock http [--yes]"     "80/443: closed (all on the tunnel) or CF IPs"
             _help_cmd "cipi zt lock ssh [--yes]"      "Close port 22 (tunnel must be healthy)"
             _help_cmd "cipi zt ssh unlock"            "Reopen port 22"
             _help_cmd "cipi zt unlock http"           "Reopen 80/443 to the world"

@@ -577,12 +577,16 @@ _gui_create_nginx_vhost() {
     if _gui_basicauth_on; then
         ba=$'\n'"$(_gui_basicauth_block)"
     fi
+    local tun="" https='$https' scheme='$scheme'
+    if panel_on_cf_tunnel gui "$domain"; then
+        tun=$'\n'"$(panel_tunnel_block)"; https='$cipi_https'; scheme='$cipi_scheme'
+    fi
     cat > /etc/nginx/sites-available/cipi-gui <<EOF
 server {
     listen 80;
     listen [::]:80;
     server_name ${domain};
-    root ${CIPI_GUI_ROOT}/public;${ba}
+    root ${CIPI_GUI_ROOT}/public;${ba}${tun}
     index index.php;
     client_max_body_size 64M;
 
@@ -596,8 +600,8 @@ server {
         try_files \$uri =404;
         fastcgi_pass unix:/run/php/cipi-gui.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
-        fastcgi_param HTTP_X_FORWARDED_PROTO \$scheme;
-        fastcgi_param HTTPS \$https if_not_empty;
+        fastcgi_param HTTP_X_FORWARDED_PROTO ${scheme};
+        fastcgi_param HTTPS ${https} if_not_empty;
         include fastcgi_params;
         fastcgi_read_timeout 300s;
         fastcgi_buffers 16 16k;
@@ -965,7 +969,8 @@ _gui_ssl_issue() {
     if certbot --nginx -d "${domain}" "${ca[@]}" --cert-name "${domain}" --non-interactive --agree-tos --redirect 2>/dev/null \
         || { [[ -t 0 ]] && certbot --nginx -d "${domain}" "${ca[@]}" --cert-name "${domain}"; }; then
         [[ "$own" == true ]] && panel_custom_cert_after gui 0
-        reload_nginx
+        # On the tunnel, certbot's redirect on :80 would send it round in circles.
+        if panel_on_cf_tunnel gui "$domain"; then panel_vhost_sync gui || true; else reload_nginx; fi
         log_action "GUI SSL INSTALLED: $domain"
         success "SSL installed for ${domain}"
         return 0

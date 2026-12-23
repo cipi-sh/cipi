@@ -1048,20 +1048,24 @@ cache_warm_limit() {   # <app>
 
 # "<scheme> <port>" the app is asked on, here.
 _cache_warm_target() {   # <app>
-    if app_tls_files "$1" >/dev/null 2>&1; then echo "https ${CACHE_WARM_HTTPS_PORT}"; else echo "http ${CACHE_WARM_HTTP_PORT}"; fi
+    # On the Cloudflare tunnel visitors come in on :80, and the scheme is in the
+    # key: a page asked for on :443 would have been cached for nobody.
+    if app_on_cf_tunnel "$1"; then echo "http ${CACHE_WARM_HTTP_PORT}"
+    elif app_tls_files "$1" >/dev/null 2>&1; then echo "https ${CACHE_WARM_HTTPS_PORT}"; else echo "http ${CACHE_WARM_HTTP_PORT}"; fi
 }
 
 # One request to this server: a path as the app's domain, a URL as its own host
 # (a site of a WordPress network) — which --resolve keeps on this server too.
 _cache_warm_curl() {   # <app> <path|url> [curl options…]
-    local app="$1" path="$2" domain scheme port url; shift 2
+    local app="$1" path="$2" domain scheme port url; local -a via=(); shift 2
     domain=$(app_get "$app" domain)
+    app_on_cf_tunnel "$app" && via=(-H 'X-Forwarded-Proto: https')
     if [[ "$path" =~ ^https?://([A-Za-z0-9.-]+)(/.*)$ ]]; then domain="${BASH_REMATCH[1]}"; path="${BASH_REMATCH[2]}"; fi
     [[ "$domain" =~ ^[A-Za-z0-9.-]+$ ]] || return 1
     read -r scheme port <<< "$(_cache_warm_target "$app")"
     url="${scheme}://${domain}"
     if [[ ( "$scheme" == https && "$port" != 443 ) || ( "$scheme" == http && "$port" != 80 ) ]]; then url+=":${port}"; fi
-    curl -sS -k --noproxy '*' --max-time 20 --max-filesize 5000000 -A "cipi-cache-warm" --resolve "${domain}:${port}:${CACHE_WARM_CONNECT}" "$@" "${url}${path}"
+    curl -sS -k --noproxy '*' --max-time 20 --max-filesize 5000000 -A "cipi-cache-warm" "${via[@]}" --resolve "${domain}:${port}:${CACHE_WARM_CONNECT}" "$@" "${url}${path}"
 }
 
 # The pages to ask for: the home page, then the sitemap's — the app's own domain only.

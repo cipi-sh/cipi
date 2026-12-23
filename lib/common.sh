@@ -238,6 +238,74 @@ app_on_cf_tunnel() {
     vault_read zt.json 2>/dev/null | jq -e --arg a "$1" '.hostnames[$a] != null' >/dev/null 2>&1
 }
 
+# The same for the panel and the API (cipi zt hostname add --gui, --api), at
+# this domain: one that has moved since is not on the tunnel.
+panel_on_cf_tunnel() {   # <gui|api> <domain>
+    vault_read zt.json 2>/dev/null | jq -e --arg p "$1" --arg d "$2" '$d != "" and .[$p].domain == $d' >/dev/null 2>&1
+}
+
+# What the vhost of the panel or of the API has while it is on the tunnel.
+# cloudflared asks on :80, from this server, for what a visitor asked
+# Cloudflare over HTTPS: a redirect to https:// came back as the same request,
+# without end, and PHP took the page for an http:// one. A request that comes
+# through Cloudflare (CF-Ray) is an HTTPS one unless Cloudflare says that the
+# visitor asked over http:// (CF-Visitor): that one is sent to HTTPS, and so is
+# who comes around Cloudflare. Not X-Forwarded-Proto: Cloudflare has documented
+# it as the visitor's scheme and as its own towards the server, and with the
+# second the loop would be back. CF-Connecting-IP is believed from this server only:
+# the API's IP whitelist, its audit trail and the sign-in limits saw 127.0.0.1
+# for everybody — and so did what answers 127.0.0.1 alone.
+panel_tunnel_block() {
+    cat <<'EOF'
+    # On the Cloudflare tunnel (cipi zt hostname add).
+    set_real_ip_from 127.0.0.1;
+    set_real_ip_from ::1;
+    real_ip_header CF-Connecting-IP;
+    set $cipi_https $https;
+    set $cipi_scheme $scheme;
+    if ($http_cf_ray) {
+        set $cipi_https on;
+        set $cipi_scheme https;
+    }
+    if ($http_cf_visitor ~* scheme[^a-z]*http[^s]) {
+        set $cipi_https $https;
+        set $cipi_scheme $scheme;
+    }
+    if ($cipi_https = "") {
+        return 301 https://$host$request_uri;
+    }
+EOF
+}
+
+# How its :80 answers: `plain` on the tunnel (the block above decides),
+# `redirect` otherwise. For nginx_vhost_apply_tls.
+panel_tls_mode() { if panel_on_cf_tunnel "$1" "$2"; then echo plain; else echo redirect; fi; }   # <gui|api> <domain>
+
+# The vhost of the panel or of the API, written again for the way it is
+# reached now — on the tunnel or not — with the certificate it is served with.
+# Status 1: nginx refused it, and the vhost is as it was.
+panel_vhost_sync() {   # <gui|api>
+    local p="$1" vh="/etc/nginx/sites-available/cipi-$1" domain cert key saved rc=0
+    domain=$(panel_domain "$p") || return 0
+    [[ -f "$vh" && ! -L "$vh" ]] || return 0
+    # shellcheck source=/dev/null
+    declare -f "_${p}_create_nginx_vhost" >/dev/null 2>&1 || source "${CIPI_LIB}/${p}.sh"
+    cert=$(awk '$1 == "ssl_certificate" { sub(/;$/, "", $2); print $2; exit }' "$vh")
+    key=$(awk '$1 == "ssl_certificate_key" { sub(/;$/, "", $2); print $2; exit }' "$vh")
+    saved=$(mktemp) || return 1
+    cp -p "$vh" "$saved" || { rm -f "$saved"; return 1; }
+    "_${p}_create_nginx_vhost" "$domain" || rc=1
+    if [[ $rc -eq 0 && -n "$cert" && -n "$key" ]]; then
+        nginx_ensure_ssl_snippet && nginx_vhost_apply_tls "$vh" "$cert" "$key" "$(panel_tls_mode "$p" "$domain")" || rc=1
+    fi
+    if [[ $rc -ne 0 ]] || ! reload_nginx; then
+        cp -p "$saved" "$vh"; rm -f "$saved"
+        reload_nginx || true
+        return 1
+    fi
+    rm -f "$saved"
+}
+
 # Names a certificate holds (DNS SANs), one per line.
 cert_file_names() {
     openssl x509 -in "$1" -noout -text 2>/dev/null \

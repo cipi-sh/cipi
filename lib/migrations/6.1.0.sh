@@ -2,7 +2,7 @@
 #############################################
 # Cipi Migration 6.1.0
 #
-#  cipi api access-commands (cipi-sh/gui#50).
+#  1. cipi api access-commands (cipi-sh/gui#50).
 #  From 6.1.0 the commands that give access to the server — an SSH key of the
 #  cipi user, an app sent to another server, a mesh network joined, a backup
 #  destination, the backup key — are the panel's only while that is on. A
@@ -16,6 +16,14 @@
 #
 #  The sudoers of the panel are written again by self-update, right after the
 #  migrations.
+#
+#  2. What is on the Cloudflare tunnel (cipi zt hostname add).
+#  The tunnel asks nginx on :80 for what a visitor asked over HTTPS. The vhost
+#  of the panel and of the API, and that of an app with a certificate until
+#  something wrote it again, answered with a redirect to the same address: the
+#  browser went round in circles. Those vhosts are written again, with the
+#  certificate they have. nginx refuses one: it stays as it was, and the
+#  update goes on. Not on a tunnel: nothing is touched.
 #############################################
 
 # Tolerates failure and carries on. A migration that aborts makes self-update
@@ -47,6 +55,34 @@ elif panel_access_write on kept; then
 else
     echo "  WARNING: $(cipi_panel_access_file) could not be written — the panel cannot add SSH keys or start a Transfer until: sudo cipi api access-commands on"
 fi
+
+# In a shell of its own: zt.sh, app.sh and the panels' libraries are read for
+# this alone, and nothing they say stops the rest.
+_tunnel_vhosts() {
+    [[ -f "${CIPI_CONFIG}/zt.json" ]] || return 0
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/zt.sh" 2>/dev/null || return 0
+    declare -f _zt_vhosts_sync >/dev/null 2>&1 && _zt_enabled || return 0
+    local t vh what
+    while IFS= read -r t; do
+        case "$t" in
+            gui|api)
+                vh="/etc/nginx/sites-available/cipi-${t}"; what="The $([[ "$t" == gui ]] && echo panel || echo API)"
+                panel_on_cf_tunnel "$t" "$(panel_domain "$t")" || continue
+                grep -qF '$cipi_https' "$vh" 2>/dev/null && continue ;;
+            *)
+                vh="/etc/nginx/sites-available/${t}"; what="$t"
+                grep -qE '^[[:space:]]*return 301 https://\$host\$request_uri;' "$vh" 2>/dev/null || continue ;;
+        esac
+        [[ -f "$vh" ]] || continue
+        if _zt_vhosts_sync "$t" </dev/null >/dev/null 2>&1; then
+            echo "  ${what}: on the Cloudflare tunnel, and no longer redirected to itself"
+        else
+            echo "  WARNING: ${what}: nginx refused the new vhost — as it was. See nginx -t, then: cipi zt hostname add $([[ "$t" == gui || "$t" == api ]] && echo "--${t}" || echo "$t")"
+        fi
+    done < <(_zt_on_tunnel)
+}
+( _tunnel_vhosts ) || true
 
 echo "Migration 6.1.0 complete"
 exit 0

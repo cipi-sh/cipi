@@ -21,19 +21,26 @@ All notable changes to Cipi are documented in this file.
 
 ### Fixed
 
+- **The panel and the API did not open through the Cloudflare tunnel.** `cipi zt hostname add --gui` and `--api` put them on the tunnel, and the browser said that the page redirected too many times. The tunnel asks nginx on port 80 for what the visitor asked over HTTPS, and there the vhost that certbot leaves sends everybody to HTTPS: to the same address, again. Installed with `--no-ssl` they opened, but PHP took the page for an `http://` one. On the tunnel, port 80 now serves what comes from Cloudflare over HTTPS, and says so to PHP. Who comes over `http://`, or around Cloudflare, is still sent to HTTPS.
+  - `cipi zt hostname remove`, `cipi zt disable` and `cipi zt replica leave` put the redirect back, and `cipi zt replica join` takes it off on the server that joins. `cipi gui ssl` and `cipi api ssl`, with Let's Encrypt or a certificate of your own, do not bring it back while the name is on the tunnel.
+  - On the tunnel the panel and the API see the address of the visitor. They saw 127.0.0.1 for everybody: an API with an IP whitelist refused the panel, the audit trail said nothing, and a limit on the sign-ins counted all of them as one. PHP-FPM's status page of the API, for the server alone, could be read through the tunnel too.
+- **An app with a certificate looped the same way after `cipi zt hostname add <app>`**, until something else wrote its vhost: an alias, a certificate, the page cache. It is written at once now, and once more when the app leaves the tunnel.
+- **`cipi zt lock http` could close the API off.** It closes 80/443 to everyone when nothing needs them, and it did not look at the API: one that was not on the tunnel could be reached by nobody. It counts, and the command names what is not on the tunnel. `cipi zt lockdown` was not affected: it puts the API on the tunnel first.
+- **`cipi api move` and `cipi api remove` on the tunnel** are refused with the command to run first, as the panel's have been since 5.7.0. The new name was on no tunnel, and with 80/443 closed the API was gone.
 - **Warming did nothing after a purge from WordPress** (cache-wp #26, reported by [davideprevosto](https://github.com/davideprevosto)). `cipi cache <app> warm on` has been there since 6.0.0, and it worked after a deploy, `cipi cache <app> clear` and `cipi cache <app> purge`. A site purges from its own user through `/usr/local/bin/cipi-cache-clear`, and that command never looked at the setting: after a post was saved, the first visitor of each page waited for PHP. It warms now, for the WordPress plugin, for cipi/cache-php and for a script of the app's own.
 
 ### Changed
 
 - **A change of channels or triggers is told to the channels first.** `cipi notification` and `cipi smtp` send one notice, with who made the change, to every channel that is on before it — whatever that channel takes and whichever trigger is off. One notice for each command; one that is refused sends none.
 - **Three things now have a notification**, in the category Security: another server's key trusted (`sync_trust`), the update policy (`self_update_policy`), the API's IP whitelist and the switch above (`api_access`).
-- **Warming asks for a little more, and never twice at the same time.** After a purge of `/category/news/*` the page `/category/news/` is asked for as well; before, a section was skipped. A page of another site of a WordPress network is asked for by its own name. Each app has one warmer and one queue: fifty posts saved one after the other name the home page once, and no more pages wait than the app's `--max`.
+- **Warming asks for a little more, and never twice at the same time.** After a purge of `/category/news/*` the page `/category/news/` is asked for as well; before, a section was skipped. A page of another site of a WordPress network is asked for by its own name. An app on the Cloudflare tunnel is asked for on port 80, as its visitors are: on 443 its pages were cached for nobody. Each app has one warmer and one queue: fifty posts saved one after the other name the home page once, and no more pages wait than the app's `--max`.
 
 ### On update
 
 - **A panel that is already installed keeps the access commands on**: Transfer and SSH keys go on working from it. `cipi pending`, `cipi status` and the weekly mail ask you to choose until you do: `sudo cipi api access-commands off`, or `on` to keep them and end the notice. Turn them off unless you use them from the panel, and look at what is there: `sudo cipi ssh list`, `sudo cipi backup status`.
 - A server without a panel: nothing changes.
 - An app with `warm on`: a purge from WordPress now warms, as the setting says. With warming off nothing changes.
+- **Migration 6.1.0 writes again the vhost of what is on the Cloudflare tunnel and loops**: the panel, the API, an app that still redirects. Same certificate; one that nginx refuses stays as it was. The firewall is not touched: if `cipi zt lock http` closed the API off, `cipi zt hostname add --api` brings it back.
 - With cipi/api older than 1.65.0 the panel shows sudo's refusal instead of the command to run on the server. It updates itself the same night.
 
 ### Tests
@@ -41,6 +48,7 @@ All notable changes to Cipi are documented in this file.
 - `tests/verify-panel-access.sh` (105): a new panel, the update, the last panel removed; the sudoers with the switch on and off; every command refused to `www-data` and not to a shell, with nothing changed; stricter and looser for the update policy and the whitelist; the switch from the panel, with no terminal, with sudoers that `visudo` refuses; a file that is neither `on` nor `off`; each change of channels and triggers as the channels received it; `--allow-ips=`.
 - `verify-5.9.0`, `verify-5.11.2`, `verify-5.18.0` and `verify-5.19.0` test the panel with the access commands on.
 - `tests/verify-cache-params-warm.sh` (53, was 39): the purges the plugin sends, behind a real nginx; every page purged; warming off; the queue, with a warmer at work, a second one, more pages than `--max`, and warming turned off meanwhile.
+- `tests/verify-zt-vhosts.sh` (49): the panel, the API and apps joining the tunnel and leaving it, a certificate installed meanwhile, nginx that refuses, the lock with and without the API, the migration twice; and a real nginx asked as the tunnel asks, in front of a FastCGI server that says what PHP is told.
 
 ## [6.0.5] — 2026-12-22
 

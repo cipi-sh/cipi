@@ -160,7 +160,11 @@ grep -q 'service: ssh://127.0.0.1:%s' "${LIB}/zt.sh" && grep -q '_zt_ssh_ports()
 for e in 'ssh port --json' 'ssh port move \*' 'ssh port confirm --force' 'ssh port revert'; do grep -q "/usr/local/bin/cipi ${e}, " "${LIB}/cipi-api-sudoers.sh" || fail "panel may not run: ${e}"; done
 ! grep -q 'cipi ssh port \*\|cipi ssh port [0-9\[]\|ssh port .*--now' "${LIB}/cipi-api-sudoers.sh" && pass "the panel may start (move), confirm and give up a change — never in one step (--now), no wildcard but move's" || fail "sudoers too wide"
 # sudo-rs (Ubuntu 25.10+) matches no wildcard in arguments but a bare '*' at the end: a [0-9] or a ? there is a line that never matches.
-! grep -E '^ +/usr/local/bin/cipi|NOPASSWD: /usr/local/bin/cipi' "${LIB}/cipi-api-sudoers.sh" | grep -E '/usr/local/bin/cipi' | sed -E 's/, \\$//; s/ \*$//' | grep -qE '[][?*]' \
+# The list first, then grep -q on it: grep -q at the end of a pipe stops reading
+# at the first match, the writer before it gets SIGPIPE, and under pipefail the
+# "!" could turn a wildcard it found into a pass.
+whitelist=$(grep -E '^ +/usr/local/bin/cipi|NOPASSWD: /usr/local/bin/cipi' "${LIB}/cipi-api-sudoers.sh" | grep -E '/usr/local/bin/cipi' | sed -E 's/, \\$//; s/ \*$//')
+! grep -qE '[][?*]' <<< "$whitelist" \
     && pass "the whole whitelist: no [ ], ? or * in an argument but a final bare * (sudo-rs)" || fail "sudoers: a wildcard sudo-rs never matches: $(grep -E '/usr/local/bin/cipi' "${LIB}/cipi-api-sudoers.sh" | sed -E 's/, \\$//; s/ \*$//' | grep -E '[][?*]' | head -3)"
 grep -q '_help_cmd "cipi ssh port <n>"' "${ROOT}/cipi" && grep -q 'port) sub="move confirm revert' "${LIB}/completion.sh" && pass "help and completion" || fail "help"
 grep -q '^SSH_PORT="${SSH_PORT:-22}"' "${ROOT}/setup.sh" && grep -q 'ufw allow "${SSH_PORT:-22}/tcp"' "${ROOT}/setup.sh" && grep -q '00-cipi-port.conf' "${ROOT}/setup.sh" && grep -q 'cipi-ssh-port.conf' "${ROOT}/setup.sh" && grep -q 'echo " -p ${SSH_PORT}"' "${ROOT}/setup.sh" \

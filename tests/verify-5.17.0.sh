@@ -618,6 +618,8 @@ source "${LIB}/app.sh"
 source "${LIB}/cache.sh"
 eval "\$(declare -f _create_nginx_vhost _create_nginx_vhost_http _nginx_vhost_tls | sed 's|/etc/nginx/sites-available/|$CG/sites/|g')"
 _nginx_custom_dir() { echo "$CG/custom"; }
+# The Octane upstream of "fast" is a file under /etc/nginx/conf.d (#634): not on this machine.
+nginx_octane_upstream_write() { :; }; nginx_octane_upstream_remove() { :; }
 CACHEHARNESS
 CH="source '$CG/h.sh';"
 cache() { bash -c "$CH cache_command \"\$@\"" _ "$@" 2>&1; }
@@ -650,10 +652,10 @@ grep -qxF "        fastcgi_cache_bypass ${skip};" "$V" && grep -qxF "        fas
 grep -qxF '        fastcgi_cache_key "$scheme$request_method$host$cipi_cache_key_uri";' "$V" && grep -qx '        fastcgi_cache_use_stale updating error timeout http_500 http_503;' "$V" \
     && grep -qx '        fastcgi_cache_lock on;' "$V" && grep -qx '        fastcgi_cache_background_update on;' "$V" && pass "key, lock, stale while updating and when PHP is down" || fail "key/lock/stale"
 awk '/location ~ \\.php\$ \{/ { p = 1 } p && /fastcgi_cache cipi_wpress;/ { ok = 1 } p && /^    }/ { p = 0 } END { exit !ok }' "$V" && pass "…inside the location that reaches PHP" || fail "cache lines outside the PHP location"
-grep -qxF '    add_header X-Cache-Status $upstream_cache_status always;' "$V" && [[ "$(grep -c 'add_header' "$V")" == 4 ]] \
+grep -qxF '    add_header X-Cache-Status $upstream_cache_status always;' "$V" && [[ "$(grep -c 'add_header' "$V")" == 5 ]] \
     && ! awk '/location/ { l = 1 } l && /add_header/ { bad = 1 } END { exit !bad }' "$V" \
-    && pass "X-Cache-Status at server level, with the three security headers: no add_header in a location to drop them" || fail "X-Cache-Status placement: $(grep -n add_header "$V")"
-diff <(grep -v 'fastcgi_cache\|fastcgi_no_cache\|X-Cache-Status' "$V") "$CG/wpress.before" >/dev/null && pass "nothing else in the vhost changed" || fail "vhost differs beyond the cache lines"
+    && pass "X-Cache-Status and X-Cache-Skip at server level, with the three security headers: no add_header in a location to drop them" || fail "X-Cache-Status placement: $(grep -n add_header "$V")"
+diff <(grep -v 'fastcgi_cache\|fastcgi_no_cache\|X-Cache-S' "$V") "$CG/wpress.before" >/dev/null && pass "nothing else in the vhost changed" || fail "vhost differs beyond the cache lines"
 grep -q 'reload nginx' "$CG/systemctl.log" && pass "nginx tested and reloaded" || fail "no reload"
 grep -qxF 'wpress ALL=(root) NOPASSWD: /usr/local/bin/cipi-cache-clear wpress' "$CG/sudoers/cipi-wpress" && pass "the app's user may empty its own cache: sudoers rule added" || fail "sudoers: $(cat "$CG/sudoers/cipi-wpress")"
 grep -q 'NOTIFY \[app_cache\] Cipi page cache on: wpress on box' "$CG/notify.log" && pass "notified (app_cache)" || fail "notify"
@@ -789,7 +791,7 @@ j=$(cache --json); jq -e '(.apps | length) == 5 and ([.apps[] | select(.enabled)
 grep -q 'wpress' <<< "$(cache list)" && grep -q 'n/a (Node)' <<< "$(cache)" && pass "cache, cache list: the table" || fail "list"
 
 out=$(cache wpress off); rc=$?
-[[ $rc -eq 0 ]] && ! grep -q 'fastcgi_cache\|X-Cache-Status' "$V" && [[ ! -e "$Z" && ! -d "$CG/root/wpress" ]] && cmp -s "$V" "$CG/wpress.before" \
+[[ $rc -eq 0 ]] && ! grep -q 'fastcgi_cache\|X-Cache-S' "$V" && [[ ! -e "$Z" && ! -d "$CG/root/wpress" ]] && cmp -s "$V" "$CG/wpress.before" \
     && pass "cache wpress off: the vhost as it was before, the zone and the pages gone" || fail "off: rc=${rc} ${out}"
 [[ -f "$M" ]] && grep -q 'proxy_cache cipi_fast' "$VF" && pass "…the other app's cache is not touched" || fail "off touched another app"
 [[ "$(jq -r '.wpress.page_cache | [.enabled, .ttl] | @tsv' "$CG/apps.json")" == $'false\t5m' ]] && pass "…its time is kept for the next on" || fail "settings after off: $(jq -c .wpress.page_cache "$CG/apps.json")"

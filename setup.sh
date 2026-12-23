@@ -151,12 +151,21 @@ check_requirements() {
         exit 1
     fi
 
-    # sort -V, not bc: bc is installed later by this script, and on an image
-    # without it every release failed this check, 24.04 included.
-    if [ "$(printf '%s\n' "24.04" "${VERSION_ID:-0}" | sort -V | head -1)" != "24.04" ]; then
-        echo -e "${RED}Error: requires Ubuntu 24.04+ (found: ${VERSION_ID:-unknown})${NC}"
-        exit 1
-    fi
+    # The two releases Cipi is built and tested on: a new one is added here once
+    # it is tested. The repositories the installer uses do not cover the interim
+    # releases (in December 2026: no PHP 8.5 or 8.6 for 25.04 and 25.10, no
+    # nginx.org for 26.10), and an install that stops halfway leaves the server
+    # half set up.
+    case "${VERSION_ID:-}" in
+        24.04|26.04) ;;
+        *)
+            echo -e "${RED}Error: Cipi requires Ubuntu 24.04 LTS or 26.04 LTS (found: ${VERSION_ID:-unknown})${NC}"
+            echo ""
+            echo "Cipi is built and tested on those two releases only."
+            echo "Nothing was changed on this server. Use a fresh one with Ubuntu 26.04 LTS."
+            exit 1
+            ;;
+    esac
 
     echo -e "${GREEN}✓ Ubuntu $VERSION_ID — root${NC}"
 }
@@ -1570,13 +1579,8 @@ install_cipi() {
         chmod -R go-w /opt/cipi/lib/waf
     fi
 
-    # Cipi API package (for cipi api)
-    if [ -d "cipi-install/cipi-api" ]; then
-        rm -rf /opt/cipi/cipi-api 2>/dev/null
-        cp -a cipi-install/cipi-api /opt/cipi/cipi-api
-    fi
-
-    # Cipi GUI is installed via Composer from https://github.com/cipi-sh/gui (cipi gui)
+    # The panel's API and GUI are not here: `cipi api` and `cipi gui` install
+    # their latest release (Packagist; the tags of github.com/cipi-sh/gui).
 
     # Worker helper
     cp cipi-install/lib/cipi-worker.sh /usr/local/bin/cipi-worker

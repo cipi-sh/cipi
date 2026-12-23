@@ -23,8 +23,8 @@ fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.8.2 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.8.2" ]] \
-    && pass "version.md is 5.8.2" || fail "version.md is not 5.8.2"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.8.2 "$v" | sort -V | head -1)" == 5.8.2 ]] \
+    && pass "version.md is ${v} (>= 5.8.2)" || fail "version.md is not 5.8.2: ${v}"
 grep -q '^## \[5.8.2\]' "${ROOT}/CHANGELOG.md" && grep -q 'composer reinstall cipi/gui' "${ROOT}/CHANGELOG.md" \
     && grep -q 'cipi credentials export' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.8.2 entry naming the reinstall and the export" || fail "CHANGELOG 5.8.2"
@@ -44,7 +44,7 @@ extract() { sed -n "/^${2}() {/,/^}/p" "${LIB}/${1}"; }
 # ── 1. the update step ───────────────────────────────────────
 echo "--- _gui_update_package"
 body=$(extract gui.sh _gui_update_package)
-grep -q 'panel_composer "${CIPI_GUI_ROOT}" require cipi/gui:@dev' <<< "$body" && pass "still requires cipi/gui:@dev (the lock and autoload)" || fail "require missing"
+grep -q 'panel_composer "${CIPI_GUI_ROOT}" require "cipi/gui:${synced}"' <<< "$body" && pass "requires the synced release by its number since 6.0.5 (the lock and autoload)" || fail "require missing"
 grep -q '_gui_reinstall_package "${CIPI_GUI_ROOT}"' <<< "$body" && pass "reinstalls the package copy after the require" || fail "no reinstall"
 grep -q 'synced=$(_gui_pkg_version /opt/cipi/cipi-gui)' <<< "$body" \
     && grep -q 'vendored=$(_gui_pkg_version "${CIPI_GUI_ROOT}/vendor/cipi/gui")' <<< "$body" \

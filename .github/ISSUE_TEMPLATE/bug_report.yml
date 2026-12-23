@@ -1,0 +1,81 @@
+# cipi-template: the same file is in every Cipi repository, kept in sync by the maintainers.
+name: Bug report
+description: Something in Cipi core does not work as it should
+labels: ["type: bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. A maintainer reads every report, usually within a few working days.
+
+        **A security problem?** Don't open an issue: report it privately at https://github.com/cipi-sh/cipi/security/advisories/new
+        **Before you paste anything**, remove passwords, tokens, keys, `.env` values and anything from the vault.
+  - type: input
+    id: cipi-version
+    attributes:
+      label: Cipi version
+      description: "The output of `sudo cipi version` on the server."
+      placeholder: "6.0.2"
+    validations:
+      required: true
+  - type: input
+    id: component-version
+    attributes:
+      label: Version of Cipi core
+      description: "Only if this is not the core: the version of the package, plugin or binary you use."
+      placeholder: "1.63.2"
+  - type: dropdown
+    id: ubuntu
+    attributes:
+      label: Ubuntu version
+      options:
+        - "24.04 LTS"
+        - "26.04 LTS"
+        - "Other (say which below)"
+        - "Not relevant"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, and what you saw. The exact error message helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: The commands you typed, or the screens you used, in order.
+      placeholder: |
+        1. sudo cipi app create --user=shop --domain=shop.example.com
+        2. sudo cipi deploy shop
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "The lines of `/var/log/cipi/cipi.log` (or the deploy log, or the panel's `storage/logs/laravel.log`) from that time. Check them for secrets first."
+      render: shell
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Provider, app type (Laravel, WordPress, Symfony, custom…), what changed recently, what you already tried.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I searched the existing issues and this one is new.
+          required: true
+        - label: I removed passwords, tokens, keys and other secrets from what I pasted.
+          required: true

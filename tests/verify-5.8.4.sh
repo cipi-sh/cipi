@@ -20,8 +20,8 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 echo "=== Cipi 5.8.4 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.8.4" ]] \
-    && pass "version.md is 5.8.4" || fail "version.md is not 5.8.4"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.8.4 "$v" | sort -V | head -1)" == 5.8.4 ]] \
+    && pass "version.md is ${v} (>= 5.8.4)" || fail "version.md is not 5.8.4: ${v}"
 grep -q '^## \[5.8.4\]' "${ROOT}/CHANGELOG.md" && grep -q -- '--status' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.8.4 entry naming --status" || fail "CHANGELOG 5.8.4"
 for f in deploy.sh health.sh yml.sh completion.sh; do
@@ -35,7 +35,7 @@ grep -q 'ARG_status:-}" == "true" \]\];.*_deploy_status "\$app"' "${LIB}/deploy.
     && pass "deploy_command dispatches --status" || fail "no --status dispatch"
 grep -q 'cipi deploy <app> --status' "${ROOT}/cipi" && pass "help lists --status" || fail "help"
 grep -q -- '--status --tail=' "${LIB}/completion.sh" && pass "completion offers --status and --tail=" || fail "completion"
-grep -q -- '--status' "${ROOT}/README.md" && pass "README mentions --status" || fail "README"
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
 
 HOME_D="${TMP}/home/demo"; LOG="${HOME_D}/logs/deploy.log"
 mkdir -p "${HOME_D}/.dep" "${HOME_D}/logs"

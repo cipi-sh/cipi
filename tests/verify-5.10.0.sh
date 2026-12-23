@@ -46,7 +46,7 @@ trap 'rm -rf "${TMP:?}"' EXIT
 echo "=== Cipi 5.10.0 regression checks ==="
 
 # ── 0. release files, static ─────────────────────────────────
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.10.0" ]] && pass "version.md is 5.10.0" || fail "version.md"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.10.0 "$v" | sort -V | head -1)" == 5.10.0 ]] && pass "version.md is ${v} (>= 5.10.0)" || fail "version.md: ${v}"
 grep -q '^## \[5.10.0\]' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG has a 5.10.0 entry" || fail "CHANGELOG 5.10.0"
 for f in common.sh app.sh frankenphp.sh php.sh ini.sh pending.sh autoupdate.sh deploy.sh completion.sh notifications.sh alerts.sh smtp.sh compliance.sh monitor.sh \
          cipi-api-sudoers.sh cipi-frankenphp-link.sh self-update.sh deployer-install.sh gui.sh migrations/5.10.0.sh; do

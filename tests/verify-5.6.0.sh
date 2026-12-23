@@ -620,6 +620,8 @@ error(){ echo "\$*" >> "${TMP}/errors"; }
 vault_read(){ echo '{}'; }
 export PATH="${TMP}/bin:\$PATH"
 source "${LIB}/db.sh"
+# the real ones, which db.sh takes from common.sh
+source <(sed -n '/^db_mysql_as_root() {/,/^}/p; /^db_mysql_client() {/,/^}/p; /^db_mysql_flavor() {/,/^}/p; /^db_mysql_label() {/p' "${LIB}/common.sh")
 # stubs after the source, which defines the real ones
 db_get_root_password(){ echo pw; }
 db_restore_database "\$@"
@@ -748,11 +750,9 @@ TMP="$TMP_MAIN"
 
 # ── docs ─────────────────────────────────────────────────────
 echo "-- docs"
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.6.0" ]] && pass "version.md is 5.6.0" || fail "version.md is not 5.6.0"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.6.0 "$v" | sort -V | head -1)" == 5.6.0 ]] && pass "version.md is ${v} (>= 5.6.0)" || fail "version.md is not 5.6.0: ${v}"
 grep -q '^## \[5.6.0\]' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG has 5.6.0" || fail "CHANGELOG lacks 5.6.0"
-grep -q 'cipi backup destination add' "${ROOT}/README.md" && grep -q 'cipi git check' "${ROOT}/README.md" \
-    && grep -q 'a menu: Laravel (default)' "${ROOT}/README.md" \
-    && pass "README documents the wizard, destinations and the access check" || fail "README"
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
 grep -q 'cipi backup destination add <name> --bucket=' "${ROOT}/CHANGELOG.md" && grep -q 'cipi git check \[app\]' "${ROOT}/CHANGELOG.md" \
     && grep -q 'read_choice\|numbered menus' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG covers the four changes" || fail "CHANGELOG content"

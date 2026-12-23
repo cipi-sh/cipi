@@ -13,8 +13,11 @@ fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.0.3 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.0.3" ]] && pass "version.md is 5.0.3" || fail "version.md"
-[[ ! -f "${LIB}/migrations/5.0.4.sh" ]] && pass "no stray 5.0.4 migration" || fail "5.0.4 migration still present"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.0.3 "$v" | sort -V | head -1)" == 5.0.3 ]] && pass "version.md is ${v} (>= 5.0.3)" || fail "version.md: ${v}"
+# Only while version.md says 5.0.3: the releases after it bring their own.
+if [[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == 5.0.3 ]]; then
+    [[ ! -f "${LIB}/migrations/5.0.4.sh" ]] && pass "no stray 5.0.4 migration" || fail "5.0.4 migration still present"
+fi
 [[ -f "${LIB}/migrations/5.0.3.sh" ]] && pass "migration 5.0.3 present" || fail "migration 5.0.3"
 grep -q 'write_cipi_api_sudoers' "${LIB}/migrations/5.0.3.sh" && pass "migration rewrites sudoers" || fail "migration sudoers"
 grep -q '_create_deployer_config_for_app' "${LIB}/migrations/5.0.3.sh" && pass "migration regenerates deploy.php" || fail "migration deploy.php"
@@ -44,7 +47,10 @@ for bad in nano vim less bash tinker ssh; do
 done
 
 grep -q '## \[5.0.3\]' "${ROOT}/CHANGELOG.md" && pass "CHANGELOG has 5.0.3" || fail "CHANGELOG"
-grep -q '5\.0\.4' "${ROOT}/CHANGELOG.md" && fail "CHANGELOG still mentions 5.0.4" || pass "CHANGELOG has no 5.0.4 section"
+# Only while version.md says 5.0.3: the releases after it bring their own.
+if [[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == 5.0.3 ]]; then
+    grep -q '5\.0\.4' "${ROOT}/CHANGELOG.md" && fail "CHANGELOG still mentions 5.0.4" || pass "CHANGELOG has no 5.0.4 section"
+fi
 grep -q 'deploy-config' "${ROOT}/cipi" && pass "help mentions deploy-config" || fail "help deploy-config"
 
 echo ""

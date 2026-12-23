@@ -18,9 +18,6 @@ fi
 if [[ -z "${CIPI_GUI_REPO:-}" ]]; then
     readonly CIPI_GUI_REPO="https://github.com/cipi-sh/gui"
 fi
-if [[ -z "${CIPI_GUI_BRANCH:-}" ]]; then
-    readonly CIPI_GUI_BRANCH="main"
-fi
 
 # Composer GitHub prep for cipi/gui. Mirrors _api_composer_prepare_github so
 # self-update can source this file before common.sh is reloaded (old process
@@ -60,15 +57,35 @@ EOF
     fi
 }
 
+# The latest release of cipi/gui: its highest tag X.Y.Z, or 1 when GitHub does
+# not say. Up to 6.0.4 every server took the tip of `main`, so whatever was
+# merged there reached the panels the same night, released or not (6.0.5). The
+# tags and not GitHub's API, which answers 60 requests an hour per address. A
+# tag with anything after the numbers (-rc1, -beta) is not a release.
+_gui_latest_release() {
+    local refs tag
+    local -a run=(git ls-remote --tags --refs "$CIPI_GUI_REPO")
+    if declare -f _cipi_run_timed >/dev/null 2>&1; then run=(_cipi_run_timed 60 "${run[@]}"); fi
+    refs=$(GIT_TERMINAL_PROMPT=0 "${run[@]}" 2>/dev/null </dev/null) || return 1
+    tag=$(sed -nE 's#^[0-9a-f]+[[:space:]]+refs/tags/([0-9]+\.[0-9]+\.[0-9]+)$#\1#p' <<< "$refs" | sort -V | tail -1)
+    [[ -n "$tag" ]] || return 1
+    printf '%s\n' "$tag"
+}
+
 # cipi/gui is not on Packagist. A Composer VCS repo on GitHub hangs the same way
-# cipi/api VCS did (full git clone/scan). Sync a shallow zipball into
-# /opt/cipi/cipi-gui and use a path repository instead.
+# cipi/api VCS did (full git clone/scan). Sync the tarball of the latest release
+# into /opt/cipi/cipi-gui and use a path repository instead. With no release to
+# be found it fails, and the panel stays as it is: never the tip of a branch.
 _gui_sync_path_package() {
-    local branch="${CIPI_GUI_BRANCH:-main}"
     local dest="/opt/cipi/cipi-gui"
-    local tmp
-    local url="https://github.com/cipi-sh/gui/archive/refs/heads/${branch}.tar.gz"
+    local tmp tag url
     local extracted=""
+
+    tag=$(_gui_latest_release) || {
+        warn "Could not read the releases of cipi/gui from ${CIPI_GUI_REPO}"
+        return 1
+    }
+    url="${CIPI_GUI_REPO}/archive/refs/tags/${tag}.tar.gz"
 
     # mktemp, not /tmp/cipi-gui-pkg-$$ removed and made again with mkdir -p:
     # a local user who recreated that name in between owned the directory the
@@ -78,7 +95,7 @@ _gui_sync_path_package() {
 
     # Always close stdin: with an interactive TTY, `timeout --foreground curl -s`
     # can stop on SIGTTIN (looks "hung" until Enter). Curl has its own timeouts.
-    step "Downloading cipi/gui (${branch}) from GitHub (zipball/tar, not VCS)..."
+    step "Downloading cipi/gui ${tag} from GitHub (tarball, not VCS)..."
     if ! curl -fsSL --connect-timeout 15 --max-time 120 "$url" -o "${tmp}/gui.tar.gz" </dev/null; then
         rm -rf "$tmp"
         return 1
@@ -110,18 +127,23 @@ _gui_sync_path_package() {
     return 0
 }
 
+# The package goes in under the version it carries: a path repository has none
+# of its own, and Composer would call it dev-main — which is what needed
+# minimum-stability dev in the panel, for every package in it (6.0.5).
 _gui_composer_path_repo() {
-    local dir="$1"
+    local dir="$1" ver
     local pkg="${2:-/opt/cipi/cipi-gui}"
     [[ -d "$dir" && -d "$pkg" ]] || return 1
+    ver=$(_gui_pkg_version "$pkg")
+    [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
     _gui_composer_prepare_github "$dir"
     # Drop stale VCS entry that hangs soft updates.
     (panel_composer "$dir" config --unset repositories.cipi-gui 2>/dev/null) || true
     # symlink=false: copy into vendor/ so FPM open_basedir (/opt/cipi/gui) can load it.
     # A plain `path` repo defaults to symlink → /opt/cipi/cipi-gui → HTTP 500.
     (panel_composer "$dir" config --json repositories.cipi-gui \
-        "{\"type\":\"path\",\"url\":\"${pkg}\",\"options\":{\"symlink\":false}}" 2>/dev/null) || true
-    (panel_composer "$dir" config minimum-stability dev 2>/dev/null) || true
+        "{\"type\":\"path\",\"url\":\"${pkg}\",\"options\":{\"symlink\":false,\"versions\":{\"cipi/gui\":\"${ver}\"}}}" 2>/dev/null) || true
+    (panel_composer "$dir" config minimum-stability stable 2>/dev/null) || true
     (panel_composer "$dir" config prefer-stable true 2>/dev/null) || true
 }
 
@@ -133,9 +155,11 @@ _gui_pkg_version() {
 # Copy the synced package into vendor/ again. Composer identifies a path
 # repository by the sha1 of its composer.json, not by its files: as long as
 # composer.json is unchanged (cipi/gui's last changed at 3.0.0), `composer
-# require cipi/gui:@dev` sees the same reference, says nothing changed and
-# leaves vendor/cipi/gui as it was — /opt/cipi/cipi-gui moved on every night
-# and every panel stayed where it was. `reinstall` copies regardless.
+# require cipi/gui:@dev` saw the same reference, said nothing changed and
+# left vendor/cipi/gui as it was — /opt/cipi/cipi-gui moved on every night
+# and every panel stayed where it was. A new release has a new version now, and
+# `require` sees it; `reinstall` copies regardless, for a copy that differs
+# under the same version (a panel that came from the tip of main).
 _gui_reinstall_package() {
     local dir="${1:-${CIPI_GUI_ROOT}}"
     (panel_composer "$dir" reinstall cipi/gui --no-interaction --prefer-dist --no-ansi) \
@@ -169,7 +193,7 @@ _gui_require_package() {
     [[ -d "$dir" ]] || return 1
     _gui_sync_path_package || return 1
     _gui_composer_path_repo "$dir" /opt/cipi/cipi-gui || return 1
-    (panel_composer "$dir" require cipi/gui:@dev --no-interaction --prefer-dist --no-ansi) \
+    (panel_composer "$dir" require "cipi/gui:$(_gui_pkg_version /opt/cipi/cipi-gui)" --no-interaction --prefer-dist --no-ansi) \
         || return 1
     _gui_ensure_vendor_copy "$dir" || return 1
     return 0
@@ -440,15 +464,15 @@ _gui_update_package() {
         return 1
     }
 
-    step "Composer require cipi/gui:@dev (timeout ${CIPI_COMPOSER_TIMEOUT:-600}s)..."
-    panel_composer "${CIPI_GUI_ROOT}" require cipi/gui:@dev --no-interaction --prefer-dist --no-ansi || composer_rc=$?
-    if [[ "$composer_rc" -ne 0 ]]; then
-        warn "Composer require cipi/gui:@dev failed (exit ${composer_rc})"
-    fi
-    _gui_ensure_vendor_copy "${CIPI_GUI_ROOT}" || true
-    # require is a no-op on an unchanged composer.json (see _gui_reinstall_package).
     local synced vendored
     synced=$(_gui_pkg_version /opt/cipi/cipi-gui)
+    step "Composer require cipi/gui:${synced} (timeout ${CIPI_COMPOSER_TIMEOUT:-600}s)..."
+    panel_composer "${CIPI_GUI_ROOT}" require "cipi/gui:${synced}" --no-interaction --prefer-dist --no-ansi || composer_rc=$?
+    if [[ "$composer_rc" -ne 0 ]]; then
+        warn "Composer require cipi/gui:${synced} failed (exit ${composer_rc})"
+    fi
+    _gui_ensure_vendor_copy "${CIPI_GUI_ROOT}" || true
+    # The copy in vendor/, whatever require found to do (see _gui_reinstall_package).
     step "Composer reinstall cipi/gui${synced:+ ${synced}} (refresh the copy in vendor/)..."
     if ! _gui_reinstall_package "${CIPI_GUI_ROOT}"; then
         warn "Composer reinstall cipi/gui failed — the panel may still run the previous version (run: cipi gui update)"

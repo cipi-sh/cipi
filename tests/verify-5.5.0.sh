@@ -34,8 +34,8 @@ only_test_paths() {   # <file…>  — 0 when no real path is left
 
 echo "=== Cipi 5.5.0 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.5.0" ]] \
-    && pass "version.md is 5.5.0" || fail "version.md is not 5.5.0"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.5.0 "$v" | sort -V | head -1)" == 5.5.0 ]] \
+    && pass "version.md is ${v} (>= 5.5.0)" || fail "version.md is not 5.5.0: ${v}"
 grep -q '^## \[5.5.0\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.5.0 entry" || fail "CHANGELOG has no 5.5.0 entry"
 [[ -f "${LIB}/migrations/5.5.0.sh" ]] && pass "5.5.0 migration present" || fail "missing 5.5.0 migration"
@@ -51,10 +51,9 @@ done
 echo "-- defaults"
 grep -q '^LOG_CHANNEL=single$' "${LIB}/app.sh" && ! grep -q '^LOG_CHANNEL=daily' "${LIB}/app.sh" \
     && pass "new Laravel apps get LOG_CHANNEL=single" || fail "app.sh still writes LOG_CHANNEL=daily"
-for f in "${LIB}/migrations/5.5.0.sh"; do
-    grep -q '^/home/\*/shared/storage/logs/\*\[!0-9\]\.log$' "$f" && ! grep -q '^/home/\*/shared/storage/logs/\*\.log$' "$f" \
-        && pass "${f#"${ROOT}/"}: logrotate skips logs ending in a date" || fail "${f#"${ROOT}/"}: logrotate still takes *.log"
-done
+f="${LIB}/migrations/5.5.0.sh"
+grep -q '^/home/\*/shared/storage/logs/\*\[!0-9\]\.log$' "$f" && ! grep -q '^/home/\*/shared/storage/logs/\*\.log$' "$f" \
+    && pass "${f#"${ROOT}/"}: logrotate skips logs ending in a date" || fail "${f#"${ROOT}/"}: logrotate still takes *.log"
 # 5.9.0: the apps' own logs have a rule per app (app_logrotate_rule in
 # common.sh, rotated as the app user); setup.sh no longer names /home/*.
 grep -q '^/home/\${app}/shared/storage/logs/\*\[!0-9\]\.log$' "${LIB}/common.sh" && ! grep -q '^/home/\*/' "${ROOT}/setup.sh" \
@@ -393,12 +392,15 @@ newroot 24.04 openvz
 grep -q 'an OpenVZ / Virtuozzo container' <<< "$(req check_requirements)" && pass "OpenVZ named in the error" || fail "OpenVZ not named"
 newroot 24.04 rkt
 grep -q 'a container (rkt)' <<< "$(req check_requirements)" && pass "an unknown container type is still named" || fail "unknown container type not named"
-for v in 24.04 24.10 26.04; do
+for v in 24.04 26.04; do
     newroot "$v"; out=$(req check_requirements); rc=$?
     [[ $rc -eq 0 ]] && grep -q "Ubuntu ${v}" <<< "$out" && pass "Ubuntu ${v} on a full VM passes" || fail "Ubuntu ${v} rejected (rc=${rc}): ${out}"
 done
-newroot 22.04; out=$(req check_requirements); rc=$?
-[[ $rc -eq 1 ]] && grep -q 'requires Ubuntu 24.04+ (found: 22.04)' <<< "$out" && pass "Ubuntu 22.04 on a full VM: version error" || fail "22.04 not rejected (rc=${rc}): ${out}"
+# 24.10 passed until 6.0.4 (more in verify-setup-ubuntu.sh)
+for v in 22.04 24.10; do
+    newroot "$v"; out=$(req check_requirements); rc=$?
+    [[ $rc -eq 1 ]] && grep -q "requires Ubuntu 24.04 LTS or 26.04 LTS (found: ${v})" <<< "$out" && pass "Ubuntu ${v} on a full VM: version error" || fail "${v} not rejected (rc=${rc}): ${out}"
+done
 sed -n '/^check_requirements()/,/^}/p' "${ROOT}/setup.sh" | grep -v '^ *#' | grep -qw 'bc' \
     && fail "version check still needs bc (not installed yet at that point)" || pass "version check does not need bc"
 
@@ -1132,20 +1134,17 @@ grep -q '_completion_install_system' "${ROOT}/setup.sh" && grep -q '_completion_
     && pass "new servers (setup.sh) and existing ones (self-update) both install it" || fail "setup.sh or self-update does not install completion"
 
 echo "-- docs"
-grep -q -- '--account=' "${ROOT}/README.md" && grep -q 'cipi ssl dns list' "${ROOT}/CHANGELOG.md" \
-    && pass "README and CHANGELOG document several Cloudflare accounts" || fail "Cloudflare accounts undocumented"
-grep -q 'cipi ssh apps disable' "${ROOT}/README.md" && grep -q 'cipi ssh apps' "${ROOT}/CHANGELOG.md" \
-    && pass "README and CHANGELOG document cipi ssh apps" || fail "cipi ssh apps undocumented"
-grep -q 'cipi disk' "${ROOT}/README.md" && grep -q 'cipi disk' "${ROOT}/CHANGELOG.md" \
-    && grep -q 'cipi disk db' "${ROOT}/README.md" && grep -q 'cipi disk db' "${ROOT}/CHANGELOG.md" \
-    && pass "README and CHANGELOG document cipi disk and cipi disk db" || fail "cipi disk / cipi disk db undocumented"
-grep -qi 'tab-completion' "${ROOT}/README.md" && grep -q 'sudo cipi' "${ROOT}/CHANGELOG.md" \
-    && pass "README and CHANGELOG document tab-completion" || fail "tab-completion undocumented"
-grep -q 'OpenVZ' "${ROOT}/README.md" && grep -q 'full virtualization' "${ROOT}/README.md" \
-    && pass "README requirements name the virtualization that is supported" || fail "README requirements omit virtualization"
-grep -q 'cipi firewall attempts 5' "${ROOT}/README.md" && grep -q 'Failed SSH logins before a ban' "${ROOT}/README.md" \
-    && grep -q 'cipi firewall attempts' "${ROOT}/CHANGELOG.md" \
-    && pass "README and CHANGELOG document cipi firewall attempts and the default" || fail "cipi firewall attempts undocumented"
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
+grep -q 'cipi ssl dns list' "${ROOT}/CHANGELOG.md" \
+    && pass "CHANGELOG documents several Cloudflare accounts" || fail "Cloudflare accounts undocumented"
+grep -q 'cipi ssh apps' "${ROOT}/CHANGELOG.md" \
+    && pass "CHANGELOG documents cipi ssh apps" || fail "cipi ssh apps undocumented"
+grep -q 'cipi disk' "${ROOT}/CHANGELOG.md" && grep -q 'cipi disk db' "${ROOT}/CHANGELOG.md" \
+    && pass "CHANGELOG documents cipi disk and cipi disk db" || fail "cipi disk / cipi disk db undocumented"
+grep -q 'sudo cipi' "${ROOT}/CHANGELOG.md" \
+    && pass "CHANGELOG documents tab-completion" || fail "tab-completion undocumented"
+grep -q 'cipi firewall attempts' "${ROOT}/CHANGELOG.md" \
+    && pass "CHANGELOG documents cipi firewall attempts" || fail "cipi firewall attempts undocumented"
 
 echo "=== ${PASS} passed, ${FAIL} failed ==="
 [[ $FAIL -eq 0 ]]

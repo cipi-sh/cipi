@@ -90,8 +90,7 @@ _api_ability_lines() {
     local f src out=""
     for f in \
         "${CIPI_API_ROOT}/token-abilities.txt" \
-        "${CIPI_API_ROOT}/vendor/cipi/api/token-abilities.txt" \
-        "/opt/cipi/cipi-api/token-abilities.txt"; do
+        "${CIPI_API_ROOT}/vendor/cipi/api/token-abilities.txt"; do
         if [[ -f "$f" ]]; then
             # A file in the panel's tree is read as the panel's user: these
             # lines end up as arguments of a command www-data runs.
@@ -136,22 +135,18 @@ EOF
 
 _api_sync_token_abilities_file() {
     local dest="${CIPI_API_ROOT}/token-abilities.txt"
-    local src=""
-    for src in \
-        "${CIPI_API_ROOT}/vendor/cipi/api/token-abilities.txt" \
-        "/opt/cipi/cipi-api/token-abilities.txt"; do
-        if [[ -f "$src" ]]; then
-            # Written by the tree's owner: root's cp and chown followed
-            # whatever this name was.
-            if _panel_tree_is_www "${CIPI_API_ROOT}"; then
-                app_as www-data cp -f -- "$src" "$dest" 2>/dev/null < /dev/null && return 0
-                continue
-            fi
+    local src="${CIPI_API_ROOT}/vendor/cipi/api/token-abilities.txt"
+    if [[ -f "$src" ]]; then
+        # Written by the tree's owner: root's cp and chown followed
+        # whatever this name was.
+        if _panel_tree_is_www "${CIPI_API_ROOT}"; then
+            app_as www-data cp -f -- "$src" "$dest" 2>/dev/null < /dev/null && return 0
+        else
             cp "$src" "$dest"
             chown -h www-data:www-data "$dest" 2>/dev/null || true
             return 0
         fi
-    done
+    fi
     if [[ -d "${CIPI_API_ROOT}" && -f "${CIPI_API_ROOT}/artisan" ]] && _panel_tree_is_www "${CIPI_API_ROOT}"; then
         # The redirection too is www-data's: it is inside the command.
         app_sh www-data 'cd "$1" && exec timeout 15 php artisan cipi:token-abilities > "$2"' \
@@ -160,8 +155,20 @@ _api_sync_token_abilities_file() {
     return 1
 }
 
+# The abilities a token has only when it names them: `*` does not cover them
+# (the API checks), and nothing gives them by default — not the checklist, not
+# a token made without a terminal. dbs-download takes a whole database off the
+# server (#642), and the tokens made before it existed were not made for that.
+_API_ABILITIES_BY_NAME=" dbs-download "
+_api_ability_by_name() { [[ "$_API_ABILITIES_BY_NAME" == *" ${1:-} "* ]]; }
+
 _api_token_abilities_default() {
-    _api_ability_lines | cut -d'|' -f1 | paste -sd, -
+    local a out=""
+    while IFS= read -r a; do
+        [[ -n "$a" ]] || continue
+        _api_ability_by_name "$a" || out+="${out:+,}${a}"
+    done < <(_api_ability_lines | cut -d'|' -f1)
+    printf '%s\n' "$out"
 }
 
 # Run $@ with a wall-clock limit when GNU `timeout` exists (prevents hung `cipi api status`).
@@ -216,8 +223,8 @@ _api_ensure_psysh_home() {
 }
 
 # Package version from composer.lock — no php artisan / composer (avoids Laravel bootstrap hang on api status).
-_api_lock_package_version() {
-    local pkg="$1" lock="${CIPI_API_ROOT}/composer.lock"
+_api_lock_package_version() {   # <package> [<dir>]
+    local pkg="$1" lock="${2:-${CIPI_API_ROOT}}/composer.lock"
     [[ -f "$lock" ]] && command -v jq >/dev/null 2>&1 || return 1
     jq -r --arg n "$pkg" '.packages[] | select(.name == $n) | .version' "$lock" 2>/dev/null | head -1
 }
@@ -263,7 +270,8 @@ _api_pending_jobs_count() {
     echo "$c"
 }
 
-# Terminal checklist (no whiptail): toggle numbers, Enter to confirm. Default: all on.
+# Terminal checklist (no whiptail): toggle numbers, Enter to confirm. Default: all on,
+# but the ones given by name alone (_API_ABILITIES_BY_NAME).
 # NOTE: This is often run inside $(...) for assignment; stdout is captured, so all UI must go to stderr.
 #       Reads must use /dev/tty so input is not lost when stdin is not the TTY in a subshell.
 _api_token_select_abilities() {
@@ -280,6 +288,7 @@ _api_token_select_abilities() {
     local i
     for ((i = 0; i < n; i++)); do
         sel[i]=1
+        if _api_ability_by_name "${keys[i]}"; then sel[i]=0; fi
     done
 
     while true; do
@@ -310,7 +319,14 @@ _api_token_select_abilities() {
                 # Not "all of the above": the wildcard, which also covers
                 # what later versions of the API add.
                 echo -e "  ${GREEN}✓${NC} Full access — every ability, including the ones later versions add" >&2
-                echo "*"
+                # An ability full access does not cover stays as it was ticked.
+                local full="*"
+                for ((i = 0; i < n; i++)); do
+                    _api_ability_by_name "${keys[i]}" || continue
+                    if [[ ${sel[i]} -eq 1 ]]; then full+=",${keys[i]}"
+                    else echo -e "  ${DIM}·${NC} not ${CYAN}${keys[i]}${NC}: it is given by name (tick it, then f)" >&2; fi
+                done
+                echo "$full"
                 return 0
                 ;;
             a | all)
@@ -508,15 +524,13 @@ _api_ensure_laravel_app() {
             exit 1
         }
 
-        # 2. Add path repository for cipi-api package (local or installed copy)
-        local pkg_dir="/opt/cipi/cipi-api"
-        [[ -d "${CIPI_LIB}/../cipi-api" ]] && pkg_dir="${CIPI_LIB}/../cipi-api"
-        if [[ -d "$pkg_dir" ]]; then
-            (cd "${build}" && composer config repositories.cipi-api path "$pkg_dir" 2>/dev/null) || true
-            (cd "${build}" && composer require cipi/api:@dev --no-interaction 2>/dev/null) || true
-        else
-            (cd "${build}" && composer require cipi/api --no-interaction 2>/dev/null) || true
-        fi
+        # 2. The cipi/api package, at its latest release
+        _api_composer_prepare_github "$build"
+        _api_require_release "$build" || {
+            error "Failed to install cipi/api from Packagist"
+            rm -rf "$build"
+            exit 1
+        }
         (cd "${build}" && composer require laravel/mcp --no-interaction 2>/dev/null) || true
 
         # 3. Configure .env
@@ -567,14 +581,35 @@ _api_ensure_laravel_app() {
     fi
 }
 
-# Soft-update cipi/api the same way `cipi api upgrade` installs it: Packagist
-# dist zip (or local path). Never use a GitHub VCS repository here — that path
-# made Composer clone/scan the whole repo and hung soft updates indefinitely
-# while Packagist already had the current release.
+# cipi/api at its latest release on Packagist, in a Laravel app: the install,
+# `cipi api update` (every night) and `cipi api upgrade` all come through here.
+# Only a release: up to 6.0.4 a copy in /opt/cipi/cipi-api, which the first
+# versions of setup.sh left there, was installed as cipi/api:@dev in its place,
+# and a panel that had once required a branch stayed on it. Never a GitHub VCS
+# repository either: Composer cloned and scanned the whole repo and hung soft
+# updates, while Packagist already had the current release.
+_api_require_release() {   # <dir>
+    local dir="$1" ver rc=0
+    panel_composer "$dir" config --unset repositories.cipi-api 2>/dev/null || true
+    panel_composer "$dir" config minimum-stability stable 2>/dev/null || true
+    panel_composer "$dir" config prefer-stable true 2>/dev/null || true
+    step "Composer require cipi/api from Packagist (timeout ${CIPI_COMPOSER_TIMEOUT:-600}s)..."
+    panel_composer "$dir" require cipi/api --no-interaction --prefer-dist --no-ansi || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        warn "Composer require cipi/api failed (exit ${rc})"
+        return "$rc"
+    fi
+    ver=$(_api_lock_package_version "cipi/api" "$dir" 2>/dev/null) || ver=""
+    if [[ ! "$ver" =~ ^v?[0-9]+(\.[0-9]+)+$ ]]; then
+        warn "cipi/api went in as ${ver:-nothing}, which is not a release"
+        return 1
+    fi
+    return 0
+}
+
+# Soft-update cipi/api in the installed app (_api_require_release).
 _api_update_package() {
-    local pkg_dir="/opt/cipi/cipi-api"
     local composer_rc=0
-    [[ -d "${CIPI_LIB}/../cipi-api" ]] && pkg_dir="${CIPI_LIB}/../cipi-api"
 
     _api_stop_queue_for_update
     _api_composer_prepare_github "${CIPI_API_ROOT}"
@@ -586,24 +621,7 @@ _api_update_package() {
     # back to www-data first: -h -R changes a link, never what it points at.
     chown -h -R www-data:www-data "${CIPI_API_ROOT}" 2>/dev/null || true
 
-    # Stale VCS entry from 5.0.8+ soft-updates overrides Packagist and hangs.
-    panel_composer "${CIPI_API_ROOT}" config --unset repositories.cipi-api 2>/dev/null || true
-
-    if [[ -d "$pkg_dir" ]]; then
-        step "Composer path repo → ${pkg_dir}"
-        panel_composer "${CIPI_API_ROOT}" config repositories.cipi-api path "$pkg_dir" 2>/dev/null || true
-        step "Composer require cipi/api:@dev (timeout ${CIPI_COMPOSER_TIMEOUT:-600}s)..."
-        panel_composer "${CIPI_API_ROOT}" require cipi/api:@dev --no-interaction --prefer-dist --no-ansi || composer_rc=$?
-        if [[ "$composer_rc" -ne 0 ]]; then
-            warn "Composer require cipi/api:@dev failed (exit ${composer_rc})"
-        fi
-    else
-        step "Composer require cipi/api from Packagist (timeout ${CIPI_COMPOSER_TIMEOUT:-600}s)..."
-        panel_composer "${CIPI_API_ROOT}" require cipi/api --no-interaction --prefer-dist --no-ansi || composer_rc=$?
-        if [[ "$composer_rc" -ne 0 ]]; then
-            warn "Composer require cipi/api failed (exit ${composer_rc})"
-        fi
-    fi
+    _api_require_release "${CIPI_API_ROOT}" || composer_rc=$?
 
     step "Reclaiming API permissions & running migrations..."
     chown -h -R www-data:www-data "${CIPI_API_ROOT}" 2>/dev/null || true
@@ -1047,14 +1065,14 @@ api_upgrade() {
 
     # 3. Install cipi-api package
     step "Installing cipi-api package..."
-    local pkg_dir="/opt/cipi/cipi-api"
-    [[ -d "${CIPI_LIB}/../cipi-api" ]] && pkg_dir="${CIPI_LIB}/../cipi-api"
-    if [[ -d "$pkg_dir" ]]; then
-        (cd "${build}" && composer config repositories.cipi-api path "$pkg_dir" 2>/dev/null) || true
-        (cd "${build}" && composer require cipi/api:@dev --no-interaction 2>/dev/null) || true
-    else
-        (cd "${build}" && composer require cipi/api --no-interaction 2>/dev/null) || true
-    fi
+    # Without it there is nothing to put in the place of the API that runs.
+    _api_composer_prepare_github "$build"
+    _api_require_release "$build" || {
+        error "Failed to install cipi/api from Packagist — the API stays as it is"
+        rm -rf "$build"
+        systemctl start cipi-queue 2>/dev/null || true
+        exit 1
+    }
     (cd "${build}" && composer require laravel/mcp --no-interaction 2>/dev/null) || true
     success "cipi-api package installed"
 
@@ -1089,8 +1107,6 @@ api_upgrade() {
     (cd "${build}" && php artisan cipi:seed-user 2>/dev/null) || true
     if [[ -f "${build}/vendor/cipi/api/token-abilities.txt" ]]; then
         cp "${build}/vendor/cipi/api/token-abilities.txt" "${build}/token-abilities.txt"
-    elif [[ -f /opt/cipi/cipi-api/token-abilities.txt ]]; then
-        cp /opt/cipi/cipi-api/token-abilities.txt "${build}/token-abilities.txt"
     fi
     [[ -f "${build}/routes/web.php" ]] && \
         sed -i "s/view('welcome')/view('cipi::welcome')/g" "${build}/routes/web.php"
@@ -1488,7 +1504,8 @@ api_token_create() {
     # cipi api token create [--name=<slug>] [--full-access | --abilities=a,b,…] [--expires=YYYY-MM-DD]
     # Without flags it asks, as it always did. --full-access is the role that
     # may do everything: the wildcard ability `*`, which also covers the
-    # abilities later versions of the API add.
+    # abilities later versions of the API add — not the ones given by name
+    # (_API_ABILITIES_BY_NAME): --full-access --abilities=dbs-download has both.
     parse_args "$@"
     local flags=false
     [[ -n "${ARG_name:-}${ARG_abilities:-}${ARG_expires:-}${ARG_full_access:-}" ]] && flags=true
@@ -1515,6 +1532,12 @@ api_token_create() {
     local abilities_str a known
     if [[ "${ARG_full_access:-}" == "true" || "${ARG_abilities:-}" == "*" || "${ARG_abilities:-}" == "full-access" ]]; then
         abilities_str="*"
+        # --full-access --abilities=dbs-download: what full access does not cover.
+        local -a named=()
+        IFS=, read -ra named <<< "${ARG_abilities:-}"
+        for a in "${named[@]}"; do
+            if _api_ability_by_name "$a"; then abilities_str+=",${a}"; fi
+        done
     elif [[ -n "${ARG_abilities:-}" ]]; then
         [[ "${ARG_abilities}" =~ ^[a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*$ ]] \
             || { error "Invalid --abilities. A comma-separated list such as apps-view,deploy-manage — or --full-access"; exit 1; }

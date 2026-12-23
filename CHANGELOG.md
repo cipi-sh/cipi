@@ -4,6 +4,50 @@ All notable changes to Cipi are documented in this file.
 
 ---
 
+## [Unreleased]
+
+## [6.0.5] — 2026-12-22
+
+### Added
+
+- **The page cache says why a request skipped it** (#647, asked by Davide Prevosto). `X-Cache-Status: BYPASS` did not say which rule kept a page out. Next to it there is now `X-Cache-Skip`: `auth`, `cookie` (Cipi's own or one the app named), `uri`, `exclude` or `args`, the first that applies, so `curl -I` answers "why is this page never a HIT". It is the rule's name and never the cookie's or the path's: every visitor receives the header. A hit, a miss and a static file do not have it. The other half of #647, an app that changes its own rules through sudo, is not here: an app's user could make nginx reload at will.
+- **A database's dump can be downloaded from the panel** (#642, asked by svenniwolik), with cipi/api 1.64 and panel 5.3. `cipi db read-dump <file>` prints a dump of `cipi db backup` for the API, which cannot read their folder: it takes a file's name and never a path, follows no link, and writes each read in the ledger (`cipi audit`).
+- **`dbs-download`, an ability full access does not cover.** A copy of a whole database leaves the server, so the tokens that exist today cannot do it, `*` included. The checklist of `cipi api token create` starts with it off, and a token made without a terminal does not get it. To have both: `cipi api token create --name=panel --full-access --abilities=dbs-download`.
+
+### Changed
+
+- **The API and the panel are installed and updated from releases alone.** The panel was the tip of `main` of cipi-sh/gui: what was merged there reached every panel the same night, released or not. Now `cipi gui <domain>`, `cipi gui update`, `cipi gui upgrade` and the nightly update take the highest tag `X.Y.Z` (no `-rc`, no `-beta`), and Composer knows the package by that number instead of `dev-main`. The API was Packagist's release already, but for a server with a copy in `/opt/cipi/cipi-api`, left there by the first versions of `setup.sh`: that copy was installed in its place, every night. It is no longer read. When GitHub or Packagist do not answer, both stay as they are.
+- `cipi api upgrade` stops before it replaces the API when the package could not be installed. It went on, and put a Laravel without the API in its place.
+
+On update: migration 6.0.5 gives the new header to the apps whose page cache is on, one line in the vhost and a map in the zone; what is cached does not change. The panel goes from the tip of `main` to its latest release, and its Composer's `minimum-stability` from `dev` back to `stable`. No token changes.
+
+### Development
+
+- **`latest` moves by itself.** Once `ci` is green on the commit a release's tag names, `.github/workflows/latest.yml` takes `latest` there, and servers install it that night; a pull request `master` → `latest` is needed no more. A commit that is not a release moves nothing, and a release whose tests fail stays off the servers until they pass. Actions → latest → Run workflow does it by hand.
+
+### Tests
+
+- `tests/verify-cache-why.sh` (34): the map, a real nginx asked for each reason, and the migration, from the files of 6.0.4 to the ones Cipi writes now, byte for byte, twice, with an nginx that refuses and a vhost that is a link.
+- `tests/verify-db-download.sh` (22): the bytes as they are, 21 names that are refused, the checklist and the flags of a token.
+- `tests/verify-panel-releases.sh` (22): which tag is the latest, what Composer is asked for, GitHub silent, a package that is not a release.
+- `tests/verify-release-latest.sh` (15): `latest` after a green release, a commit that is not one, a red one, more work on `master` after the tag.
+
+## [6.0.4] — 2026-12-22
+
+### Changed
+
+- **The installer runs on Ubuntu 24.04 LTS and 26.04 LTS only.** Those are the two releases Cipi is built and tested on, and the only two the README and cipi.sh name. Since 4.6.5 `setup.sh` has let any later one through without a word, and there it stopped halfway, because the repositories it takes packages from do not cover the interim releases. In December 2026: 25.04 and 25.10 have no PHP 8.5 or 8.6, so it stopped after SSH, nginx and MariaDB were set up; 26.10 has no nginx.org repository, so it stopped after SSH; 24.10 is no longer in Ubuntu's main archive. On any other release `setup.sh` now ends with an error at its first step, before it changes anything, and says which release to use.
+
+Nothing to do on update: a server that already runs Cipi is not checked, whatever its Ubuntu.
+
+### Notes
+
+- **A contribution the changelog left out.** Davide Prevosto's pull request #594 (`25bc6dc`, merged on 2026-12-03) made the summary of `cipi app create` go on when the deploy key cannot read the repository yet, rather than stop. Thank you, Davide.
+
+### Tests
+
+- `tests/verify-setup-ubuntu.sh` (13): 24.04 and 26.04 go on; 22.04, 23.10, 24.10, 25.04, 25.10, 26.10, 28.04 and a server with no version are refused, with the reason left on the screen, and the check runs before any step that changes the server. `tests/verify-5.5.0.sh` expected 24.10 to pass: it now expects the error.
+
 ## [6.0.3] — 2026-12-21
 
 **The nightly sweep of orphan app users no longer touches accounts that are not apps** (#653). After every self-update (every night at 03:50) and every `cipi app delete`, Cipi removes the Linux users of apps that `apps.json` no longer lists. It could take a person's account for one of them.

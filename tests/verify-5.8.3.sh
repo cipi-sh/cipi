@@ -18,8 +18,8 @@ fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.8.3 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.8.3" ]] \
-    && pass "version.md is 5.8.3" || fail "version.md is not 5.8.3"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.8.3 "$v" | sort -V | head -1)" == 5.8.3 ]] \
+    && pass "version.md is ${v} (>= 5.8.3)" || fail "version.md is not 5.8.3: ${v}"
 grep -q '^## \[5.8.3\]' "${ROOT}/CHANGELOG.md" && grep -q 'cipi/api 1.36.1' "${ROOT}/CHANGELOG.md" \
     && grep -q 'kept one day, not fourteen' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.8.3 entry naming cipi/api 1.36.1 and the one-day retention" || fail "CHANGELOG 5.8.3"

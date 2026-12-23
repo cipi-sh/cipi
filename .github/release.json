@@ -1,0 +1,4 @@
+{
+  "changelog": "CHANGELOG.md",
+  "stamps": [{"file": "version.md", "pattern": "^(\\S+)\\s*$"}]
+}

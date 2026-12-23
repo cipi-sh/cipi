@@ -13,8 +13,8 @@ fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
 
 echo "=== Cipi 5.2.1 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.2.1" ]] \
-    && pass "version.md is 5.2.1" || fail "version.md is not 5.2.1"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.2.1 "$v" | sort -V | head -1)" == 5.2.1 ]] \
+    && pass "version.md is ${v} (>= 5.2.1)" || fail "version.md is not 5.2.1: ${v}"
 grep -q '^## \[5.2.1\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.2.1 entry" || fail "CHANGELOG has no 5.2.1 entry"
 [[ ! -f "${LIB}/migrations/5.2.1.sh" ]] \
@@ -159,11 +159,7 @@ grep -q 'old_ver' "${LIB}/self-update.sh" \
     && pass "notify body uses the snapshot, not the rewritten version file" \
     || fail "notify body does not use old_ver"
 
-echo "-- README"
-grep -q 'cipi git refresh' "${ROOT}/README.md" \
-    && pass "README mentions cipi git refresh" || fail "README omits git refresh"
-grep -q 'cipi app fix-permissions' "${ROOT}/README.md" \
-    && pass "README mentions cipi app fix-permissions" || fail "README omits app fix-permissions"
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

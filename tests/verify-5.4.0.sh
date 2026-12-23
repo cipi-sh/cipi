@@ -31,8 +31,8 @@ export -f sha256sum 2>/dev/null || true
 
 echo "=== Cipi 5.4.0 regression checks ==="
 
-[[ "$(tr -d '[:space:]' < "${ROOT}/version.md")" == "5.4.0" ]] \
-    && pass "version.md is 5.4.0" || fail "version.md is not 5.4.0"
+v=$(tr -d '[:space:]' < "${ROOT}/version.md"); [[ "$(printf '%s\n%s\n' 5.4.0 "$v" | sort -V | head -1)" == 5.4.0 ]] \
+    && pass "version.md is ${v} (>= 5.4.0)" || fail "version.md is not 5.4.0: ${v}"
 grep -q '^## \[5.4.0\]' "${ROOT}/CHANGELOG.md" \
     && pass "CHANGELOG has a 5.4.0 entry" || fail "CHANGELOG has no 5.4.0 entry"
 [[ -f "${LIB}/migrations/5.4.0.sh" ]] && pass "5.4.0 migration present" || fail "missing 5.4.0 migration"
@@ -390,7 +390,8 @@ sed -n '/^_basicauth_write_hash() {/,/^}/p' "${LIB}/app.sh" | grep -q "sed -i \"
     && fail "user removal still uses a regex" || pass "exact user match"
 
 echo "-- example and generate"
-ex=$(bash -c "RED=; NC=; error(){ :; }; validate_username(){ return 0; }; app_exists(){ return 1; }; source '${LIB}/yml.sh'; _yml_example shop" 2>"${TMP}/ex.err")
+# validate_php_version and php_app_default: the two helpers of common.sh the example uses.
+ex=$(bash -c "RED=; NC=; error(){ :; }; validate_username(){ return 0; }; app_exists(){ return 1; }; validate_php_version(){ [[ \"\$1\" =~ ^8\\.[3-6]\$ ]]; }; php_app_default(){ echo 8.5; }; source '${LIB}/yml.sh'; _yml_example shop" 2>"${TMP}/ex.err")
 [[ ! -s "${TMP}/ex.err" ]] && pass "example prints no shell errors" || fail "example stderr: $(cat "${TMP}/ex.err")"
 printf '%s\n' "$ex" > "${TMP}/ex.yml"
 [[ "$(val "${TMP}/ex.yml" | jq -r .ok)" == true ]] && pass "example validates" || fail "example does not validate"
@@ -965,15 +966,11 @@ bash -c "${BKH}; _bk_profiles_json() { echo '{\"db\":{\"retention\":{\"keep\":48
 
 echo "-- docs"
 grep -q 'deploy <app> --audit' "${ROOT}/cipi" && pass "help documents --audit" || fail "help omits --audit"
-grep -q 'audit ledger' "${ROOT}/README.md" && pass "README documents the audit ledger" || fail "README omits the audit ledger"
-grep -q -- '--framework=next' "${ROOT}/README.md" && grep -q 'cipi app create --node' "${ROOT}/CHANGELOG.md" \
-    && pass "README and CHANGELOG document Node apps" || fail "Node apps undocumented"
-grep -q 'basic_auth' "${ROOT}/README.md" && grep -q 'proxies:' "${ROOT}/README.md" \
-    && pass "README documents the new cipi.yml keys" || fail "README omits the new cipi.yml keys"
-grep -q 'force_https' "${ROOT}/README.md" && grep -q 'crons' "${ROOT}/README.md" \
-    && grep -q 'keep_releases' "${ROOT}/README.md" && grep -q 'required: \[STRIPE_KEY\]' "${ROOT}/README.md" \
-    && grep -q 'ssl.force_https' "${ROOT}/CHANGELOG.md" && grep -q 'env.required' "${ROOT}/CHANGELOG.md" \
-    && pass "README and CHANGELOG document deploy config, limits, ssl, env and crons" \
+# The README is a short page that points to cipi.sh since 2026-11-23 (1dd0694): what it used to document is on the website now.
+grep -q 'cipi app create --node' "${ROOT}/CHANGELOG.md" \
+    && pass "CHANGELOG documents Node apps" || fail "Node apps undocumented"
+grep -q 'ssl.force_https' "${ROOT}/CHANGELOG.md" && grep -q 'env.required' "${ROOT}/CHANGELOG.md" \
+    && pass "CHANGELOG documents deploy config, limits, ssl, env and crons" \
     || fail "cipi.yml deploy config / limits / ssl / env / crons undocumented"
 
 echo "=== ${PASS} passed, ${FAIL} failed ==="

@@ -34,6 +34,9 @@
 # nginx's user, without following a symlink. With the cache off it does
 # nothing and says so. Prints the number of pages deleted.
 #
+# With `cipi cache <app> warm on`, what was purged is asked for again in the
+# background, by Cipi, once this command has answered.
+#
 # Usage: cipi-cache-clear <app> [<path|url>…]   (a trailing * : every page under it)
 #        cipi-cache-clear <app> --status        how the cache is set up, as JSON
 #############################################
@@ -48,7 +51,8 @@ unset LANGUAGE
 # Called through sudo by an app user: nothing from that environment is trusted.
 if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
     unset CIPI_LIB CIPI_CONFIG CIPI_LOG CACHE_ROOT CACHE_CONF_DIR CACHE_NGINX_CONF CACHE_SITES_DIR \
-          CACHE_UNIT_DIR CACHE_MEMINFO CACHE_TRASH_SYNC CACHE_SUDOERS_DIR
+          CACHE_UNIT_DIR CACHE_MEMINFO CACHE_TRASH_SYNC CACHE_SUDOERS_DIR \
+          CACHE_WARM_PAUSE CACHE_WARM_CONNECT CACHE_WARM_HTTP_PORT CACHE_WARM_HTTPS_PORT CACHE_WARM_QUEUE_DIR CACHE_WARM_SYNC CIPI_BIN
 fi
 
 APP="${1:-}"
@@ -105,10 +109,14 @@ if (( ${#TARGETS[@]} > 0 )); then
     done
     n=$(cache_purge "$APP" "${TARGETS[@]}") || { echo "cipi-cache-clear: could not purge the pages of '${APP}'" >&2; exit 1; }
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] PAGE CACHE PURGED: ${APP} (${n}) ${TARGETS[*]:0:5} by ${SUDO_USER:-root}" >> "${CIPI_LOG}/cipi.log" 2>/dev/null || true
+    # Until 6.1.0 only `cipi cache <app> purge` warmed: a purge from WordPress,
+    # which comes here, left the first visitor waiting whatever the setting.
+    cache_warm_after_purge "$APP" "${TARGETS[@]}"
     echo "Page cache of '${APP}': ${n} file(s) purged for ${#TARGETS[@]} page(s)"
     exit 0
 fi
 n=$(cache_clear "$APP") || { echo "cipi-cache-clear: could not empty the cache of '${APP}'" >&2; exit 1; }
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] PAGE CACHE CLEARED: ${APP} (${n}) by ${SUDO_USER:-root}" >> "${CIPI_LOG}/cipi.log" 2>/dev/null || true
+cache_warm_after_purge "$APP"
 echo "Page cache of '${APP}' emptied — ${n} page(s)"
 exit 0

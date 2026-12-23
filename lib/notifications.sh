@@ -111,6 +111,9 @@ ssh_login|Security|SSH login (cipi/root/sudo users)
 sudo|Security|Sudo elevation
 su|Security|su to root by cipi
 credentials_show|Security|Server credentials shown or exported (cipi credentials)
+api_access|Security|Who may call the API, or what the panel may do to the server, changed
+sync_trust|Security|Another server's key trusted, to send apps here (cipi sync trust)
+self_update_policy|Security|How Cipi updates itself changed (signature check, delay)
 gui_sso|Security|GUI single sign-on configured or disabled
 gui_basicauth|Security|Basic auth in front of the panel turned on or off
 crowdsec_enable|Security|CrowdSec enabled
@@ -369,6 +372,31 @@ _notify_fanout() {   # <subject> <body> [trigger]
     return 0
 }
 
+# The channels or the triggers are about to change: the channels as they are
+# now hear of it first, whatever they take and whatever trigger is off (a
+# notification without a trigger reaches them all): a notice is worth what it
+# takes to stop it without a word (6.1.0, cipi-sh/gui#50). Called
+# once everything is checked and right before the write; one notice for each
+# command, whatever it writes. Best-effort: a channel that does not answer
+# never keeps somebody from repairing it.
+_notify_before_change() {   # <what is about to change>
+    [[ "${_NOTIFY_CHANGE_SAID:-}" == true ]] && return 0
+    _NOTIFY_CHANGE_SAID=true
+    declare -f cipi_notify >/dev/null 2>&1 || return 0
+    log_action "NOTIFICATIONS CHANGE: ${1} (by $(notify_actor))"
+    (
+    # A mail server that does not answer would hold the command that repairs
+    # it for as long as msmtp waits: asked first, 5 seconds at most.
+    if declare -f _smtp_is_enabled >/dev/null 2>&1 && _smtp_is_enabled \
+        && ! _smtp_can_reach "$(vault_read smtp.json | jq -r '.host // ""')" "$(vault_read smtp.json | jq -r '.port // ""')"; then
+        _smtp_send() { return 1; }
+    fi
+    cipi_notify "Notification settings changed on $(hostname)" \
+        "${1} (cipi notification, by $(notify_actor)).\n\nThis notice goes to every channel that was on before the change: after it, some may hear less, or nothing.\n\nServer: $(hostname)\nTime: $(notify_now)"
+    ) </dev/null >/dev/null 2>&1 || true
+    return 0
+}
+
 # cipi notification events [<channel> [<selectors>|all]] [--json]
 _notify_events_command() {
     declare -f _alerts_list >/dev/null 2>&1 || source "${CIPI_LIB}/alerts.sh"
@@ -433,8 +461,9 @@ _notify_set_events() {   # <id> <selectors|all>
     _notify_is_channel "$id" || { error "Channel '${id}' not found"; exit 1; }
     _notify_events_checked "$sel" >/dev/null
     ev=$(_notify_events_parse "$sel")
+    [[ "$id" != smtp || -f "$SMTP_CFG" ]] || { error "SMTP is not configured"; exit 1; }
+    _notify_before_change "The channel ${id} takes other events: $(_notify_events_label "$ev")"
     if [[ "$id" == smtp ]]; then
-        [[ -f "$SMTP_CFG" ]] || { error "SMTP is not configured"; exit 1; }
         vault_read smtp.json | jq --argjson e "$ev" 'if $e == null then del(.events) else .events = $e end' | vault_write smtp.json
     else
         _alerts_ensure_config
@@ -515,6 +544,7 @@ _notify_set_trigger() {
     local trigger="$1" enabled="$2"
     _notify_trigger_known "$trigger" || { error "Unknown trigger: ${trigger}"; exit 1; }
     _notify_ensure_config
+    _notify_before_change "The trigger ${trigger} was turned $([[ "$enabled" == "true" ]] && echo on || echo off)"
     vault_read notifications.json | \
         jq --arg t "$trigger" --argjson e "$([[ "$enabled" == "true" ]] && echo true || echo false)" \
         '.triggers[$t] = $e' | vault_write notifications.json
@@ -557,12 +587,14 @@ _notify_list() {
 
 _notify_enable_all() {
     _notify_ensure_config
+    _notify_before_change "Every trigger was turned on"
     _notify_default_triggers_json | jq '{triggers: .}' | vault_write notifications.json
     success "All notification triggers enabled"
 }
 
 _notify_disable_all() {
     _notify_ensure_config
+    _notify_before_change "Every trigger was turned off"
     _notify_default_triggers_json | jq 'map_values(false) | {triggers: .}' | vault_write notifications.json
     success "All notification triggers disabled"
 }
@@ -687,6 +719,7 @@ _notify_triggers_set() {
     patch=$(jq -n --arg on "$on" --arg off "$off" '
         ([$on | split(",")[] | select(length > 0) | {(.): true}] | add // {})
         + ([$off | split(",")[] | select(length > 0) | {(.): false}] | add // {})')
+    _notify_before_change "Triggers were changed: on ${on:-none}; off ${off:-none}"
     vault_read notifications.json | jq --argjson p "$patch" '.triggers += $p' | vault_write notifications.json
     log_action "NOTIFICATION TRIGGERS: on=${on:-none} off=${off:-none}"
     success "Triggers updated: ${#ons[@]} on, ${#offs[@]} off"

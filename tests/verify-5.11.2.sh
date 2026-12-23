@@ -35,6 +35,8 @@ echo "$3: syntax error near line 1" >&2; exit 1
 V
 chmod +x "${TMP}/bin/visudo"
 echo "old whitelist" > "${TMP}/sudoers.d/cipi-api"
+# Every command: with the access ones on (off since 6.1.0: tests/verify-panel-access.sh).
+export CIPI_CONFIG="${TMP}/cfg"; mkdir -p "$CIPI_CONFIG"; echo on > "${CIPI_CONFIG}/panel-access"
 o=$(PATH="${TMP}/bin:${PATH}" bash -c "source '${TMP}/sudoers.sh'; write_cipi_api_sudoers" 2>&1); r=$?
 [[ $r -eq 0 ]] && grep -q 'cipi metrics overview' "${TMP}/sudoers.d/cipi-api" && pass "sudo-rs visudo: the new whitelist is written" || fail "not written (exit ${r}): ${o}"
 [[ "$(stat -c '%a' "${TMP}/sudoers.d/cipi-api")" == "440" ]] && pass "0440" || fail "mode $(stat -c '%a' "${TMP}/sudoers.d/cipi-api")"

@@ -50,6 +50,9 @@ printf '%s\n' \
     '# As the cipi binary runs every command.' 'set -euo pipefail' > "$S/h.sh"
 H="source '$S/h.sh';"
 fn() { bash -c "$H \"\$@\"" _ "$@" 2>&1 < /dev/null; }
+# cipi-cache-clear as sudo runs it, with this test's functions in place of the vault's.
+sed -e 's#"$(id -u)" -ne 0#1 -ne 1#' -e "s#^source \"\${CIPI_LIB}/vault.sh\".*#source '$S/h.sh'; set +eu#" -e 's#^app_get() .*##' "${LIB}/cipi-cache-clear.sh" > "$S/clear.sh"
+clear_() { env -u SUDO_USER CIPI_LIB="$LIB" CIPI_CONFIG="$S/cfg" CIPI_LOG="$S/log" bash "$S/clear.sh" "$@" 2>&1 < /dev/null; }
 fnq() { bash -c "$H \"\$@\"" _ "$@" 2>/dev/null < /dev/null; }
 
 echo "--- a parameter's name, and the command"
@@ -137,8 +140,14 @@ if [[ -n "$REAL_NGINX" ]]; then
         o=$(fn _cache_warm_cmd shop now); [[ "$o" == *"Asked for 4 page(s) of 'shop': 4 are in the cache now"* ]] && j=$(fnq _cache_warm_cmd shop now --json) && jq -e '.asked == 4 and .cached == 4' <<< "$j" >/dev/null && pass "cipi cache <app> warm now, in words and --json" || fail "warm now: $o"
         : > "$S/up/hits.log"; fn _cache_clear_cmd shop >/dev/null; grep -q 'cipi-cache-warm' "$S/up/hits.log" && pass "cipi cache <app> clear warms too" || fail "clear warm"
         : > "$S/up/hits.log"; st shop.test /blog/post/ >/dev/null; fn _cache_purge_cmd shop /blog/post/ '/news/*' >/dev/null
-        [[ "$(grep -c 'cipi-cache-warm' "$S/up/hits.log")" == 1 ]] && grep -q '^shop.test /blog/post/ cipi-cache-warm' "$S/up/hits.log" && pass "a purge warms the exact pages purged — a /section/* cannot be asked for" || fail "purge warm: $(cat "$S/up/hits.log")"
-        fn _cache_warm_cmd shop off >/dev/null; : > "$S/up/hits.log"; o=$(fnq cache_after_deploy shop); [[ "$o" == "Page cache: emptied ("*"page(s))" ]] && ! grep -q 'cipi-cache-warm' "$S/up/hits.log" && pass "warm off: emptied, and nobody asks" || fail "warm off: $o"
+        [[ "$(grep -c 'cipi-cache-warm' "$S/up/hits.log")" == 2 ]] && grep -q '^shop.test /blog/post/ cipi-cache-warm' "$S/up/hits.log" && grep -q '^shop.test /news/ cipi-cache-warm' "$S/up/hits.log" && pass "a purge warms the pages purged — of a /section/*, the page it starts at" || fail "purge warm: $(cat "$S/up/hits.log")"
+        # What WordPress runs: cipi-cache-clear, as the app's user through sudo.
+        : > "$S/up/hits.log"; o=$(clear_ shop / '/blog/post/*' '/page/*' '/category/news/*' '/feed/*' '/sitemap*')
+        [[ "$o" == *"purged for 6 page(s)"* && "$(awk '{ print $2 }' "$S/up/hits.log" | paste -sd' ')" == "/ /blog/post/ /category/news/" ]] && pass "a post saved in WordPress: its page, the home page and its category are asked for again (cache-wp #26)" || fail "helper warm: $o / $(cat "$S/up/hits.log")"
+        : > "$S/up/hits.log"; clear_ shop >/dev/null; grep -q '^shop.test /a/ cipi-cache-warm' "$S/up/hits.log" && pass "…every page purged from WordPress: the home page and the sitemap" || fail "helper clear: $(cat "$S/up/hits.log")"
+        : > "$S/up/hits.log"; clear_ shop '/*' >/dev/null; grep -q '^shop.test /a/ cipi-cache-warm' "$S/up/hits.log" && clear_ shop 'http://shop.test/*' >/dev/null; [[ "$(grep -c '^shop.test /a/ cipi-cache-warm' "$S/up/hits.log")" == 2 ]] && pass "…and said as /*, or as http://shop.test/*, the same" || fail "helper /*: $(cat "$S/up/hits.log")"
+        fn _cache_warm_cmd shop off >/dev/null; : > "$S/up/hits.log"; clear_ shop /a/ >/dev/null; ! grep -q 'cipi-cache-warm' "$S/up/hits.log" && pass "warm off: a purge from WordPress is a purge, as before" || fail "helper off"
+        : > "$S/up/hits.log"; o=$(fnq cache_after_deploy shop); [[ "$o" == "Page cache: emptied ("*"page(s))" ]] && ! grep -q 'cipi-cache-warm' "$S/up/hits.log" && pass "warm off: emptied, and nobody asks" || fail "warm off: $o"
         j=$(fnq _cache_warm_cmd shop --json); jq -e '.warm == false and .warm_max == 4 and .warm_limit == 200' <<< "$j" >/dev/null && pass "warm --json" || fail "warm json: $j"
         jq '.shop.suspended = true' "$S/cfg/apps.json" > "$S/cfg/a.n" && mv "$S/cfg/a.n" "$S/cfg/apps.json"; [[ "$(fnq cache_warm shop)" == "0 0" ]] && pass "a suspended app is not warmed" || fail "suspended"
     else
@@ -149,10 +158,40 @@ else
 fi
 
 echo "--- the command, the status, the help"
+echo "--- the queue of the background"
+# The warmer is a stand-in that takes its time: what it is asked for, one line each.
+Q="$S/q"; ASK="$S/asked"
+jq '.shop |= (.page_cache.warm = true | .page_cache.warm_max = 4 | del(.suspended))' "$S/cfg/apps.json" > "$S/cfg/a.n" && mv "$S/cfg/a.n" "$S/cfg/apps.json"
+qh() {   # <commands>
+    env -u CACHE_WARM_SYNC bash -c "$H unset CACHE_WARM_SYNC; CACHE_WARM_QUEUE_DIR='$Q'; systemd-run() { return 1; }; cache_warm_enabled() { [[ -f '$S/warm-on' ]]; }; cache_enabled() { return 0; }
+        cache_warm() { shift; echo \"\${*:-the home page and the sitemap}\" >> '$ASK'; sleep \"\${SLOW:-0}\"; }
+        $1" 2>&1 < /dev/null
+}
+printf '#!/bin/bash\necho "$*" >> "%s"\n' "$S/started" > "$S/cipi"; chmod +x "$S/cipi"
+touch "$S/warm-on"; : > "$ASK"; : > "$S/started"
+qh "CIPI_BIN='$S/cipi'; cache_warm_later shop /a/ /b/; cache_warm_later shop /b/ /c/ /a/" >/dev/null; sleep 0.3
+[[ "$(paste -sd' ' "$Q/shop")" == "/a/ /b/ /c/" && "$(sort -u "$S/started")" == "cache shop warm queue" ]] && pass "two purges that name the same pages: each waits once" || fail "queue: $(cat "$Q/shop") / $(cat "$S/started")"
+[[ "$(stat -c %a "$Q")" == 700 ]] && pass "the queue is root's" || fail "mode $(stat -c %a "$Q")"
+qh "cache_warm_drain shop" >/dev/null; [[ "$(cat "$ASK")" == "/a/ /b/ /c/" && ! -e "$Q/shop" ]] && pass "the warmer empties it" || fail "drain: $(cat "$ASK")"
+: > "$ASK"; : > "$S/started"
+qh "CIPI_BIN='$S/cipi'; echo /a/ > '$Q/shop'; ( SLOW=1.2 cache_warm_drain shop ) & sleep 0.5; cache_warm_later shop /late/; cache_warm_drain shop; wait" >/dev/null
+[[ "$(paste -sd' ' "$ASK")" == "/a/ /late/" && ! -s "$S/started" ]] && pass "one at work: a purge adds to its queue and starts no other, and a second one has nothing to do" || fail "one warmer: $(cat "$ASK") / $(cat "$S/started")"
+: > "$ASK"; qh "CIPI_BIN='$S/cipi'; cache_warm_later shop /a/; cache_warm_later shop; cache_warm_later shop /b/; cache_warm_drain shop" >/dev/null
+[[ "$(cat "$ASK")" == "the home page and the sitemap" ]] && pass "every page purged: the ones that waited go with it" || fail "everything: $(cat "$ASK")"
+qh "CIPI_BIN='$S/cipi'; cache_warm_later shop \$(seq -f '/p%g/' 1 500)" >/dev/null; [[ "$(wc -l < "$Q/shop")" == 4 ]] && pass "no more wait than the app's --max" || fail "max: $(wc -l < "$Q/shop")"
+: > "$ASK"; rm -f "$S/warm-on"; qh "cache_warm_drain shop" >/dev/null; [[ ! -s "$ASK" && ! -e "$Q/shop" ]] && pass "warming turned off meanwhile: the queue is dropped" || fail "off: $(cat "$ASK")"
+[[ "$(qh "cache_warm_targets /x/ /x/ '/y/*' '/y/page/*' '/y/feed/*' '/map*' 'https://b.test/z/*' 'https://b.test/z/page/*' https://b.test /cipi-cache-check/ /cipi-cache-check-abcdefgh/" | paste -sd' ')" == "/x/ /y/ https://b.test/z/ https://b.test/" ]] && pass "what is asked for: exact pages, the start of a section; not feeds, pagination, /map*, nor the page the plugins check the connection with" || fail "targets: $(qh "cache_warm_targets /x/ /x/ '/y/*' '/y/page/*' '/y/feed/*' '/map*' 'https://b.test/z/*'")"
+# The helper has vault.sh and cache.sh and nothing else of Cipi's: not common.sh.
+rm -rf "$Q"; : > "$S/started"
+o=$(bash -c "set -u; CIPI_LIB='$LIB' CIPI_CONFIG='$S/cfg' CACHE_WARM_QUEUE_DIR='$Q' CIPI_BIN='$S/cipi'; vault_read() { cat '$S/cfg/apps.json'; }; app_get() { vault_read apps.json | jq -r --arg a \"\$1\" --arg k \"\$2\" '.[\$a][\$k] // empty'; }; systemd-run() { return 1; }; source '$LIB/cache.sh'; cache_warm_after_purge shop /a/ '/b/*'" 2>&1); sleep 0.3
+[[ -z "$o" && "$(paste -sd' ' "$Q/shop")" == "/a/ /b/" && "$(cat "$S/started")" == "cache shop warm queue" ]] && pass "from the helper, with only the libraries it loads: the pages wait, and a warmer starts" || fail "helper libs: $o / $(cat "$Q/shop" "$S/started")"
+printf '#!/bin/bash\necho "$*" >> "%s"\n' "$S/curl.args" > "$S/curl"; chmod +x "$S/curl"
+qh "PATH='$S':\$PATH; _cache_warm_curl shop https://b.test/z/" >/dev/null; grep -qF -- "--resolve b.test:${PN}:127.0.0.1 http://b.test:${PN}/z/" "$S/curl.args" && pass "a site of a WordPress network is asked for by its own name — on this server, never another" || fail "url: $(cat "$S/curl.args")"
+
 grep -q 'params|param)         _cache_params_cmd' "${LIB}/cache.sh" && grep -q 'warm)                 _cache_warm_cmd' "${LIB}/cache.sh" && pass "cipi cache <app> params and warm are commands" || fail "dispatch"
 grep -q 'params: \$params, params_max: \$pmmax, warm: \$warm, warm_max: \$warmmax' "${LIB}/cache.sh" && grep -q 'params: \$params, params_max: \$pmmax, warm: \$warm,$' "${LIB}/cache.sh" && pass "cipi cache <app> --json and what the app's own user reads carry params and warm" || fail "status json"
 grep -q '_help_cmd "cipi cache <app> params"' "${ROOT}/cipi" && grep -q '_help_cmd "cipi cache <app> warm on"' "${ROOT}/cipi" && pass "help" || fail "help"
-grep -q 'cache "\$app" warm now --quiet' "${LIB}/cache.sh" && pass "in the background the warming is a unit of its own: whoever emptied the cache does not wait" || fail "later"
+[[ "$(grep -c 'cache "\$app" warm queue' "${LIB}/cache.sh")" == 2 ]] && grep -q 'queue) cache_warm_drain "\$app"' "${LIB}/cache.sh" && pass "in the background the warming is a unit of its own: whoever emptied the cache does not wait" || fail "later"
 
 echo ""
 echo "Result: ${PASS} passed, ${FAIL} failed"

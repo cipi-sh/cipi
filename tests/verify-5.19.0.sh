@@ -35,6 +35,8 @@ done
 
 echo "--- backup configure: flags, the bucket reached first"
 B="${TMP}/bk"; mkdir -p "$B/bin" "$B/cfg" "$B/log" "$B/aws" "$B/local"
+# The panel with its access commands on (off since 6.1.0: tests/verify-panel-access.sh).
+echo on > "$B/cfg/panel-access"
 # aws as a stand-in: the bucket "nope" refuses; what it was given is logged (never printed).
 cat > "$B/bin/aws" <<'STUB'
 #!/bin/bash

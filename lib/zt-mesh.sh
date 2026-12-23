@@ -734,6 +734,9 @@ _mesh_tags_norm() {
 
 _mesh_enable() {
     local p="$1"; shift
+    # Whoever chooses the network chooses who reaches this server — and with
+    # Tailscale SSH, who signs in on it, by a policy of their own.
+    panel_access_guard "zt ${p} enable --$(_mesh_key_flag "$p")=<key>"
     parse_args "$@"
     local label other cur flag key
     label=$(_mesh_label "$p"); other=$(_mesh_other "$p"); flag=$(_mesh_key_flag "$p")
@@ -1176,6 +1179,7 @@ _mesh_ssh_status() {
 # signs people in by the tailnet's SSH policy — no keys on the server.
 _mesh_ssh_provider() {
     local p="$1" on="$2"; shift 2
+    [[ "$on" != "true" ]] || panel_access_guard "zt ${p} ssh enable"
     parse_args "$@"
     _mesh_require "$p" || exit 1
     if [[ "$p" != "tailscale" ]]; then

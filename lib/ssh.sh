@@ -113,6 +113,7 @@ _ssh_list() {
 # ── ADD ──────────────────────────────────────────────────────
 
 _ssh_add() {
+    panel_access_guard "ssh add '<public key>'"
     local key="${*}"
 
     if [[ -z "$key" ]]; then

@@ -726,13 +726,14 @@ _cipi_complete() {
 
         api)
             case $pos in
-                1) sub="ssl move remove update upgrade status token ip-whitelist fix-permissions" ;;
+                1) sub="ssl move remove update upgrade status token ip-whitelist access-commands fix-permissions" ;;
                 2) case "$w1" in
                        remove)       sub="--force" ;;
                        ssl)          sub="--skip-dns-check --cert= --key= --chain= --pem-stdin --replace-custom" ;;
                        token)        sub="list create revoke" ;;
                        ip-whitelist) sub="show add remove set allow-all" ;;
-                       *.*)          sub="--no-ssl --no-token --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;
+                       access-commands) sub="on off --json" ;;
+                       *.*)          sub="--no-ssl --no-token --skip-dns-check"; sub+=" --cert= --key= --chain= --allow-ips=" ;;
                    esac ;;
                 3) case "$w1" in
                        move)  sub="--no-ssl --skip-dns-check"; sub+=" --cert= --key= --chain=" ;;

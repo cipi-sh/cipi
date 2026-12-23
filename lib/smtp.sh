@@ -150,8 +150,19 @@ _smtp_bool_flag() {
     esac
 }
 
+# The channels in place hear of the change first (lib/notifications.sh).
+_smtp_before_change() {
+    declare -f _notify_before_change >/dev/null 2>&1 || return 0
+    _notify_before_change "$1"
+}
+
 _smtp_save_config() {
     local host="$1" port="$2" user="$3" pass="$4" from="$5" to="$6" tls="$7" enabled="$8" ev="null"
+    if [[ -f "$SMTP_CFG" ]]; then
+        _smtp_before_change "Email notifications were changed: ${host}:${port}, to ${to}, ${enabled}"
+    else
+        _smtp_before_change "Email notifications were set up: ${host}:${port}, to ${to}"
+    fi
     # What the channel takes (cipi notification events) is kept across a reconfigure.
     [[ -f "$SMTP_CFG" ]] && ev=$(vault_read smtp.json 2>/dev/null | jq -c '.events // null' 2>/dev/null)
     [[ -n "$ev" ]] || ev="null"
@@ -301,6 +312,7 @@ _smtp_send() {
 
 _smtp_disable() {
     if [[ -f "$SMTP_CFG" ]]; then
+        _smtp_before_change "Email notifications were turned off"
         vault_read smtp.json | jq '.enabled = false' | vault_write smtp.json
         success "Email notifications disabled"
     else
@@ -310,6 +322,7 @@ _smtp_disable() {
 
 _smtp_enable() {
     if [[ -f "$SMTP_CFG" ]]; then
+        _smtp_before_change "Email notifications were turned on"
         vault_read smtp.json | jq '.enabled = true' | vault_write smtp.json
         success "Email notifications enabled"
     else
@@ -335,6 +348,7 @@ _smtp_delete() {
     if ! _cipi_path_writable /etc; then
         _cipi_remount_rw /etc || _cipi_remount_rw / || true
     fi
+    [[ ! -f "$SMTP_CFG" ]] || _smtp_before_change "Email notifications were removed"
     rm -f "$SMTP_CFG" "$SMTP_RC" "$SMTP_RC_LEGACY"
     log_action "SMTP DELETED"
     success "SMTP config removed"

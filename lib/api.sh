@@ -365,10 +365,40 @@ _api_token_select_abilities() {
     echo "${out[*]}"
 }
 
+# The addresses the API answers, for a first install: --allow-ips=, or asked at
+# a terminal. Never guessed — the address of whoever installs is often not the
+# one of the panel that will call, and it changes. Nothing said: everyone, as
+# before. Comes back empty for that, else a comma-separated list, checked.
+_api_setup_allow_ips() {   # <variable>
+    local __var="$1" given="" e hint
+    local -a list=() out=()
+    if [[ -n "${ARG_allow_ips+x}" ]]; then
+        given="${ARG_allow_ips}"
+        [[ -n "$given" && "$given" != "true" ]] || { error "--allow-ips takes addresses: --allow-ips=203.0.113.7,10.0.0.0/8 (or --allow-ips='*' for everyone)"; return 1; }
+    elif [[ -t 0 && ! -f "${CIPI_API_IP_WHITELIST}" ]]; then
+        echo ""
+        echo -e "${BOLD}Who may call the API?${NC}"
+        echo -e "  ${DIM}The address of each server or office that calls it: the one with the GUI, CI, yours.${NC}"
+        hint=$(_api_ipwl_public_ip_hint)
+        [[ -z "$hint" ]] || echo -e "  ${DIM}A GUI on this server calls from ${hint}.${NC}"
+        echo -e "  ${DIM}Changed at any time: cipi api ip-whitelist${NC}"
+        read_input "IP addresses or CIDR, separated by commas (* = everyone)" "*" given
+    fi
+    IFS=', ' read -r -a list <<< "$given"
+    for e in "${list[@]}"; do
+        [[ -n "$e" ]] || continue
+        _api_ipwl_valid_entry "$e" || { error "Not an IP address or a CIDR: ${e}"; return 1; }
+        [[ "$e" == '*' ]] && { printf -v "$__var" '%s' ""; [[ ! -f "${CIPI_API_IP_WHITELIST}" ]] || printf -v "$__var" '%s' '*'; return 0; }
+        out+=("$e")
+    done
+    printf -v "$__var" '%s' "$(IFS=,; echo "${out[*]}")"
+}
+
 # ── API SETUP (cipi api [domain]) ──────────────────────────────
 
 # cipi api <domain> [--no-ssl] [--no-token] [--skip-dns-check]
 #                  [--cert=<file> --key=<file> [--chain=<file>] | --pem-stdin]
+#                  [--allow-ips=<ip|cidr>,…]
 # From nothing to a working API in one command: the DNS check first (a name
 # that does not point here stops it before anything is installed), the
 # install, the certificate, then a token offered on a terminal. Each piece
@@ -376,9 +406,9 @@ _api_token_select_abilities() {
 api_setup() {
     local domain="${1:-}"
     shift || true
-    unset ARG_no_ssl ARG_no_token ARG_skip_dns_check ARG_cert ARG_key ARG_chain ARG_pem_stdin
+    unset ARG_no_ssl ARG_no_token ARG_skip_dns_check ARG_cert ARG_key ARG_chain ARG_pem_stdin ARG_allow_ips
     parse_args "$@"
-    [[ -z "$domain" || "$domain" == --* ]] && { error "Usage: cipi api <domain> [--no-ssl] [--no-token] [--skip-dns-check] [--cert=<file> --key=<file> [--chain=<file>] | --pem-stdin]"; exit 1; }
+    [[ -z "$domain" || "$domain" == --* ]] && { error "Usage: cipi api <domain> [--allow-ips=<ip|cidr>,…] [--no-ssl] [--no-token] [--skip-dns-check] [--cert=<file> --key=<file> [--chain=<file>] | --pem-stdin]"; exit 1; }
     validate_domain "$domain" || { error "Invalid domain '${domain}'"; exit 1; }
 
     # Re-running setup on another domain used to rewrite the vhost without its
@@ -394,6 +424,9 @@ api_setup() {
     # The certificate is requested at the end of this command: a name that
     # does not point here yet stops it now, with nothing installed.
     [[ "${ARG_no_ssl:-}" == "true" ]] || panel_dns_check "$domain" || exit 1
+    # Asked before anything is installed too: a typo stops it here.
+    local _API_SETUP=true allow_ips=""
+    _api_setup_allow_ips allow_ips || exit 1
 
     echo ""; info "Configuring Cipi API at ${domain}..."; echo ""
 
@@ -407,8 +440,14 @@ api_setup() {
     _panel_sudoers_ensure
     success "Sudoers whitelist for www-data ready"
 
-    # Default API IP whitelist (* = allow all) — readable by www-data
-    _api_ipwl_ensure_file
+    # Who may call the API: what was asked, else everyone (*) — readable by www-data
+    if [[ -n "$allow_ips" ]]; then
+        local -a allow_list=(); IFS=',' read -r -a allow_list <<< "$allow_ips"
+        _api_ipwl_write "${allow_list[@]}" || exit 1
+        log_action "API IP WHITELIST SET: ${allow_ips}"
+    else
+        _api_ipwl_ensure_file
+    fi
     success "API IP whitelist ready (${CIPI_API_IP_WHITELIST})"
 
     # Ensure Laravel API app exists
@@ -474,6 +513,12 @@ api_setup() {
     echo -e "  API:        ${CYAN}${scheme}://${domain}/api${NC}"
     echo -e "  Docs:       ${CYAN}${scheme}://${domain}/docs${NC}"
     echo -e "  MCP:        ${CYAN}${scheme}://${domain}/mcp${NC}"
+    if _api_ipwl_is_allow_all; then
+        echo -e "  Callers:    ${YELLOW}any address, with a token${NC}  ${DIM}(cipi api ip-whitelist set --ips=…)${NC}"
+    else
+        echo -e "  Callers:    ${CYAN}$(_api_ipwl_entries | paste -sd' ' -)${NC}  ${DIM}(cipi api ip-whitelist)${NC}"
+    fi
+    _api_access_line
     if [[ "$ssl_ok" != "true" ]]; then
         echo ""
         if [[ "${ARG_no_ssl:-}" == "true" ]]; then
@@ -910,13 +955,17 @@ POOL
 }
 
 _api_create_nginx_vhost() {
-    local domain="$1"
+    local domain="$1" tun="" https=""
+    if panel_on_cf_tunnel api "$domain"; then
+        tun=$'\n'"$(panel_tunnel_block)"
+        https=$'\n        fastcgi_param HTTPS $cipi_https if_not_empty;'
+    fi
     cat > /etc/nginx/sites-available/cipi-api <<EOF
 server {
     listen 80;
     listen [::]:80;
     server_name ${domain};
-    root ${CIPI_API_ROOT}/public;
+    root ${CIPI_API_ROOT}/public;${tun}
     index index.php;
     access_log /var/log/nginx/cipi-api-access.log;
     error_log /var/log/nginx/cipi-api-error.log;
@@ -943,7 +992,7 @@ server {
     }
     location ~ \.php$ {
         fastcgi_pass unix:/run/php/cipi-api.sock;
-        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;${https}
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
         fastcgi_read_timeout 300;
@@ -1178,6 +1227,7 @@ api_status() {
         queue_status="${RED}stopped${NC}"
     fi
     echo -e "  Queue:      ${queue_status}"
+    _api_access_line
 
     _api_show_versions
 
@@ -1203,8 +1253,9 @@ _api_show_fpm_summary() {
         --resolve "${domain}:443:127.0.0.1" \
         --resolve "${domain}:80:127.0.0.1" \
         "https://${domain}/cipi-api-fpm-status" 2>/dev/null) || status=""
+    # The header: on the Cloudflare tunnel :80 answers what came through it only.
     [[ -z "$status" ]] && status=$(_api_timeout 5 curl -s --max-time 4 \
-        --resolve "${domain}:80:127.0.0.1" \
+        -H 'CF-Ray: cipi' --resolve "${domain}:80:127.0.0.1" \
         "http://${domain}/cipi-api-fpm-status" 2>/dev/null) || true
     if [[ -n "$status" ]] && echo "$status" | grep -q '^pool:'; then
         active=$(echo "$status" | awk -F: '/^active processes:/   {gsub(/ /,"",$2); print $2}')
@@ -1264,7 +1315,9 @@ _api_ssl_issue() {
         --register-unsafely-without-email \
         --redirect 2>&1 | certbot_output_filter; then
         [[ "$own" == true ]] && panel_custom_cert_after api 0
-        nginx -t 2>&1 && systemctl reload nginx 2>/dev/null || true
+        # On the tunnel, certbot's redirect on :80 would send it round in circles.
+        if panel_on_cf_tunnel api "$domain"; then panel_vhost_sync api || true
+        else nginx -t 2>&1 && systemctl reload nginx 2>/dev/null || true; fi
         log_action "API SSL INSTALLED: $domain"
         cipi_notify \
             "Cipi API SSL installed: ${domain} on $(hostname)" \
@@ -1305,6 +1358,17 @@ _api_set_app_url() {
     panel_env_set "$envf" APP_URL "https://${1}" || true
 }
 
+# The tunnel's route, DNS record and Access application are tied to the domain
+# the API has now: with 80/443 closed, a move would have left it unreachable.
+_api_require_off_tunnel() {   # [move]
+    local zd; zd=$(vault_read zt.json 2>/dev/null | jq -r '.api.domain // empty' 2>/dev/null) || zd=""
+    [[ -z "$zd" ]] && return 0
+    error "The API (${zd}) is routed through Cloudflare Zero Trust"
+    echo -e "  ${DIM}First: cipi zt hostname remove --api${NC}"
+    [[ "${1:-}" == move ]] && echo -e "  ${DIM}After the move: cipi zt hostname add --api (and cipi zt access enable --api)${NC}"
+    return 1
+}
+
 # Same app, tokens, database and IP whitelist on a new domain. The old
 # certificate is deleted and one is issued for the new domain (--no-ssl skips
 # it), since a vhost rewritten from scratch no longer carries certbot's lines.
@@ -1322,6 +1386,7 @@ api_move() {
     old=$(panel_domain api) || old=""
     [[ "$new" == "$old" ]] && { info "The API is already at ${new}"; return 0; }
     panel_domain_check "$new" api || exit 1
+    _api_require_off_tunnel move || exit 1
     # The new name must already point here, or the move ends on http://
     # with the old certificate gone. --no-ssl is a move staged on purpose.
     [[ "${ARG_no_ssl:-}" == "true" ]] || panel_dns_check "$new" || exit 1
@@ -1414,6 +1479,8 @@ api_remove() {
         info "API is not installed — nothing to remove"
         return 0
     fi
+
+    _api_require_off_tunnel || exit 1
 
     local domain
     domain=$(panel_domain api) || domain=""
@@ -1739,7 +1806,14 @@ _api_ipwl_is_allow_all() {
 # the directory cannot be written; the callers exit on it.
 _api_ipwl_write() {
     local -a entries=("$@")
-    local dir tmp err
+    local dir tmp err was now
+    was=$(_api_ipwl_entries | sort -u); [[ -n "$was" ]] || was='*'
+    now=$(printf '%s\n' "${entries[@]:-*}" | sort -u)
+    # The panel may shorten the list; an address let in is one of the commands
+    # that give access — whoever holds a token would let their own in.
+    if _api_ipwl_widens "$was" "$now"; then
+        panel_access_guard "api ip-whitelist add <ip|cidr>"
+    fi
     dir=$(dirname "${CIPI_API_IP_WHITELIST}")
     _api_ipwl_ensure_writable || return 1
     tmp=$(mktemp "${dir}/.api-ip-whitelist.XXXXXX" 2>/dev/null) \
@@ -1762,7 +1836,31 @@ _api_ipwl_write() {
         _api_ipwl_ro_error "${err:-rename failed}"
         return 1
     fi
+    # Not while the API is being installed: it has its own notification.
+    if [[ "$was" != "$now" && "${_API_SETUP:-}" != true ]]; then
+        cipi_notify \
+            "Who may call the API changed on $(hostname)" \
+            "The API's IP whitelist was changed (cipi api ip-whitelist, by $(notify_actor)).\n\nServer: $(hostname)\nNow: $(_api_ipwl_said "$now")\nIt was: $(_api_ipwl_said "$was")\nTime: $(notify_now)" \
+            api_access || true
+    fi
 }
+
+# An address the list did not let in, or everyone. An address inside a network
+# of the list is not new: the API adds its caller's own to every list it is
+# sent, so that nobody locks themselves out.
+_api_ipwl_widens() {   # <the list before> <the list after>, one entry per line
+    grep -qxF '*' <<< "$1" && return 1
+    grep -qxF '*' <<< "$2" && return 0
+    local new
+    new=$(grep -vxFf <(printf '%s\n' "$1") <<< "$2" || true)
+    [[ -n "$new" ]] || return 1
+    ! python3 - "$1" "$new" 2>/dev/null <<'PY_NETS'
+import ipaddress, sys
+was, new = ([ipaddress.ip_network(e, strict=False) for e in a.split()] for a in sys.argv[1:3])
+sys.exit(0 if all(any(n.version == w.version and n.subnet_of(w) for w in was) for n in new) else 1)
+PY_NETS
+}
+_api_ipwl_said() { grep -qxF '*' <<< "$1" && printf 'everyone (*)' || printf '%s' "$(paste -sd' ' - <<< "$1")"; }
 
 _api_ipwl_public_ip_hint() {
     local ip=""
@@ -2067,6 +2165,100 @@ _api_ip_whitelist_command() {
     esac
 }
 
+# ── ACCESS COMMANDS (cipi api access-commands) ─────────────────
+# What the panel — the API, and the GUI of this server — may do to the server
+# itself (cipi-sh/gui#50). Changed from a shell of the server only.
+
+_api_access_line() {
+    if ! panel_access_on; then
+        echo -e "  Access:     ${GREEN}commands that give access to the server are off for the panel${NC}  ${DIM}(cipi api access-commands)${NC}"
+    else
+        echo -e "  Access:     ${YELLOW}the panel may give access to this server${NC}  ${DIM}(cipi api access-commands off)${NC}"
+    fi
+}
+
+_api_access_json() {
+    local state=off chosen=true
+    cipi_panel_access_on && state=on
+    cipi_panel_access_kept && chosen=false
+    { _cipi_access_commands
+      printf '%s\n' 'backup configure --bucket=*' 'backup sftp add *' 'backup sftp edit *' 'backup sftp remove *' \
+          'self-update policy --verify=off' 'self-update policy --delay=<shorter>' 'api ip-whitelist add *'
+    } | jq -R . | jq -s --arg s "$state" --argjson c "$chosen" '{access_commands: $s, enabled: ($s == "on"), chosen: $c, commands: .}'
+}
+
+_api_access_command() {
+    local to="${1:-status}"; shift || true
+    if [[ "$to" == --* ]]; then set -- "$to" "$@"; to=status; fi
+    unset ARG_json ARG_yes
+    parse_args "$@"
+    _panel_access_lib || { error "cipi-api-sudoers.sh is missing — run: cipi self-update"; exit 1; }
+    case "$to" in
+        status|show)
+            if [[ "${ARG_json:-}" == true ]]; then _api_access_json; return 0; fi
+            echo ""
+            echo -e "${BOLD}Commands that give access to the server, from the panel${NC}"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            if ! _cipi_panel_installed; then
+                echo -e "  ${DIM}No panel on this server. The next one starts with them off.${NC}\n"
+                return 0
+            fi
+            if ! cipi_panel_access_on; then
+                echo -e "  ${GREEN}●${NC} ${BOLD}Off${NC} — a stolen session or token of the panel cannot make itself a way into the server."
+            elif cipi_panel_access_kept; then
+                echo -e "  ${YELLOW}●${NC} ${BOLD}On${NC} — left as it was by the update; nobody has chosen it yet."
+            else
+                echo -e "  ${YELLOW}●${NC} ${BOLD}On${NC} — whoever takes over the panel, or a token with those abilities, can take the server."
+            fi
+            echo ""
+            echo "  SSH keys of the cipi user (cipi ssh add)"
+            echo "  Apps sent to another server, its key trusted here (cipi sync push, trust)"
+            echo "  A mesh network joined, Tailscale SSH turned on (cipi zt tailscale, netbird)"
+            echo "  Backup destinations changed, the backup key shown (cipi backup destination, key show)"
+            echo "  Updates made less strict (cipi self-update policy), an address let into the API (cipi api ip-whitelist)"
+            echo ""
+            echo -e "  ${DIM}Always there from a shell of this server. Change: sudo cipi api access-commands on|off${NC}"
+            echo ""
+            ;;
+        on|off)
+            [[ "${SUDO_USER:-}" != "www-data" ]] || { error "Changed from a shell of the server, never from the panel: sudo cipi api access-commands ${to}"; exit 1; }
+            _cipi_panel_installed || { error "No panel on this server (cipi api <domain>, cipi gui <domain>)"; exit 1; }
+            local was=off; cipi_panel_access_on && was=on
+            if [[ "$was" == "$to" ]] && ! cipi_panel_access_kept; then
+                success "Already ${to}"; return 0
+            fi
+            if [[ "$to" == on && "$was" == off && "${ARG_yes:-}" != true ]]; then
+                [[ -t 0 ]] || { error "This lets the panel give access to the server: --yes to go ahead"; exit 1; }
+                echo -e "  ${DIM}Whoever takes over the panel, or a token with those abilities, could then add an SSH key of their own.${NC}"
+                confirm "Let the panel run the commands that give access to this server?" || { info "Nothing changed"; return 0; }
+            fi
+            panel_access_write "$to" || { error "Could not write $(cipi_panel_access_file) — nothing changed"; exit 1; }
+            # The whitelist is the lock: a refusal of visudo is not a success.
+            if ! write_cipi_api_sudoers; then
+                error "The panel's sudoers could not be rewritten (above). The commands refuse the panel while this is off, whatever the sudoers say."
+                exit 1
+            fi
+            log_action "PANEL ACCESS COMMANDS: ${was} → ${to}"
+            # Chosen now: `cipi status` reads yesterday's list of what waits.
+            local waiting="${PENDING_CACHE:-/var/lib/cipi/pending.cache}"
+            [[ ! -f "$waiting" ]] || sed -i '/^[a-z]*\tpanel-access\t/d' "$waiting" 2>/dev/null || true
+            if [[ "$was" != "$to" ]]; then
+                cipi_notify \
+                    "The panel $([[ "$to" == on ]] && echo may || echo "may no longer") give access to $(hostname)" \
+                    "The commands that give access to the server (SSH keys, apps sent to another server, a mesh network, backup destinations) were turned ${to} for the panel (cipi api access-commands, by $(notify_actor)).\n\nServer: $(hostname)\nTime: $(notify_now)" \
+                    api_access || true
+            fi
+            if [[ "$to" == on ]]; then
+                success "On: the panel may run the commands that give access to this server"
+            else
+                success "Off: the panel can no longer give access to this server"
+                echo -e "  ${DIM}What the panel already did stays: check cipi ssh list, cipi backup status and cipi zt status.${NC}"
+            fi
+            ;;
+        *) error "Usage: cipi api access-commands [on [--yes] | off | --json]"; exit 1 ;;
+    esac
+}
+
 # ── ROUTER ─────────────────────────────────────────────────────
 
 api_fix_permissions() {
@@ -2086,7 +2278,7 @@ api_command() {
             local sug=""
             if ! panel_domain api >/dev/null 2>&1; then sug=$(server_domain_host api); fi
             if [[ -z "$sug" ]]; then
-                error "Usage: cipi api <domain> [--no-ssl] [--no-token] [--skip-dns-check]"
+                error "Usage: cipi api <domain> [--allow-ips=<ip|cidr>,…] [--no-ssl] [--no-token] [--skip-dns-check]"
                 [[ -n "$(panel_domain api 2>/dev/null || true)" ]] || echo -e "  ${DIM}With a server domain (cipi server domain set *.example.com) the name is suggested: api.<domain>${NC}"
                 exit 1
             fi
@@ -2107,11 +2299,12 @@ api_command() {
         fix-permissions|fixperms) api_fix_permissions ;;
         token)   _api_token_command "$@" ;;
         ip-whitelist|ipwhitelist|whitelist) _api_ip_whitelist_command "$@" ;;
+        access-commands|access) _api_access_command "$@" ;;
         *)
             if validate_domain "$sub" 2>/dev/null; then
                 api_setup "$sub" "$@"
             else
-                error "Unknown: $sub"; echo "Use: <domain> [--no-ssl --no-token --skip-dns-check] | ssl | move <domain> | remove | update | upgrade | status | fix-permissions | token list|create|revoke | ip-whitelist"; exit 1
+                error "Unknown: $sub"; echo "Use: <domain> [--no-ssl --no-token --skip-dns-check] | ssl | move <domain> | remove | update | upgrade | status | fix-permissions | token list|create|revoke | ip-whitelist | access-commands"; exit 1
             fi ;;
     esac
 }

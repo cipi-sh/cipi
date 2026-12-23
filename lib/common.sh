@@ -238,6 +238,83 @@ app_on_cf_tunnel() {
     vault_read zt.json 2>/dev/null | jq -e --arg a "$1" '.hostnames[$a] != null' >/dev/null 2>&1
 }
 
+# The same for the panel and the API (cipi zt hostname add --gui, --api), at
+# this domain: one that has moved since is not on the tunnel.
+panel_on_cf_tunnel() {   # <gui|api> <domain>
+    vault_read zt.json 2>/dev/null | jq -e --arg p "$1" --arg d "$2" '$d != "" and .[$p].domain == $d' >/dev/null 2>&1
+}
+
+# Who the visitor is, for a vhost that is on the tunnel. Its requests come from
+# cloudflared on this server, and nginx believes CF-Connecting-IP from
+# Cloudflare's own addresses only (conf.d/cipi-cloudflare-realip.conf): the
+# visitor was 127.0.0.1 for the logs, the shield's limits and IP rules, the
+# API's whitelist, the sign-in limits — and for what answers 127.0.0.1 alone.
+# The file (lib/zt.sh writes it, with the ranges, every night) adds 127.0.0.1,
+# and only the vhosts on the tunnel read it: any process of the server can
+# claim an address there, so nobody else has to believe it. A mask, not a
+# name: nginx starts without the file, and would not without a named one.
+tunnel_realip_line() {
+    echo "    # On the Cloudflare tunnel (cipi zt hostname add): who the visitor is."
+    echo "    include /etc/nginx/cipi-tunnel-realip*.conf;"
+}
+
+# What the vhost of the panel or of the API has while it is on the tunnel.
+# cloudflared asks on :80, from this server, for what a visitor asked
+# Cloudflare over HTTPS: a redirect to https:// came back as the same request,
+# without end, and PHP took the page for an http:// one. A request that comes
+# through Cloudflare (CF-Ray) is an HTTPS one unless Cloudflare says that the
+# visitor asked over http:// (CF-Visitor): that one is sent to HTTPS, and so is
+# who comes around Cloudflare. Not X-Forwarded-Proto: Cloudflare has documented
+# it as the visitor's scheme and as its own towards the server, and with the
+# second the loop would be back.
+panel_tunnel_block() {
+    tunnel_realip_line
+    cat <<'EOF'
+    set $cipi_https $https;
+    set $cipi_scheme $scheme;
+    if ($http_cf_ray) {
+        set $cipi_https on;
+        set $cipi_scheme https;
+    }
+    if ($http_cf_visitor ~* scheme[^a-z]*http[^s]) {
+        set $cipi_https $https;
+        set $cipi_scheme $scheme;
+    }
+    if ($cipi_https = "") {
+        return 301 https://$host$request_uri;
+    }
+EOF
+}
+
+# How its :80 answers: `plain` on the tunnel (the block above decides),
+# `redirect` otherwise. For nginx_vhost_apply_tls.
+panel_tls_mode() { if panel_on_cf_tunnel "$1" "$2"; then echo plain; else echo redirect; fi; }   # <gui|api> <domain>
+
+# The vhost of the panel or of the API, written again for the way it is
+# reached now — on the tunnel or not — with the certificate it is served with.
+# Status 1: nginx refused it, and the vhost is as it was.
+panel_vhost_sync() {   # <gui|api>
+    local p="$1" vh="/etc/nginx/sites-available/cipi-$1" domain cert key saved rc=0
+    domain=$(panel_domain "$p") || return 0
+    [[ -f "$vh" && ! -L "$vh" ]] || return 0
+    # shellcheck source=/dev/null
+    declare -f "_${p}_create_nginx_vhost" >/dev/null 2>&1 || source "${CIPI_LIB}/${p}.sh"
+    cert=$(awk '$1 == "ssl_certificate" { sub(/;$/, "", $2); print $2; exit }' "$vh")
+    key=$(awk '$1 == "ssl_certificate_key" { sub(/;$/, "", $2); print $2; exit }' "$vh")
+    saved=$(mktemp) || return 1
+    cp -p "$vh" "$saved" || { rm -f "$saved"; return 1; }
+    "_${p}_create_nginx_vhost" "$domain" || rc=1
+    if [[ $rc -eq 0 && -n "$cert" && -n "$key" ]]; then
+        nginx_ensure_ssl_snippet && nginx_vhost_apply_tls "$vh" "$cert" "$key" "$(panel_tls_mode "$p" "$domain")" || rc=1
+    fi
+    if [[ $rc -ne 0 ]] || ! reload_nginx; then
+        cp -p "$saved" "$vh"; rm -f "$saved"
+        reload_nginx || true
+        return 1
+    fi
+    rm -f "$saved"
+}
+
 # Names a certificate holds (DNS SANs), one per line.
 cert_file_names() {
     openssl x509 -in "$1" -noout -text 2>/dev/null \
@@ -1923,7 +2000,47 @@ _panel_sudoers_ensure() {
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/cipi-api-sudoers.sh"
     fi
+    # A panel that is being installed starts with the access commands off; with
+    # the last one gone the choice goes too: the next starts off again (6.1.0).
+    if _cipi_panel_installed; then
+        [[ -e "$(cipi_panel_access_file)" ]] || panel_access_write off || true
+    else
+        rm -f "$(cipi_panel_access_file)" 2>/dev/null || true
+    fi
     ensure_cipi_api_sudoers || true
+}
+
+# ── Commands that give access to the server, from the panel ──
+#
+# `cipi api access-commands` (6.1.0, cipi-sh/gui#50). Off: the sudoers of the
+# panel do not have them, and the commands themselves refuse www-data — the
+# second line, for the ones that share a line of the whitelist with something
+# harmless, and for a whitelist left as it was by a refusal of visudo.
+_panel_access_lib() {
+    declare -f cipi_panel_access_on >/dev/null 2>&1 && return 0
+    [[ -f "${CIPI_LIB}/cipi-api-sudoers.sh" ]] || return 1
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/cipi-api-sudoers.sh"
+}
+panel_access_on() { _panel_access_lib && cipi_panel_access_on; }
+
+# First line of a command that gives access: nothing from a shell or a cron of
+# the server; from the panel, the end of the command while they are off. The
+# API knows the refusal by "access-commands" in it.
+panel_access_guard() {   # <the command as one types it on the server>
+    [[ "${SUDO_USER:-}" == "www-data" ]] || return 0
+    panel_access_on && return 0
+    error "Not from the panel: this gives access to the server, and those commands are off for the panel (cipi api access-commands)"
+    echo "  On the server: sudo cipi ${1}" >&2
+    log_action "PANEL ACCESS REFUSED: ${1}"
+    exit 1
+}
+
+# Who did it, for a notification: the panel, or the user of the shell.
+notify_actor() {
+    local by="${SUDO_USER:-root}"
+    [[ "$by" == "www-data" ]] && by="the panel"
+    printf '%s' "$by"
 }
 
 # Panel API (/opt/cipi/api): SQLite, Laravel logs, and bootstrap cache must be

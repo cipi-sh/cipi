@@ -6,6 +6,8 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+## [6.1.0] — 2026-12-23
+
 **What the panel may do to the server itself is now yours to decide** (cipi-sh/gui#50, proposed by [donniewr](https://github.com/donniewr)). The panel can add an SSH key to the `cipi` user, send an app to another server, join a mesh network, change where backups go: each of them is a way into the server that stays after the panel is closed. A stolen session, or a token with those abilities, was enough. `cipi api access-commands` turns them off for the panel. They are off on a panel you install from now on.
 
 ### Added

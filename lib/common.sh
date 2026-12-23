@@ -1923,7 +1923,47 @@ _panel_sudoers_ensure() {
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/cipi-api-sudoers.sh"
     fi
+    # A panel that is being installed starts with the access commands off; with
+    # the last one gone the choice goes too: the next starts off again (6.1.0).
+    if _cipi_panel_installed; then
+        [[ -e "$(cipi_panel_access_file)" ]] || panel_access_write off || true
+    else
+        rm -f "$(cipi_panel_access_file)" 2>/dev/null || true
+    fi
     ensure_cipi_api_sudoers || true
+}
+
+# ── Commands that give access to the server, from the panel ──
+#
+# `cipi api access-commands` (6.1.0, cipi-sh/gui#50). Off: the sudoers of the
+# panel do not have them, and the commands themselves refuse www-data — the
+# second line, for the ones that share a line of the whitelist with something
+# harmless, and for a whitelist left as it was by a refusal of visudo.
+_panel_access_lib() {
+    declare -f cipi_panel_access_on >/dev/null 2>&1 && return 0
+    [[ -f "${CIPI_LIB}/cipi-api-sudoers.sh" ]] || return 1
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/cipi-api-sudoers.sh"
+}
+panel_access_on() { _panel_access_lib && cipi_panel_access_on; }
+
+# First line of a command that gives access: nothing from a shell or a cron of
+# the server; from the panel, the end of the command while they are off. The
+# API knows the refusal by "access-commands" in it.
+panel_access_guard() {   # <the command as one types it on the server>
+    [[ "${SUDO_USER:-}" == "www-data" ]] || return 0
+    panel_access_on && return 0
+    error "Not from the panel: this gives access to the server, and those commands are off for the panel (cipi api access-commands)"
+    echo "  On the server: sudo cipi ${1}" >&2
+    log_action "PANEL ACCESS REFUSED: ${1}"
+    exit 1
+}
+
+# Who did it, for a notification: the panel, or the user of the shell.
+notify_actor() {
+    local by="${SUDO_USER:-root}"
+    [[ "$by" == "www-data" ]] && by="the panel"
+    printf '%s' "$by"
 }
 
 # Panel API (/opt/cipi/api): SQLite, Laravel logs, and bootstrap cache must be

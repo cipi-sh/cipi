@@ -6,6 +6,35 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+**What the panel may do to the server itself is now yours to decide** (cipi-sh/gui#50, proposed by [donniewr](https://github.com/donniewr)). The panel can add an SSH key to the `cipi` user, send an app to another server, join a mesh network, change where backups go: each of them is a way into the server that stays after the panel is closed. A stolen session, or a token with those abilities, was enough. `cipi api access-commands` turns them off for the panel. They are off on a panel you install from now on.
+
+### Added
+
+- **`sudo cipi api access-commands on|off`** — what a panel may run to give access to the server. Off, the panel's sudoers do not have those commands, and the commands refuse the panel themselves:
+  - `cipi ssh add`, `cipi sync trust`, `cipi sync push`;
+  - `cipi zt tailscale enable`, `cipi zt tailscale ssh enable`, `cipi zt netbird enable`;
+  - `cipi backup destination add|edit|remove`, `cipi backup sftp add|edit|remove`, `cipi backup configure` with a bucket, `cipi backup key show`;
+  - `cipi self-update policy` and `cipi api ip-whitelist` where they make things less strict: the signature check off, a shorter delay, an address let in. Stricter stays the panel's.
+
+  From a shell of the server nothing changes, whatever the switch says. It is changed from that shell only: `--yes` to turn it on without a terminal, `--json` to read it.
+- **`cipi api <domain> --allow-ips=203.0.113.7,10.0.0.0/8`** — who may call the API, from the first minute. In a terminal the install asks; Enter is everyone, as before. An address that is not one stops it before anything is installed. The summary, and `cipi api status`, say who may call and what the panel may do.
+
+### Changed
+
+- **A change of channels or triggers is told to the channels first.** `cipi notification` and `cipi smtp` send one notice, with who made the change, to every channel that is on before it — whatever that channel takes and whichever trigger is off. One notice for each command; one that is refused sends none.
+- **Three things now have a notification**, in the category Security: another server's key trusted (`sync_trust`), the update policy (`self_update_policy`), the API's IP whitelist and the switch above (`api_access`).
+
+### On update
+
+- **A panel that is already installed keeps the access commands on**: Transfer and SSH keys go on working from it. `cipi pending`, `cipi status` and the weekly mail ask you to choose until you do: `sudo cipi api access-commands off`, or `on` to keep them and end the notice. Turn them off unless you use them from the panel, and look at what is there: `sudo cipi ssh list`, `sudo cipi backup status`.
+- A server without a panel: nothing changes.
+- With cipi/api older than 1.65.0 the panel shows sudo's refusal instead of the command to run on the server. It updates itself the same night.
+
+### Tests
+
+- `tests/verify-panel-access.sh` (105): a new panel, the update, the last panel removed; the sudoers with the switch on and off; every command refused to `www-data` and not to a shell, with nothing changed; stricter and looser for the update policy and the whitelist; the switch from the panel, with no terminal, with sudoers that `visudo` refuses; a file that is neither `on` nor `off`; each change of channels and triggers as the channels received it; `--allow-ips=`.
+- `verify-5.9.0`, `verify-5.11.2`, `verify-5.18.0` and `verify-5.19.0` test the panel with the access commands on.
+
 ## [6.0.5] — 2026-12-22
 
 ### Added

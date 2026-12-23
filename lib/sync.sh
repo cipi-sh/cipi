@@ -1550,6 +1550,7 @@ _sync_update_app() {
 # ── PUSH (export + transfer + optional remote import) ─────────
 
 _sync_push() {
+    panel_access_guard "sync push <app> --host=<target> --import"
     parse_args "$@"
 
     local remote_host="${ARG_host:-}" remote_port="${ARG_port:-}" remote_user="${ARG_user:-cipi}"
@@ -1867,6 +1868,7 @@ _sync_pubkey() {
 # ── TRUST (add a remote server's sync key to authorized_keys) ─
 
 _sync_trust() {
+    panel_access_guard "sync trust --key='<public key>'"
     parse_args "$@"
 
     local keyfile="/home/cipi/.ssh/authorized_keys"
@@ -1925,6 +1927,13 @@ _sync_trust() {
     echo ""
 
     log_action "SYNC TRUST: key added"
+    # As strong as cipi ssh add, which always said so: this one said nothing
+    # until 6.1.0.
+    local fp; fp=$(ssh-keygen -l -f /dev/stdin <<< "$key" 2>/dev/null | awk '{print $2}') || fp=""
+    cipi_notify \
+        "Another server's key trusted on $(hostname)" \
+        "The key of another server was added to the cipi user (cipi sync trust, by $(notify_actor)): that server can sign in here and send apps.\n\nServer: $(hostname)\nFingerprint: ${fp:-?}\nTime: $(notify_now)\n\nNot you? sudo cipi sync untrust --key='<that key>', and sudo cipi ssh list" \
+        sync_trust
 }
 
 # ── UNTRUST (take a server's sync key back out of authorized_keys) ─

@@ -92,6 +92,7 @@ If you run Cipi in production:
 - Keep Cipi updated: `cipi self-update`
 - Configure SMTP notifications: `cipi smtp configure`
 - Restrict API access with scoped tokens: `cipi api token create`
+- Keep the commands that give access to the server off for the panel: `cipi api access-commands off`
 - Optionally lock the API to known IPs: `cipi api ip-whitelist` (GUI server + operator IPs; default `*` = allow all)
 - Review the [documentation](https://cipi.sh/docs) for hardening and isolation details
 

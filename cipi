@@ -1248,7 +1248,7 @@ show_help_topic() {
         api)
             _help_topic_header "API"
             echo ""
-            _help_cmd "cipi api <domain>"              "DNS check, install, certificate, token — one command  ${DIM}[--no-ssl --no-token --skip-dns-check]${NC}"
+            _help_cmd "cipi api <domain>"              "DNS check, install, certificate, token — one command  ${DIM}[--allow-ips= --no-ssl --no-token --skip-dns-check]${NC}"
             _help_cmd "cipi api <domain> --cert= --key=" "The same with a certificate of your own (no DNS check)  ${DIM}[--chain=] | --pem-stdin${NC}"
             _help_note "Without a domain, on a server that has its own (cipi server domain): api.<that domain> is suggested."
             _help_cmd "cipi api ssl"                   "(Re)issue the certificate  ${DIM}[--skip-dns-check]${NC}"
@@ -1264,6 +1264,7 @@ show_help_topic() {
             _help_note "Full access does not cover dbs-download (a database's dump downloaded from the panel): name it —"
             _help_note "cipi api token create --name=panel --full-access --abilities=dbs-download"
             _help_cmd "cipi api ip-whitelist"          "API client IP allowlist  ${DIM}show|add|remove|set|allow-all${NC}"
+            _help_cmd "cipi api access-commands on|off" "May the panel give access to this server: SSH keys, Transfer, mesh, backup destinations  ${DIM}[--yes] [--json]${NC}"
             _help_cmd "cipi api fix-permissions"       "Fix panel API ownership (SQLite/logs)"
             _help_note "full access is the wildcard ability: every endpoint and the MCP server, and the abilities later versions add"
             _help_note "ip-whitelist default * (all IPs); add GUI server + operator IPs before locking down"

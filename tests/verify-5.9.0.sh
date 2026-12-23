@@ -113,6 +113,7 @@ sed "s#/etc/sudoers.d/#${FAKE}/etc/sudoers.d/#g; s#/etc/php/#${FAKE}/etc/php/#g;
     ensure_cipi_api_sudoers >/dev/null
     [[ ! -f "${FAKE}/etc/sudoers.d/cipi-api" ]] && echo removed
     touch "${FAKE}/etc/cipi/api.json"
+    echo on > "${FAKE}/etc/cipi/panel-access"   # off since 6.1.0: tests/verify-panel-access.sh
     ensure_cipi_api_sudoers >/dev/null
     grep -q 'cipi ssh add' "${FAKE}/etc/sudoers.d/cipi-api" && echo written
     rm -f "${FAKE}/etc/cipi/api.json"; touch "${FAKE}/opt/cipi/api/artisan"
@@ -559,6 +560,7 @@ esac"
     # A Node process that does not come up, and a panel that is installed.
     printf 'www-data:x:33:nodeapp\n' > "$R/group.www-data"
     echo '{"domain":"panel.example.com"}' > "$R/cfg/api.json"
+    echo 'on kept' > "$R/cfg/panel-access"
     echo 'kept' > "$R/etc/sudoers.d/cipi-api"
     migrate NODE_SWITCH_RC=1; rc=$?
     [[ "$rc" -eq 0 ]] && grep -q 'WARNING: nodeapp: Node process not restarted' "$R/out" \

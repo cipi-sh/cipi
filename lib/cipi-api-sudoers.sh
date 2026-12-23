@@ -5,6 +5,16 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 6.1.0: the commands that give access to the server itself — an SSH key of
+# the cipi user, an app sent to another server, a mesh network joined, a
+# backup destination, the backup key (_cipi_access_commands, below) — are
+# written only while `cipi api access-commands` is on. Whoever took over the
+# panel, or a token of it, had with any of them a way in that outlived the
+# panel (cipi-sh/gui#50). Off on a panel installed from 6.1.0 on, left on by
+# the update where one was there already. `api access-commands --json` (which
+# of the two it is) is the panel's to read, never to change. The lines below
+# stay one list: write_cipi_api_sudoers leaves out what is off.
+#
 # 6.0.5 adds `db read-dump` (a dump of `db backup` on standard output, for the
 # panel's download: the command takes a file's name, never a path, and writes
 # each read in the ledger). The API gives it only to a token that names the
@@ -210,6 +220,56 @@ _cipi_panel_installed() {
         [[ -f "/etc/php/${pv}/fpm/pool.d/cipi-api.conf" || -f "/etc/php/${pv}/fpm/pool.d/cipi-gui.conf" ]] && return 0
     done
     return 1
+}
+
+# `cipi api access-commands`: "on", or "off" — which is also what a file that
+# is missing, empty or not understood means. The word after "on" says who chose
+# it: "kept" is the update to 6.1.0, on a server that had a panel already
+# (migration 6.1.0), and `cipi pending` goes on asking until somebody decides.
+# Root's, 644 in root:cipi-api 750: the API reads it, to say so in words.
+cipi_panel_access_file() { printf '%s' "${CIPI_CONFIG:-/etc/cipi}/panel-access"; }
+cipi_panel_access_on() {
+    local f w=""
+    f=$(cipi_panel_access_file)
+    [[ -f "$f" ]] || return 1
+    read -r w _ < "$f" 2>/dev/null || true
+    [[ "$w" == on ]]
+}
+cipi_panel_access_kept() {
+    local f w="" k=""
+    f=$(cipi_panel_access_file)
+    [[ -f "$f" ]] || return 1
+    read -r w k _ < "$f" 2>/dev/null || true
+    [[ "$w" == on && "$k" == kept ]]
+}
+
+# Written next to the file and renamed over it: never a half-written answer.
+panel_access_write() {   # on|off [kept]
+    local f tmp
+    f=$(cipi_panel_access_file)
+    if declare -f _cipi_ensure_config_writable >/dev/null 2>&1; then _cipi_ensure_config_writable || return 1; fi
+    tmp=$(mktemp "$(dirname "$f")/.panel-access.XXXXXX" 2>/dev/null) || return 1
+    printf '%s\n' "$*" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+# The commands of the whitelist that give access to the server, as they are
+# written in it. `backup sftp *` and `backup configure *` also have uses that
+# give nothing away (a test, backups on this server alone), `self-update
+# policy *` and `api ip-whitelist *` can make things stricter: they stay in
+# the whitelist, and the command refuses the rest (panel_access_guard).
+_cipi_access_commands() {
+    cat <<'EOF'
+ssh add *
+sync trust *
+sync push *
+zt tailscale enable *
+zt tailscale ssh enable
+zt netbird enable *
+backup destination add *
+backup destination edit *
+backup destination remove *
+backup key show --raw
+EOF
 }
 
 # visudo -c -f <file>: flags apart and without -q, the form both sudo and
@@ -619,6 +679,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi app fix-permissions *, \
                                /usr/local/bin/cipi api ip-whitelist, \
                                /usr/local/bin/cipi api ip-whitelist *, \
+                               /usr/local/bin/cipi api access-commands --json, \
                                /usr/local/bin/cipi firewall status --json, \
                                /usr/local/bin/cipi firewall allow *, \
                                /usr/local/bin/cipi firewall remove *, \
@@ -644,13 +705,20 @@ SUDOEOF
     # One rule per 40 commands: sudo-rs (Ubuntu 26.04: 0.2.13) refuses a list
     # of more than about 127 items ("too many items in list"), and the single
     # rule passed that in 5.11.0. sudo reads several rules exactly as one.
-    awk -v per=40 '
+    # The commands that give access are left out while they are off (6.1.0).
+    local off=""
+    cipi_panel_access_on || off=$(_cipi_access_commands)
+    CIPI_SUDOERS_OFF="$off" awk -v per=40 '
+        BEGIN { m = split(ENVIRON["CIPI_SUDOERS_OFF"], o, "\n"); for (i = 1; i <= m; i++) if (o[i] != "") skip["/usr/local/bin/cipi " o[i]] = 1 }
         { line = $0; sub(/^www-data ALL=\(root\) NOPASSWD: */, "", line); sub(/^[[:space:]]+/, "", line)
           sub(/,[[:space:]]*\\[[:space:]]*$/, "", line); sub(/[[:space:]]+$/, "", line)
-          if (line != "") cmd[++n] = line }
+          if (line == "") next
+          # The rule a command is in does not depend on what is left out.
+          rule = int(k / per); k++
+          if (!(line in skip)) { cmd[++n] = line; of[n] = rule } }
         END {
             for (i = 1; i <= n; i++) {
-                first = ((i - 1) % per == 0); last = (i % per == 0 || i == n)
+                first = (i == 1 || of[i] != of[i - 1]); last = (i == n || of[i] != of[i + 1])
                 printf "%s%s%s\n", (first ? "www-data ALL=(root) NOPASSWD: " : "                               "), cmd[i], (last ? "" : ", \\")
             }
         }' "$tmp" > "${tmp}.rules" && mv -f "${tmp}.rules" "$tmp"

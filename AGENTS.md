@@ -12,7 +12,7 @@ Instructions for AI coding agents (Claude Code, Cursor, Copilot…) and for peop
 | --- | --- |
 | Stack | Bash (lib/*.sh), Python 3 helpers (lib/*.py), PHP Deployer recipes (lib/deployer), a Go WAF daemon (lib/waf), Node (lib/optimizer) |
 | Default branch | `master` — branch from it, open pull requests against it, never push to it |
-| Release | A release is a pull request into `master` that runs `python3 .github/scripts/changelog.py release X.Y.Z`: on merge, the release workflow tags `X.Y.Z`. Then a pull request `master` → `latest`: every server installs `latest` at night. |
+| Release | A release is a pull request into `master` that runs `python3 .github/scripts/changelog.py release X.Y.Z`: on merge, the release workflow tags `X.Y.Z`, and `latest` moves to it by itself when `ci` is green on that commit: every server installs `latest` at night. |
 | Tests | [Run the tests](#run-the-tests) |
 
 It is one of the ten repositories of the Cipi ecosystem: [cipi](https://github.com/cipi-sh/cipi) (the core), [website](https://github.com/cipi-sh/website), [api](https://github.com/cipi-sh/api), [gui](https://github.com/cipi-sh/gui), [cli](https://github.com/cipi-sh/cli), [sdk](https://github.com/cipi-sh/sdk), [cache-wp](https://github.com/cipi-sh/cache-wp), [cache-php](https://github.com/cipi-sh/cache-php), [agent](https://github.com/cipi-sh/agent), [whmcs](https://github.com/cipi-sh/whmcs). The core is the source of truth: the API calls `sudo cipi …`; the panel, the SDK, cipi-cli and WHMCS call the API; the website documents all of it.
@@ -53,9 +53,10 @@ Everything is in **English**: code, comments, messages, docs, commits, pull requ
 
 ### Branches and releases
 
-- Develop on **`master`**. **`latest`** is what every server installs at night (`cipi self-update`, 03:50) and every new install clones. Only pull requests reach either branch, with `ci` and `pr-policy` green; `latest` takes them **from `master` only**. Contributors never target `latest` or `3.x`.
+- Develop on **`master`**. **`latest`** is what every server installs at night (`cipi self-update`, 03:50) and every new install clones. Only pull requests reach `master`, with `ci` and `pr-policy` green. `latest` moves by itself to each release, when `ci` is green on the commit its tag names (`.github/workflows/latest.yml`): nobody pushes to it, and a pull request into it (**from `master` only**) is for when that fails. Contributors never target `latest` or `3.x`.
+- The API and the panel follow the same rule: a server installs a release of theirs (Packagist's for cipi/api, the highest tag `X.Y.Z` of cipi/gui), never a branch.
 - `master` can be released at any time: merge finished work only, off until the user turns it on.
-- A release is a pull request into `master` that runs `python3 .github/scripts/changelog.py release X.Y.Z` (it dates the changelog's section and writes `version.md`). Merging it makes the tag and the GitHub release; then a pull request `master` → `latest`. Maintainers do it; contributors don't touch `version.md`.
+- A release is a pull request into `master` that runs `python3 .github/scripts/changelog.py release X.Y.Z` (it dates the changelog's section and writes `version.md`). Merging it makes the tag and the GitHub release and, once `ci` is green on that commit, moves `latest`: servers have it the same night. Maintainers do it; contributors don't touch `version.md`.
 - CI runs the whole suite in four parts (`.github/scripts/run-tests.sh`). `tests/known-failures.txt` lists the checks that already failed when CI started; CI fails on any other. Never add a line to it to get a pull request through: fix the test or the code.
 
 ### Bash

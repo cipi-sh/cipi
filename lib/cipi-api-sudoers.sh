@@ -5,6 +5,11 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 6.0.5 adds `db read-dump` (a dump of `db backup` on standard output, for the
+# panel's download: the command takes a file's name, never a path, and writes
+# each read in the ledger). The API gives it only to a token that names the
+# `dbs-download` ability: full access is not enough.
+#
 # 6.0.0: the SSH port is moved from the panel with `ssh port move *` — the
 # two-step change and nothing else (move takes one port: never --now, never
 # --minutes). sudo-rs, the sudo of Ubuntu 25.10+, matches no wildcard inside
@@ -396,6 +401,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi db delete *, \
                                /usr/local/bin/cipi db backup *, \
                                /usr/local/bin/cipi db restore *, \
+                               /usr/local/bin/cipi db read-dump *, \
                                /usr/local/bin/cipi db password *, \
                                /usr/local/bin/cipi db link *, \
                                /usr/local/bin/cipi db unlink *, \

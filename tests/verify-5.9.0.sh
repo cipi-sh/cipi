@@ -967,7 +967,7 @@ out=$(bash -c "set -euo pipefail; $(fn common.sh _panel_env_set_do); _panel_env_
 ln -s "$E16" "$TMP/panel.link"; bash -c "$(fn common.sh _panel_env_set_do); _panel_env_set_do '$TMP/panel.link' APP_URL x" 2>/dev/null \
     && fail "a .env that is a symlink was edited" || pass "a .env that is a symlink is refused"
 api_live=$(grep -vE '^[[:space:]]*#' "${LIB}/api.sh" | sed -n '/^_api_update_package() {/,/^}/p'); gui_live=$(grep -vE '^[[:space:]]*#' "${LIB}/gui.sh")
-! grep -qE '\(cd "\$\{CIPI_API_ROOT\}" && composer ' <<< "$api_live" && grep -q 'panel_composer "${CIPI_API_ROOT}" require cipi/api' <<< "$api_live" \
+! grep -qE '\(cd "\$\{CIPI_API_ROOT\}" && composer ' <<< "$api_live" && grep -q '_api_require_release "${CIPI_API_ROOT}"' <<< "$api_live" && fn api.sh _api_require_release | grep -q 'panel_composer "$dir" require cipi/api' \
     && ! grep -qE '&& composer (config|require|reinstall|update)' <<< "$gui_live" \
     && pass "no composer run by root in the live trees: panel_composer everywhere" || fail "root still runs composer in a panel tree"
 grep -q 'chown -h -R www-data:www-data "${CIPI_API_ROOT}"' "${LIB}/api.sh" && ! grep -qE '^[^#]*chown www-data:www-data "\$\{?(envf|CIPI_API_ROOT|CIPI_GUI_ROOT|root|dest)' "${LIB}/api.sh" "${LIB}/gui.sh" "${LIB}/common.sh" \

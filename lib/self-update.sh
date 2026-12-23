@@ -487,7 +487,6 @@ selfupdate_command() {
     # sshd runs it (AuthorizedKeysCommand) as the cipi user, and refuses a
     # command that is not root's or that anyone else can write.
     [[ -f "${tmp}/lib/cipi-ssh-keys.sh" ]] && cp "${tmp}/lib/cipi-ssh-keys.sh" /usr/local/bin/cipi-ssh-keys && chown root:root /usr/local/bin/cipi-ssh-keys && chmod 755 /usr/local/bin/cipi-ssh-keys
-    [[ -d "${tmp}/cipi-api" ]] && rm -rf /opt/cipi/cipi-api && cp -a "${tmp}/cipi-api" /opt/cipi/cipi-api
     chown -R root:root /usr/local/bin/cipi /opt/cipi
     [[ -f /usr/local/bin/cipi-frankenphp-link ]] && chown root:root /usr/local/bin/cipi-frankenphp-link
 
@@ -516,8 +515,8 @@ selfupdate_command() {
     # become root:root, so PHP-FPM (www-data) can no longer open
     # storage/logs/laravel.log or write the SQLite DB → the panel returns HTTP
     # 500 after EVERY self-update (including the nightly cron). The cipi-api
-    # block below only reclaims them when /opt/cipi/cipi-api exists, so on
-    # package-from-packagist installs it was skipped and the panel stayed
+    # block below once reclaimed them only for a copy in /opt/cipi/cipi-api, so
+    # on package-from-packagist installs it was skipped and the panel stayed
     # broken. Reclaim the writable paths unconditionally, right here.
     ensure_cipi_api_permissions
     if [[ -f /opt/cipi/lib/gui.sh ]]; then
@@ -592,7 +591,7 @@ selfupdate_command() {
         ensure_cipi_api_permissions || true
     fi
 
-    # Auto-update cipi/gui package in installed GUI app (from GitHub VCS).
+    # Auto-update cipi/gui package in installed GUI app: its latest release (a tag, never a branch).
     # Never let a composer helper miss abort the update after chown root:root —
     # that left .env root-owned and the panel on HTTP 500 (v5.0.2 → 5.0.12).
     if [[ -f "${CIPI_GUI_ROOT:-/opt/cipi/gui}/artisan" ]] && [[ -f /opt/cipi/lib/gui.sh ]]; then

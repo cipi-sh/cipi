@@ -30,10 +30,11 @@ db_command() {
         unlink)    _db_unlink "$@" ;;
         backup)    _db_backup "$@" ;;
         restore)   _db_restore "$@" ;;
+        read-dump) _db_read_dump "$@" ;;
         password)  _db_password "$@" ;;
         slowlog|slow) source "${CIPI_LIB}/slowlog.sh"; slowlog_command "$@" ;;
         pitr)      source "${CIPI_LIB}/pitr.sh"; pitr_command "$@" ;;
-        *) error "Use: install uninstall [--switch|--remove] default engines switch create list delete link unlink backup restore password upgrade slowlog pitr"; exit 1 ;;
+        *) error "Use: install uninstall [--switch|--remove] default engines switch create list delete link unlink backup restore read-dump password upgrade slowlog pitr"; exit 1 ;;
     esac
 }
 
@@ -2075,6 +2076,25 @@ _db_backup() {
     step "Backing up '${name}' ($(_db_engine_shown "$engine"))..."
     db_dump_database "$engine" "$name" "$f" || { error "Backup failed"; rm -f "$f"; exit 1; }
     success "Saved: ${f} ($(du -h "$f"|cut -f1))"
+}
+
+# A dump of `cipi db backup` on standard output, for the panel's download
+# (#642): the folder is root's, and the API runs as www-data. It takes the name
+# of a file and never a path, in the form _db_backup gives it, and follows no
+# link: from www-data this must not become a way to read what root can. Each
+# read is in the ledger (cipi audit): a copy of a database left the server.
+_db_read_dump() {
+    local file="${1:-}"
+    [[ -z "$file" || "$file" == -* ]] && { error "Usage: cipi db read-dump <file> [--size]   (a file of ${CIPI_LOG}/backups)"; exit 1; }
+    [[ "$file" =~ ^(mariadb|pgsql)_[a-z][a-z0-9_]{1,63}_[0-9]{8}_[0-9]{6}\.sql\.gz$ ]] \
+        || { error "Not the name of a dump of cipi db backup"; exit 1; }
+    parse_args "$@"
+    local path="${CIPI_LOG}/backups/${file}"
+    [[ -f "$path" && ! -L "$path" ]] || { error "No such dump: ${file}"; exit 1; }
+    if [[ "${ARG_size:-}" == "true" ]]; then stat -c %s -- "$path"; return; fi
+    [[ -t 1 ]] && { error "A compressed file: send it somewhere — cipi db read-dump ${file} > ${file}"; exit 1; }
+    log_action "DB DUMP READ: ${file}"
+    cat -- "$path"
 }
 
 _db_restore() {

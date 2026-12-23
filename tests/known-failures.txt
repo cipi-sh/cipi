@@ -13,9 +13,6 @@ verify-5.21.0.sh: validate_permission: vp=1 disk=false cached=true include='wp-c
 verify-5.3.0.sh: alerts.sh cannot deliver to slack
 verify-5.5.0.sh: enforcement check wrong: WARN: Could not install /usr/local/bin/cipi-ssh-keys — the server's SSH keys will not open app users until it is there
 verify-5.6.0.sh: app list alignment (90/88/88): 
-verify-5.6.0.sh: mariadb error not shown:  restore: ./lib/db.sh: line 759: db_mysql_as_root: command not found
-verify-5.6.0.sh: mariadb gzipped restore
-verify-5.6.0.sh: mariadb restore
 verify-5.6.0.sh: prompt order: menu=346 engine=197 user=520
 verify-5.6.3.sh: FrankenPHP patched: rc=1 
 verify-5.6.3.sh: FrankenPHP vulnerable: rc=1 

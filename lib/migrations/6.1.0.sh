@@ -22,8 +22,10 @@
 #  of the panel and of the API, and that of an app with a certificate until
 #  something wrote it again, answered with a redirect to the same address: the
 #  browser went round in circles. Those vhosts are written again, with the
-#  certificate they have. nginx refuses one: it stays as it was, and the
-#  update goes on. Not on a tunnel: nothing is touched.
+#  certificate they have. And what is on the tunnel saw 127.0.0.1 for every
+#  visitor: with these vhosts goes the address Cloudflare gives. nginx refuses
+#  one: it stays as it was, and the update goes on. Not on a tunnel: nothing
+#  is touched.
 #############################################
 
 # Tolerates failure and carries on. A migration that aborts makes self-update
@@ -63,22 +65,21 @@ _tunnel_vhosts() {
     # shellcheck source=/dev/null
     source "${CIPI_LIB}/zt.sh" 2>/dev/null || return 0
     declare -f _zt_vhosts_sync >/dev/null 2>&1 && _zt_enabled || return 0
-    local t vh what
+    local t vh what how
     while IFS= read -r t; do
         case "$t" in
             gui|api)
                 vh="/etc/nginx/sites-available/cipi-${t}"; what="The $([[ "$t" == gui ]] && echo panel || echo API)"
-                panel_on_cf_tunnel "$t" "$(panel_domain "$t")" || continue
-                grep -qF '$cipi_https' "$vh" 2>/dev/null && continue ;;
-            *)
-                vh="/etc/nginx/sites-available/${t}"; what="$t"
-                grep -qE '^[[:space:]]*return 301 https://\$host\$request_uri;' "$vh" 2>/dev/null || continue ;;
+                panel_on_cf_tunnel "$t" "$(panel_domain "$t")" || continue ;;
+            *)  vh="/etc/nginx/sites-available/${t}"; what="$t" ;;
         esac
-        [[ -f "$vh" ]] || continue
-        if _zt_vhosts_sync "$t" </dev/null >/dev/null 2>&1; then
-            echo "  ${what}: on the Cloudflare tunnel, and no longer redirected to itself"
-        else
+        [[ -f "$vh" ]] && ! grep -qF 'cipi-tunnel-realip' "$vh" || continue
+        how="sees who its visitors are"
+        grep -qE '^[[:space:]]*return 301 https://\$host\$request_uri;' "$vh" && how="no longer redirected to itself, and ${how}"
+        if ! _zt_vhosts_sync "$t" </dev/null >/dev/null 2>&1; then
             echo "  WARNING: ${what}: nginx refused the new vhost — as it was. See nginx -t, then: cipi zt hostname add $([[ "$t" == gui || "$t" == api ]] && echo "--${t}" || echo "$t")"
+        elif grep -qF 'cipi-tunnel-realip' "$vh"; then
+            echo "  ${what}: on the Cloudflare tunnel, ${how}"
         fi
     done < <(_zt_on_tunnel)
 }

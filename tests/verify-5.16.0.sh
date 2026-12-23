@@ -103,7 +103,7 @@ chmod +x "${BIN}"/*
 
 ENVV=(PATH="${BIN}:${PATH}" STATE="$STATE" CIPI_LIB="$LIB" CIPI_CONFIG="$CFG" CIPI_LOG="${TMP}/log"
       ZT_TOKEN_FILE="${CFG}/zt.token" ZT_CF_DIR="$CF" ZT_CF_CONF="${CF}/config.yml" ZT_IPS_DIR="${TMP}/ips"
-      ZT_REALIP="${TMP}/realip.conf" ZT_F2B="${TMP}/f2b.conf" ZT_CRON="${TMP}/zt.cron" ZT_CS_WL="${TMP}/cs.yaml"
+      ZT_REALIP="${TMP}/realip.conf" ZT_TUNNEL_REALIP="${TMP}/tunnel-realip.conf" ZT_F2B="${TMP}/f2b.conf" ZT_CRON="${TMP}/zt.cron" ZT_CS_WL="${TMP}/cs.yaml"
       ZT_SSH_CA="${SSHD}/cipi-cloudflare-ca.pub" ZT_SSH_PRINCIPALS="${SSHD}/cipi-principals"
       ZT_SSHD_DROPIN="${SSHD}/sshd_config.d/10-cipi-cloudflare-ca.conf" CIPI_BIN="${BIN}/cipi"
       MONITOR_STATE_DIR="${TMP}/mon")

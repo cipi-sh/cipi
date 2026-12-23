@@ -244,6 +244,20 @@ panel_on_cf_tunnel() {   # <gui|api> <domain>
     vault_read zt.json 2>/dev/null | jq -e --arg p "$1" --arg d "$2" '$d != "" and .[$p].domain == $d' >/dev/null 2>&1
 }
 
+# Who the visitor is, for a vhost that is on the tunnel. Its requests come from
+# cloudflared on this server, and nginx believes CF-Connecting-IP from
+# Cloudflare's own addresses only (conf.d/cipi-cloudflare-realip.conf): the
+# visitor was 127.0.0.1 for the logs, the shield's limits and IP rules, the
+# API's whitelist, the sign-in limits — and for what answers 127.0.0.1 alone.
+# The file (lib/zt.sh writes it, with the ranges, every night) adds 127.0.0.1,
+# and only the vhosts on the tunnel read it: any process of the server can
+# claim an address there, so nobody else has to believe it. A mask, not a
+# name: nginx starts without the file, and would not without a named one.
+tunnel_realip_line() {
+    echo "    # On the Cloudflare tunnel (cipi zt hostname add): who the visitor is."
+    echo "    include /etc/nginx/cipi-tunnel-realip*.conf;"
+}
+
 # What the vhost of the panel or of the API has while it is on the tunnel.
 # cloudflared asks on :80, from this server, for what a visitor asked
 # Cloudflare over HTTPS: a redirect to https:// came back as the same request,
@@ -252,15 +266,10 @@ panel_on_cf_tunnel() {   # <gui|api> <domain>
 # visitor asked over http:// (CF-Visitor): that one is sent to HTTPS, and so is
 # who comes around Cloudflare. Not X-Forwarded-Proto: Cloudflare has documented
 # it as the visitor's scheme and as its own towards the server, and with the
-# second the loop would be back. CF-Connecting-IP is believed from this server only:
-# the API's IP whitelist, its audit trail and the sign-in limits saw 127.0.0.1
-# for everybody — and so did what answers 127.0.0.1 alone.
+# second the loop would be back.
 panel_tunnel_block() {
+    tunnel_realip_line
     cat <<'EOF'
-    # On the Cloudflare tunnel (cipi zt hostname add).
-    set_real_ip_from 127.0.0.1;
-    set_real_ip_from ::1;
-    real_ip_header CF-Connecting-IP;
     set $cipi_https $https;
     set $cipi_scheme $scheme;
     if ($http_cf_ray) {

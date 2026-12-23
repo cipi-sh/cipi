@@ -6,8 +6,10 @@
 #  with a redirect to the same https:// address: a loop.
 #   - hostname add writes the vhost again; hostname remove, disable and
 #     replica leave put the redirect back, with the certificate it had;
-#   - PHP is told the page came over HTTPS, and who the visitor is; who comes
-#     over http:// is still sent to HTTPS;
+#   - PHP is told the page came over HTTPS; who comes over http:// is still
+#     sent to HTTPS;
+#   - everything on the tunnel sees who the visitor is, not 127.0.0.1, and
+#     what is not on it does not believe a process that claims an address;
 #   - `cipi gui ssl`, `cipi api ssl` and a certificate of your own on a panel
 #     that is on the tunnel; `cipi api move` and `remove` refuse, like the panel's;
 #   - `lock http` looks at the API too before it closes 80/443 to everyone;
@@ -37,7 +39,7 @@ for f in zt common gui api custom-cert cache migrations/6.1.0; do bash -n "${ROO
 
 # ── the server ───────────────────────────────────────────────────
 N="$TMP/nginx"; SITES="$N/sites-available"; CFG="$TMP/cfg"; L="$TMP/lib"; B="$TMP/bin"; LE="$TMP/letsencrypt"
-mkdir -p "$SITES" "$N/sites-enabled" "$N/snippets" "$N/conf.d" "$N/live" "$CFG" "$TMP/log" "$B" "$TMP/cf" "$TMP/ips" "$TMP/www/public" "$LE/live"
+mkdir -p "$SITES" "$N/sites-enabled" "$N/snippets" "$N/conf.d" "$N/live" "$CFG" "$TMP/log/shop" "$TMP/log/bare" "$B" "$TMP/cf" "$TMP/ips" "$TMP/www/public" "$LE/live"
 cp -R "${ROOT}/lib" "$L"
 # Also what `disable` and `leave` delete: this machine may have a cloudflared of its own.
 grep -rlE '/etc/(nginx/|letsencrypt|systemd/|apt/)|/var/log/(nginx/|cipi-apps)' "$L" --include='*.sh' | while read -r f; do
@@ -123,7 +125,6 @@ loops() { grep -qE '^[[:space:]]*return 301 https://\$host\$request_uri;' "$SITE
 echo "--- hostname add"
 fresh
 loops cipi-gui && loops cipi-api && loops shop && ! loops bare && pass "before: the panel, the API and an app with a certificate send :80 to HTTPS" || fail "before"
-cp "$SITES/bare" "$TMP/bare.before"
 for t in gui api; do
     o=$(add "--$t"); rc=$?; V="$SITES/cipi-$t"; d=$([[ $t == gui ]] && echo panel || echo api)
     [[ $rc -eq 0 ]] && ! loops "cipi-$t" && grep -qx '    listen 80;' "$V" && grep -qx '    listen 443 ssl;' "$V" && [[ "$(grep -c '^server {' "$V")" == 1 ]] \
@@ -132,7 +133,13 @@ for t in gui api; do
     grep -q "hostname: \"$d.example.com\"" "$TMP/cf/config.yml" && pass "…and the tunnel sends it here" || fail "--$t tunnel"
 done
 o=$(add shop); [[ $? -eq 0 ]] && ! loops shop && grep -qx '    listen 80;' "$SITES/shop" && grep -qx '    listen 443 ssl;' "$SITES/shop" && pass "an app with a certificate: :80 serves it at once, not at its next change" || fail "shop: $o"
-o=$(add bare); [[ $? -eq 0 ]] && cmp -s "$SITES/bare" "$TMP/bare.before" && pass "an app without one: its vhost is as it was" || fail "bare: $o"
+cp "$SITES/bare" "$TMP/bare.before"; o=$(add bare)
+[[ $? -eq 0 && "$(diff "$TMP/bare.before" "$SITES/bare" | grep '^[<>]')" == "$(printf '>     # On the Cloudflare tunnel (cipi zt hostname add): who the visitor is.\n>     include %s/cipi-tunnel-realip*.conf;' "$N")" ]] && pass "an app without one: the line that says who the visitor is, and nothing else" || fail "bare: $o $(diff "$TMP/bare.before" "$SITES/bare")"
+R="$N/cipi-tunnel-realip.conf"
+grep -qx 'set_real_ip_from 127.0.0.1;' "$R" && grep -qx 'set_real_ip_from 173.245.48.0/20;' "$R" && grep -qx 'real_ip_header CF-Connecting-IP;' "$R" && ! grep -rqs '127.0.0.1' "$N/conf.d" && pass "…read from a file of its own: 127.0.0.1 and Cloudflare's ranges, and not in conf.d, which every vhost reads" || fail "file: $(cat "$R")"
+printf '198.51.100.0/24\n' > "$TMP/ips/v4"; Z '_zt_fetch_ips() { :; }; zt_command refresh' >/dev/null; grep -qx 'set_real_ip_from 198.51.100.0/24;' "$R" && grep -qx 'set_real_ip_from 127.0.0.1;' "$R" && pass "the nightly refresh writes the ranges there too" || fail "refresh: $(cat "$R")"
+printf '173.245.48.0/20\n' > "$TMP/ips/v4"
+o=$(Z 'source "$CIPI_LIB/app.sh"; nginx_custom_sets() { [[ "$1 $2" == "bare real_ip_header" ]]; }; _create_nginx_vhost bare bare.example.com 8.4'); cmp -s "$SITES/bare" "$TMP/bare.before" && pass "an app whose own directives say where the address is: they are the ones" || fail "custom: $o"
 
 echo "--- a certificate installed while on the tunnel"
 for t in gui api; do
@@ -143,11 +150,11 @@ for t in gui api; do
 done
 
 echo "--- off the tunnel again"
-o=$(Z 'zt_command hostname remove --gui'); [[ $? -eq 0 ]] && loops cipi-gui && grep -qx "    ssl_certificate $TMP/custom/cipi-gui/cert.pem;" "$SITES/cipi-gui" && ! grep -q 'set_real_ip_from' "$SITES/cipi-gui" && pass "hostname remove --gui: HTTP goes to HTTPS again, with the certificate it has now" || fail "remove gui: $o"
+o=$(Z 'zt_command hostname remove --gui'); [[ $? -eq 0 ]] && loops cipi-gui && grep -qx "    ssl_certificate $TMP/custom/cipi-gui/cert.pem;" "$SITES/cipi-gui" && ! grep -q 'cipi-tunnel-realip' "$SITES/cipi-gui" && pass "hostname remove --gui: HTTP goes to HTTPS again, with the certificate it has now" || fail "remove gui: $o"
 o=$(Z 'zt_command hostname remove shop'); [[ $? -eq 0 ]] && loops shop && pass "hostname remove <app>: the same" || fail "remove shop: $o"
 add --gui shop >/dev/null; ! loops cipi-gui && ! loops shop || fail "added again"
 o=$(Z '_zt_tunnel_remote() { return 1; }; zt_command disable --yes'); rc=$?
-[[ $rc -eq 0 ]] && loops cipi-gui && loops cipi-api && loops shop && [[ "$(jq -r .enabled "$CFG/zt.json")" == false ]] && pass "cipi zt disable: all of them" || fail "disable: rc=$rc $o"
+[[ $rc -eq 0 ]] && loops cipi-gui && loops cipi-api && loops shop && [[ "$(jq -r .enabled "$CFG/zt.json")" == false && ! -e "$R" ]] && ! grep -q 'cipi-tunnel-realip' "$SITES"/* && pass "cipi zt disable: all of them, and the file goes" || fail "disable: rc=$rc $o"
 fresh; add --gui --api shop bare >/dev/null; state '.replica = true'
 b=$(Z 'zt_command replica export --json' | jq -r .bundle 2>/dev/null)
 o=$(Z 'zt_command replica leave --yes'); [[ $? -eq 0 ]] && loops cipi-gui && loops cipi-api && loops shop && pass "cipi zt replica leave: all of them" || fail "leave: $o"
@@ -159,6 +166,8 @@ fresh; cp "$SITES/cipi-gui" "$TMP/gui.before"; cp "$SITES/shop" "$TMP/shop.befor
 o=$(add --gui | plain); [[ "$o" == *"nginx refused the vhost of the panel"*"then again: cipi zt hostname add --gui"* && "$o" != *"is on the tunnel"* ]] && cmp -s "$SITES/cipi-gui" "$TMP/gui.before" && pass "the panel's vhost is as it was, and the command says what to do" || fail "refused gui: $o"
 o=$(add shop | plain); [[ "$o" == *"nginx refused the vhost of shop"* ]] && cmp -s "$SITES/shop" "$TMP/shop.before" && pass "…an app's too" || fail "refused shop: $o"
 rm -f "${TMP:?}/nginx-refuses"; o=$(add --gui shop); [[ $? -eq 0 ]] && ! loops cipi-gui && ! loops shop && pass "…and run again, they work" || fail "again: $o"
+
+fresh; o=$(ZT_TUNNEL_REALIP="$TMP/none/realip.conf" add shop | plain); [[ "$o" == *"what is on the tunnel sees 127.0.0.1 for every visitor"*"shop is public on the tunnel"* ]] && ! loops shop && pass "the file cannot be written: said, and the site is served" || fail "file: $o"
 
 echo "--- the API, moved or removed while on the tunnel"
 fresh; add --api >/dev/null; cp "$SITES/cipi-api" "$TMP/api.on"; touch "$TMP/www/artisan"
@@ -183,8 +192,9 @@ echo "--- migration 6.1.0"
 { echo "source '$TMP/h.sh'"; sed -e 's#^source "${CIPI_LIB}/common.sh".*#:#' "$L/migrations/6.1.0.sh"; } > "$TMP/mig.sh"
 mig() { bash "$TMP/mig.sh" 2>&1 < /dev/null | plain; }
 old() { fresh; state '.hostnames = {"shop":{"domains":[{"name":"shop.example.com"}]},"bare":{"domains":[{"name":"bare.example.com"}]}} | .gui = {"domain":"panel.example.com"} | .api = {"domain":"api.example.com"}'; }
-old; cp "$SITES/bare" "$TMP/bare.before"; o=$(mig)
-[[ "$o" == *"shop: on the Cloudflare tunnel, and no longer redirected to itself"*"The panel: on the Cloudflare tunnel"*"The API: on the Cloudflare tunnel"*"Migration 6.1.0 complete"* && "$o" != *"bare:"* ]] && ! loops cipi-gui && ! loops cipi-api && ! loops shop && cmp -s "$SITES/bare" "$TMP/bare.before" && pass "what is on the tunnel and loops is written again; the rest is not touched" || fail "migration: $o"
+old; state 'del(.hostnames.bare)'; cp "$SITES/bare" "$TMP/bare.before"; o=$(mig)
+[[ "$o" == *"shop: on the Cloudflare tunnel, no longer redirected to itself, and sees who its visitors are"*"The panel: on the Cloudflare tunnel"*"The API: on the Cloudflare tunnel"*"Migration 6.1.0 complete"* && "$o" != *"bare:"* ]] && ! loops cipi-gui && ! loops cipi-api && ! loops shop && [[ "$(grep -l 'cipi-tunnel-realip' "$SITES"/* | wc -l)" == 3 ]] && cmp -s "$SITES/bare" "$TMP/bare.before" && pass "what is on the tunnel is written again; the rest is not touched" || fail "migration: $o"
+old; o=$(mig); [[ "$o" == *"bare: on the Cloudflare tunnel, sees who its visitors are"* ]] && pass "an app without a certificate did not loop, and saw 127.0.0.1: written again too" || fail "migration bare: $o"
 s=$(sums); o=$(mig); [[ "$o" != *"Cloudflare tunnel"* && "$o" == *"complete"* && "$(sums)" == "$s" ]] && pass "twice: nothing to do" || fail "migration twice: $o"
 old; touch "$TMP/nginx-refuses"; s=$(sums); o=$(mig); [[ "$o" == *"WARNING: shop: nginx refused the new vhost"*"WARNING: The panel: nginx refused"*"cipi zt hostname add --gui"*"Migration 6.1.0 complete"* && "$(sums)" == "$s" ]] && pass "nginx refuses: the vhosts are as they were, and the update goes on" || fail "migration refused: $o"
 fresh; s=$(sums); mig >/dev/null; [[ "$(sums)" == "$s" ]] && pass "Zero Trust on, none of them on the tunnel: nothing" || fail "migration off tunnel"
@@ -237,7 +247,7 @@ print(*[x.getsockname()[1] for x in s])')"
     touch "$TMP/www/public/index.php"
     load() {   # the panel's and the API's vhosts as they are now, on ports anybody may open
         local v
-        for v in cipi-gui cipi-api; do sed -e '/listen \[::\]/d' -e "s/listen 80;/listen 127.0.0.1:$P1;/; s/listen 443 ssl;/listen 127.0.0.1:$P2 ssl;/; s#unix:/run/php/cipi-[a-z]*.sock#unix:$TMP/php.sock#" "$SITES/$v" > "$N/live/$v"; done
+        for v in cipi-gui cipi-api shop bare; do sed -e '/listen \[::\]/d' -e "s/listen 80;/listen 127.0.0.1:$P1;/; s/listen 443 ssl;/listen 127.0.0.1:$P2 ssl;/; s#unix:/run/php/[a-z.-]*.sock#unix:$TMP/php.sock#; s#root /home/.*;#root $TMP/www/public;#" "$SITES/$v" > "$N/live/$v"; done
         { [[ "$(id -u)" -eq 0 ]] && echo 'user root;'
           printf '%s\n' "pid $TMP/nginx.pid; error_log $TMP/ngx.err; events {}" "http { access_log off; client_body_temp_path $TMP/t1; proxy_temp_path $TMP/t2; fastcgi_temp_path $TMP/t3; uwsgi_temp_path $TMP/t4; scgi_temp_path $TMP/t5; include $N/live/*; }"; } > "$N/nginx.conf"
         if [[ -s "$TMP/nginx.pid" ]]; then "$NGX" -c "$N/nginx.conf" -s reload 2>>"$TMP/ngx.err"; else "$NGX" -c "$N/nginx.conf" 2>>"$TMP/ngx.err"; fi; sleep 0.6
@@ -256,6 +266,14 @@ print(*[x.getsockname()[1] for x in s])')"
     o=$(ask -H 'Host: panel.example.com' "http://127.0.0.1:$P1/x"); [[ "$o" == *" 301 https://panel.example.com/x" ]] && pass "…around the tunnel too, on :80" || fail "direct http: $o"
     o=$(ask --resolve "panel.example.com:$P2:127.0.0.1" "https://panel.example.com:$P2/x"); [[ "$o" == "on|https|127.0.0.1|panel.example.com:$P2 200 " ]] && pass ":443 answers as before" || fail "direct https: $o"
     o=$(tun api.example.com https /cipi-api-fpm-status); [[ "$o" == *" 403 " ]] && o=$(ask -H 'Host: api.example.com' -H 'CF-Ray: cipi' "http://127.0.0.1:$P1/cipi-api-fpm-status") && [[ "$o" == *" 200 " ]] && pass "PHP-FPM's status page is this server's to read, and not the tunnel's" || fail "fpm status: $o"
+    # The apps: one on the tunnel, and what is not on it.
+    [[ "$(tun shop.example.com https)" == *" 301 https://shop.example.com/x" ]] && add shop >/dev/null && load || fail "shop's loop: $(tun shop.example.com https)"
+    o=$(tun shop.example.com https); [[ "$o" == *"|198.51.100.7|shop.example.com 200 " ]] && pass "an app: served, and it sees who the visitor is" || fail "shop: $o $(tail -3 "$TMP/ngx.err")"
+    grep -q '^198\.51\.100\.7 ' "$TMP/log/shop/nginx-access.log" && pass "…and so does its access log" || fail "access log: $(tail -2 "$TMP/log/shop/nginx-access.log")"
+    o=$(ask -H 'Host: shop.example.com' "http://127.0.0.1:$P1/x"); [[ "$o" == *"|127.0.0.1|shop.example.com 200 " ]] && pass "…a request of this server's own, which claims nothing: 127.0.0.1" || fail "local: $o"
+    o=$(ask -H 'Host: bare.example.com' -H 'CF-Connecting-IP: 198.51.100.7' "http://127.0.0.1:$P1/x"); [[ "$o" == *"|127.0.0.1|bare.example.com 200 " ]] && pass "an app that is not on the tunnel: a process that claims an address is not believed" || fail "claim to an app: $o"
+    Z 'zt_command hostname remove --api' >/dev/null; load
+    o=$(ask -H 'CF-Connecting-IP: 198.51.100.7' --resolve "api.example.com:$P2:127.0.0.1" "https://api.example.com:$P2/x"); [[ "$o" == *"|127.0.0.1|"*" 200 " ]] && pass "…nor by the API, off the tunnel" || fail "claim to the API: $o"
     # Without a certificate: a server that never opened a port.
     Z 'zt_command hostname remove --gui' >/dev/null; P '_gui_create_nginx_vhost panel.example.com' >/dev/null; add --gui >/dev/null; load
     o=$(tun panel.example.com https); [[ "$o" == "on|https|198.51.100.7|panel.example.com 200 " ]] && ! grep -q 'listen 443' "$SITES/cipi-gui" && pass "installed with --no-ssl: HTTPS for PHP all the same" || fail "no-ssl: $o"

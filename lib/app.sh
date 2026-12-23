@@ -4524,6 +4524,13 @@ _create_nginx_vhost() {
         declare -f optimizer_vhost_finish >/dev/null 2>&1 || source "${CIPI_LIB}/optimizer.sh"
         optimizer_vhost_finish "$1" || warn "Could not add the Optimizer's lines to the vhost of '${1}' — its pages are the app's own"
     fi
+    # On the Cloudflare tunnel: the visitor's address, in every server block —
+    # unless the app's own directives say where it is (cipi nginx edit).
+    if app_on_cf_tunnel "$1" && ! nginx_custom_sets "$1" real_ip_header && ! nginx_custom_sets "$1" set_real_ip_from; then
+        local realip; realip=$(tunnel_realip_line)
+        sed -i "/^    server_name /a\\
+${realip//$'\n'/\\$'\n'}" "/etc/nginx/sites-available/${1}" || warn "The visitor's address was not added to the vhost of '${1}'"
+    fi
     _nginx_vhost_tls "$1"
     # Request times in the access logs (cipi traffic timing on): the vhost
     # just written logs them like the others.

@@ -246,7 +246,7 @@ ENVV=(PATH="${BIN}:${PATH}" STATE="$STATE" PKG="$PKG" BIN="$BIN" CIPI_LIB="$LIB"
       MESH_NB_KEYRING="${APT}/keyrings/netbird.asc" MESH_NB_LIST="${APT}/lists/netbird.list"
       MESH_OS_RELEASE="${TMP}/os-release" MESH_LE_LIVE="$LE" MESH_WAIT=2 MESH_JOIN_TIMEOUT=5 MESH_AUTH_LOG="${TMP}/auth.log"
       ZT_TOKEN_FILE="${CFG}/zt.token" ZT_CF_DIR="${TMP}/cf" ZT_CF_CONF="${TMP}/cf/config.yml" ZT_IPS_DIR="${TMP}/ips"
-      ZT_REALIP="${TMP}/realip.conf" ZT_F2B="${TMP}/f2b.conf" ZT_CRON="${TMP}/zt.cron" ZT_CS_WL="${TMP}/cs.yaml"
+      ZT_REALIP="${TMP}/realip.conf" ZT_TUNNEL_REALIP="${TMP}/tunnel-realip.conf" ZT_F2B="${TMP}/f2b.conf" ZT_CRON="${TMP}/zt.cron" ZT_CS_WL="${TMP}/cs.yaml"
       MONITOR_STATE_DIR="${TMP}/mon")
 # SESSION: the address the SSH session came from ("" = no session).
 SESSION=""

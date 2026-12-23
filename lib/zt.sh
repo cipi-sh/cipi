@@ -22,6 +22,9 @@ declare -f notify_now >/dev/null 2>&1 || notify_now() { date "$@" '+%Y-%m-%d %H:
 [[ -z "${ZT_TOKEN_META:-}" ]] && readonly ZT_TOKEN_META="zt-token.json"
 [[ -z "${ZT_CRON:-}" ]]       && readonly ZT_CRON="/etc/cron.d/cipi-zt"
 [[ -z "${ZT_REALIP:-}" ]]     && readonly ZT_REALIP="/etc/nginx/conf.d/cipi-cloudflare-realip.conf"
+# The same for the vhosts on the tunnel (tunnel_realip_line, common.sh): not in
+# conf.d, which every vhost reads.
+[[ -z "${ZT_TUNNEL_REALIP:-}" ]] && readonly ZT_TUNNEL_REALIP="/etc/nginx/cipi-tunnel-realip.conf"
 [[ -z "${ZT_F2B:-}" ]]        && readonly ZT_F2B="/etc/fail2ban/jail.d/cipi-zt.conf"
 [[ -z "${ZT_CF_DIR:-}" ]]     && readonly ZT_CF_DIR="/etc/cloudflared"
 [[ -z "${ZT_CF_CONF:-}" ]]    && readonly ZT_CF_CONF="${ZT_CF_DIR}/config.yml"
@@ -299,6 +302,26 @@ _zt_write_realip() {
     mv "$tmp" "$ZT_REALIP"
     chmod 644 "$ZT_REALIP"
     return 0
+}
+
+# For the vhosts on the tunnel: 127.0.0.1, where cloudflared is, and the ranges
+# — a list in a server block takes the place of the one in conf.d, and a name
+# of the same app may still come through Cloudflare's proxy.
+_zt_write_tunnel_realip() {
+    local tmp cidr
+    tmp=$(mktemp) || return 1
+    {
+        echo "# Written by Cipi (cipi zt), every night. Read by the vhosts on the Cloudflare tunnel:"
+        echo "# cloudflared asks from 127.0.0.1, and says who the visitor is in CF-Connecting-IP."
+        echo "real_ip_header CF-Connecting-IP;"
+        echo "set_real_ip_from 127.0.0.1;"
+        while IFS= read -r cidr; do
+            [[ -n "$cidr" ]] && echo "set_real_ip_from ${cidr};"
+        done < <(_zt_each_cf_cidr)
+    } > "$tmp"
+    mv "$tmp" "$ZT_TUNNEL_REALIP" 2>/dev/null && chmod 644 "$ZT_TUNNEL_REALIP" && return 0
+    rm -f "$tmp"
+    return 1
 }
 
 _zt_write_fail2ban_ignore() {
@@ -919,6 +942,7 @@ _zt_disable() {
         | .tunnel_id = "" | .tunnel_name = ""')
     _zt_state_write "$st"
     _zt_vhosts_sync "${were[@]}" || warn "Some vhosts were not written again: see nginx -t"
+    rm -f "$ZT_TUNNEL_REALIP"
 
     log_action "ZT DISABLE"
     log_event "Cloudflare Zero Trust disabled on $(hostname)"
@@ -937,6 +961,7 @@ _zt_refresh() {
     _zt_fetch_ips || { warn "Cloudflare IP fetch failed — kept the previous list"; return 0; }
     if [[ -f "$ZT_REALIP" ]] || _zt_enabled; then
         _zt_write_realip || true
+        _zt_enabled && { _zt_write_tunnel_realip || true; }
         _zt_write_fail2ban_ignore
         _zt_write_crowdsec_allowlist || true
         if command -v nginx >/dev/null 2>&1; then
@@ -1096,6 +1121,8 @@ _zt_on_tunnel() {
 # Status 1: nginx refused one, and that one is as it was.
 _zt_vhosts_sync() {   # <app|gui|api>…
     local t rc=0
+    # Without it nginx starts all the same (a mask), with every visitor as 127.0.0.1.
+    _zt_write_tunnel_realip || warn "Could not write ${ZT_TUNNEL_REALIP}: what is on the tunnel sees 127.0.0.1 for every visitor"
     for t in "$@"; do
         case "$t" in
             gui|api) panel_vhost_sync "$t" || rc=1 ;;
@@ -1107,8 +1134,7 @@ _zt_vhosts_sync() {   # <app|gui|api>…
 
 _zt_app_vhost_sync() {   # <app>
     local app="$1" vh="/etc/nginx/sites-available/${1}" saved
-    # Without a certificate :80 is all there is, on the tunnel or not.
-    app_exists "$app" 2>/dev/null && [[ -f "$vh" ]] && app_has_tls "$app" || return 0
+    app_exists "$app" 2>/dev/null && [[ -f "$vh" ]] || return 0
     # shellcheck source=/dev/null
     declare -f _create_nginx_vhost >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
     saved=$(mktemp) || return 1
@@ -2349,6 +2375,7 @@ _zt_replica_leave() {
         | .hostnames = {} | .gui = {} | .api = {} | .ssh = {} | .tcp = {} | .service_tokens = {} | .tunnel_id = "" | .tunnel_name = ""')
     _zt_state_write "$st"
     _zt_vhosts_sync "${were[@]}" || warn "Some vhosts were not written again: see nginx -t"
+    rm -f "$ZT_TUNNEL_REALIP"
     log_action "ZT REPLICA LEAVE"
     log_event "Left the Cloudflare Tunnel on $(hostname)"
     success "The tunnel no longer runs here; the other servers keep it. cloudflared stays installed."

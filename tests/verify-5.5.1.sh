@@ -65,7 +65,7 @@ done
 export CIPI_LE_LIVE="${TMP}/le" CIPI_ORIGIN_CERT_DIR="${TMP}/origin"
 export CIPI_NGINX_SSL_SNIPPET="${TMP}/snippets/cipi-ssl.conf" CIPI_CERTBOT_RELOAD_HOOK="${TMP}/hooks/cipi-reload-nginx"
 for f in domain_is_wildcard domain_cert_name domain_url_host cert_names_for cert_names_cover app_tls_files app_has_tls \
-         app_on_cf_tunnel cert_file_names nginx_ensure_ssl_snippet certbot_ensure_reload_hook nginx_vhost_apply_tls parse_args; do
+         app_on_cf_tunnel tunnel_realip_line cert_file_names nginx_ensure_ssl_snippet certbot_ensure_reload_hook nginx_vhost_apply_tls parse_args; do
     body=$(fn "${LIB}/common.sh" "$f")
     [[ -n "$body" ]] || { fail "common.sh has no ${f}()"; continue; }
     eval "$body"

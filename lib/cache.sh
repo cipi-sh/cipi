@@ -95,6 +95,7 @@ CACHE_PARAMS_MAX=20
 CACHE_WARM_MAX=200
 [[ -z "${CACHE_WARM_PAUSE:-}" ]] && CACHE_WARM_PAUSE="0.3"
 [[ -z "${CACHE_WARM_CONNECT:-}" ]] && CACHE_WARM_CONNECT="127.0.0.1"
+[[ -z "${CACHE_WARM_QUEUE_DIR:-}" ]] && CACHE_WARM_QUEUE_DIR="/run/cipi-cache-warm"
 [[ -z "${CACHE_WARM_HTTP_PORT:-}" ]] && CACHE_WARM_HTTP_PORT="80"
 [[ -z "${CACHE_WARM_HTTPS_PORT:-}" ]] && CACHE_WARM_HTTPS_PORT="443"
 # The parameters a link carries for an analytics or an ad platform, and that
@@ -1050,9 +1051,13 @@ _cache_warm_target() {   # <app>
     if app_tls_files "$1" >/dev/null 2>&1; then echo "https ${CACHE_WARM_HTTPS_PORT}"; else echo "http ${CACHE_WARM_HTTP_PORT}"; fi
 }
 
-_cache_warm_curl() {   # <app> <path> [curl options…] — one request to this server, as the app's domain
+# One request to this server: a path as the app's domain, a URL as its own host
+# (a site of a WordPress network) — which --resolve keeps on this server too.
+_cache_warm_curl() {   # <app> <path|url> [curl options…]
     local app="$1" path="$2" domain scheme port url; shift 2
-    domain=$(app_get "$app" domain); [[ "$domain" =~ ^[A-Za-z0-9.-]+$ ]] || return 1
+    domain=$(app_get "$app" domain)
+    if [[ "$path" =~ ^https?://([A-Za-z0-9.-]+)(/.*)$ ]]; then domain="${BASH_REMATCH[1]}"; path="${BASH_REMATCH[2]}"; fi
+    [[ "$domain" =~ ^[A-Za-z0-9.-]+$ ]] || return 1
     read -r scheme port <<< "$(_cache_warm_target "$app")"
     url="${scheme}://${domain}"
     if [[ ( "$scheme" == https && "$port" != 443 ) || ( "$scheme" == http && "$port" != 80 ) ]]; then url+=":${port}"; fi
@@ -1099,7 +1104,7 @@ cache_warm() {   # <app> [path…] — without paths: the home page and the site
     [[ "$(app_get "$app" suspended)" == "true" ]] && { echo "0 0"; return 0; }
     max=$(cache_warm_limit "$app")
     while IFS= read -r p; do
-        [[ "$p" == /* && "$p" != *'*'* && "$p" != *[[:space:]]* ]] || continue
+        [[ ( "$p" == /* || "$p" =~ ^https?://[A-Za-z0-9.-]+/ ) && "$p" != *'*'* && "$p" != *[[:space:]]* ]] || continue
         st=$(_cache_warm_curl "$app" "$p" -o /dev/null -D - 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "x-cache-status:" { print toupper($2) }' | tail -1 || true)
         asked=$((asked + 1))
         case "$st" in
@@ -1116,16 +1121,105 @@ cache_warm() {   # <app> [path…] — without paths: the home page and the site
     echo "${asked} ${cached}"
 }
 
-# The same, detached: whoever emptied the cache does not wait for it.
-cache_warm_later() {   # <app> [path…]
-    local app="$1"; shift || true
+# What to ask for after a purge, one per line: the exact pages that went, and
+# for a /section/* the page it starts at, /section/ — not a feed, nor the
+# pagination of a listing, which visitors ask for less than Cipi would. The
+# page the plugins purge to see if Cipi answers does not exist: never that one.
+cache_warm_targets() {   # <page|url>…
+    local t path
+    for t in "$@"; do
+        [[ "$t" == */cipi-cache-check* ]] && continue
+        [[ "$t" =~ ^https?://[^/]+$ ]] && t+="/"
+        if [[ "$t" == *'*' ]]; then
+            t="${t%\*}"; path=$(sed -E 's#^https?://[^/]+##' <<< "$t")
+            [[ "$path" == */ && "$path" != */page/ && "$path" != */feed/ ]] || continue
+        fi
+        [[ "$t" != *'*'* ]] && printf '%s\n' "$t"
+    done | awk '!seen[$0]++'
+}
+
+# After a purge of some pages, or of every page (without one): warmed in the
+# background when the app has it on. Never a reason for the purge to fail.
+cache_warm_after_purge() {   # <app> [page|url…]
+    local app="$1" pages=() domain t; shift || true
+    cache_warm_enabled "$app" || return 0
+    if (( $# == 0 )); then cache_warm_later "$app" || true; return 0; fi
+    domain=$(app_get "$app" domain)
+    for t in "$@"; do
+        # Every page, said as one: /*, or the same of the app's own address.
+        case "$t" in "/*"|"https://${domain}/*"|"http://${domain}/*") cache_warm_later "$app" || true; return 0 ;; esac
+    done
+    mapfile -t pages < <(cache_warm_targets "$@")
+    (( ${#pages[@]} == 0 )) || cache_warm_later "$app" "${pages[@]}" || true
+    return 0
+}
+
+# The same, detached: whoever emptied the cache does not wait for it. One
+# warmer for an app, whoever asks: the pages go in a queue (root's, in /run),
+# each once however many purges name it and no more than the app's --max, and
+# are taken from it a few at a time.
+# Fifty posts saved one after the other are fifty purges — not fifty warmers
+# at work on the same site (cache-wp #26).
+cache_warm_later() {   # <app> [path|url…] — without pages: the home page and the sitemap
+    local app="$1" q running=false p max; shift || true
     if [[ -n "${CACHE_WARM_SYNC:-}" ]]; then CACHE_WARM_NO_VERIFY=1 cache_warm "$app" "$@" >/dev/null 2>&1 || true; return 0; fi
+    q=$(_cache_warm_queue "$app") || return 0
+    max=$(cache_warm_limit "$app")
+    {
+        flock 8
+        if (( $# == 0 )); then echo 'everything' > "$q"
+        # Everything is waiting: these are among it, or matter less.
+        elif ! grep -qxF everything "$q" 2>/dev/null; then
+            for p in "$@"; do
+                [[ "$p" != *$'\n'* ]] || continue
+                grep -qxF -- "$p" "$q" 2>/dev/null && continue
+                (( $(cat "$q" 2>/dev/null | wc -l) < max )) || break
+                printf '%s\n' "$p" >> "$q"
+            done
+        fi
+        # A warmer at work holds .run, and looks at the queue once more before
+        # it lets go of it — under this same lock: it will see these.
+        ( flock -n 9 ) 9>>"${q}.run" || running=true
+    } 8>>"${q}.lock"
+    [[ "$running" == true ]] && return 0
     if [[ "${EUID:-$(id -u)}" -eq 0 ]] && command -v systemd-run >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
         systemd-run --quiet --collect --no-block --unit="cipi-cache-warm-${app}-$(date +%s%N)" -p Nice=15 \
-            /usr/local/bin/cipi cache "$app" warm now --quiet -- "$@" >/dev/null 2>&1 && return 0
+            /usr/local/bin/cipi cache "$app" warm queue >/dev/null 2>&1 && return 0
     fi
-    ( setsid /usr/local/bin/cipi cache "$app" warm now --quiet -- "$@" </dev/null >/dev/null 2>&1 & ) 2>/dev/null || true
+    ( setsid "${CIPI_BIN:-/usr/local/bin/cipi}" cache "$app" warm queue </dev/null >/dev/null 2>&1 & ) 2>/dev/null || true
     return 0
+}
+
+_cache_warm_queue() {   # <app> — the queue's file, its folder made
+    _cache_app_ok "${1:-}" || return 1
+    [[ -d "$CACHE_WARM_QUEUE_DIR" ]] || mkdir -p -m 700 "$CACHE_WARM_QUEUE_DIR" 2>/dev/null || return 1
+    [[ ! -L "$CACHE_WARM_QUEUE_DIR" ]] || return 1
+    printf '%s/%s' "$CACHE_WARM_QUEUE_DIR" "$1"
+}
+
+# What the warmer runs: the queue, until it is empty. A second one has nothing
+# to do. With warming, or the cache, turned off meanwhile: the queue is dropped.
+cache_warm_drain() {   # <app>
+    local app="$1" q batch=()
+    q=$(_cache_warm_queue "$app") || return 0
+    exec 9>>"${q}.run"
+    flock -n 9 || { exec 9>&-; return 0; }
+    while true; do
+        {
+            flock 8
+            mapfile -t batch < <(head -n 10 "$q" 2>/dev/null)
+            if (( ${#batch[@]} == 0 )) || ! cache_warm_enabled "$app" || ! cache_enabled "$app"; then
+                rm -f "$q"
+                exec 9>&-   # before the lock goes: who comes next starts its own
+                return 0
+            fi
+            sed -i '1,10d' "$q" 2>/dev/null || rm -f "$q"
+        } 8>>"${q}.lock"
+        if [[ "${batch[0]}" == everything ]]; then batch=(); fi
+        # 8 and 9 are the locks: not for curl, nor for anything it leaves behind.
+        CACHE_WARM_NO_VERIFY=1 cache_warm "$app" "${batch[@]}" 8>&- 9>&- >/dev/null 2>&1 || true
+        sleep "$CACHE_WARM_PAUSE" 2>/dev/null || true
+    done
 }
 
 # With the app: its zone and its pages.
@@ -1871,7 +1965,7 @@ _cache_warm_cmd() {
                     --argjson en "$(cache_enabled "$app" && echo true || echo false)" '{app: $app, enabled: $en, warm: $w, warm_max: $m, warm_limit: $mm}'
                 return 0
             fi
-            if cache_warm_enabled "$app"; then echo -e "\n  Warming is ${BOLD}on${NC} for '${app}': after the cache is emptied (a deploy, clear, a purge), up to $(cache_warm_limit "$app") pages are asked for again — the home page and the sitemap's, or the exact pages purged.\n"
+            if cache_warm_enabled "$app"; then echo -e "\n  Warming is ${BOLD}on${NC} for '${app}': after the cache is emptied (a deploy, clear, a purge), up to $(cache_warm_limit "$app") pages are asked for again — the home page and the sitemap's, or the pages purged.\n"
             else echo -e "\n  Warming is off for '${app}': after the cache is emptied, the first visitor of each page waits for PHP.  ${DIM}cipi cache ${app} warm on${NC}\n"; fi
             return 0 ;;
         on)
@@ -1894,6 +1988,8 @@ _cache_warm_cmd() {
             res=$(cache_warm "$app" "${paths[@]}"); read -r asked cached <<< "$res"
             if [[ " $* " == *" --json "* ]]; then jq -n --arg app "$app" --argjson a "${asked:-0}" --argjson c "${cached:-0}" '{app: $app, asked: $a, cached: $c}'; return 0; fi
             success "Asked for ${asked} page(s) of '${app}': ${cached} are in the cache now$( (( asked > cached )) && echo " — the others are not pages the cache keeps (a cookie, a no-cache header, a redirect)" || true)" ;;
+        # What warms in the background runs (cache_warm_later): not a command to type.
+        queue) cache_warm_drain "$app" ;;
         *) error "Use: cipi cache ${app} warm [on [--max=30] | off | now]"; exit 1 ;;
     esac
 }
@@ -1927,12 +2023,7 @@ _cache_purge_cmd() {
     n=$(cache_purge "$app" "${targets[@]}") || rc=$?
     (( rc == 0 )) || { error "Could not purge the pages of '${app}'"; exit 1; }
     log_action "PAGE CACHE PURGED: ${app} (${n}) ${targets[*]:0:5}"
-    # Warm: the exact pages that went (a /section/* cannot be asked for).
-    if cache_warm_enabled "$app"; then
-        local wp=() w
-        for a in "${targets[@]}"; do w=$(sed -E 's#^https?://[^/]+##' <<< "$a"); [[ "$w" == /* && "$w" != *'*'* ]] && wp+=("$w"); done
-        (( ${#wp[@]} > 0 )) && cache_warm_later "$app" "${wp[@]}"
-    fi
+    cache_warm_after_purge "$app" "${targets[@]}"
     if [[ "$json" == true ]]; then
         jq -n --arg app "$app" --argjson n "${n:-0}" '{app: $app, enabled: true, purged: $n, targets: $ARGS.positional}' --args "${targets[@]}"
         return 0

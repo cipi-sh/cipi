@@ -19,21 +19,28 @@ All notable changes to Cipi are documented in this file.
   From a shell of the server nothing changes, whatever the switch says. It is changed from that shell only: `--yes` to turn it on without a terminal, `--json` to read it.
 - **`cipi api <domain> --allow-ips=203.0.113.7,10.0.0.0/8`** — who may call the API, from the first minute. In a terminal the install asks; Enter is everyone, as before. An address that is not one stops it before anything is installed. The summary, and `cipi api status`, say who may call and what the panel may do.
 
+### Fixed
+
+- **Warming did nothing after a purge from WordPress** (cache-wp #26, reported by [davideprevosto](https://github.com/davideprevosto)). `cipi cache <app> warm on` has been there since 6.0.0, and it worked after a deploy, `cipi cache <app> clear` and `cipi cache <app> purge`. A site purges from its own user through `/usr/local/bin/cipi-cache-clear`, and that command never looked at the setting: after a post was saved, the first visitor of each page waited for PHP. It warms now, for the WordPress plugin, for cipi/cache-php and for a script of the app's own.
+
 ### Changed
 
 - **A change of channels or triggers is told to the channels first.** `cipi notification` and `cipi smtp` send one notice, with who made the change, to every channel that is on before it — whatever that channel takes and whichever trigger is off. One notice for each command; one that is refused sends none.
 - **Three things now have a notification**, in the category Security: another server's key trusted (`sync_trust`), the update policy (`self_update_policy`), the API's IP whitelist and the switch above (`api_access`).
+- **Warming asks for a little more, and never twice at the same time.** After a purge of `/category/news/*` the page `/category/news/` is asked for as well; before, a section was skipped. A page of another site of a WordPress network is asked for by its own name. Each app has one warmer and one queue: fifty posts saved one after the other name the home page once, and no more pages wait than the app's `--max`.
 
 ### On update
 
 - **A panel that is already installed keeps the access commands on**: Transfer and SSH keys go on working from it. `cipi pending`, `cipi status` and the weekly mail ask you to choose until you do: `sudo cipi api access-commands off`, or `on` to keep them and end the notice. Turn them off unless you use them from the panel, and look at what is there: `sudo cipi ssh list`, `sudo cipi backup status`.
 - A server without a panel: nothing changes.
+- An app with `warm on`: a purge from WordPress now warms, as the setting says. With warming off nothing changes.
 - With cipi/api older than 1.65.0 the panel shows sudo's refusal instead of the command to run on the server. It updates itself the same night.
 
 ### Tests
 
 - `tests/verify-panel-access.sh` (105): a new panel, the update, the last panel removed; the sudoers with the switch on and off; every command refused to `www-data` and not to a shell, with nothing changed; stricter and looser for the update policy and the whitelist; the switch from the panel, with no terminal, with sudoers that `visudo` refuses; a file that is neither `on` nor `off`; each change of channels and triggers as the channels received it; `--allow-ips=`.
 - `verify-5.9.0`, `verify-5.11.2`, `verify-5.18.0` and `verify-5.19.0` test the panel with the access commands on.
+- `tests/verify-cache-params-warm.sh` (53, was 39): the purges the plugin sends, behind a real nginx; every page purged; warming off; the queue, with a warmer at work, a second one, more pages than `--max`, and warming turned off meanwhile.
 
 ## [6.0.5] — 2026-12-22
 

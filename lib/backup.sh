@@ -587,6 +587,7 @@ _bk_key_command() {
     local sub="${1:-show}"; shift||true
     case "$sub" in
         show)
+            panel_access_guard "backup key show"
             _bk_key_ensure || exit 1
             local by="${SUDO_USER:-root}"; [[ "$by" == "www-data" ]] && by="the panel"
             log_action "BACKUP KEY SHOWN (${by})"
@@ -2604,6 +2605,9 @@ _bk_configure() {
         [[ -n "$(eval "echo \${ARG_${f}+x}")" ]] && flagged=true
     done
     [[ "$bucket_flags" == true ]] && flagged=true
+    # Backups on this server alone are the panel's to set up; a bucket is a
+    # place to send them to.
+    [[ "$bucket_flags" != true ]] || panel_access_guard "backup configure --bucket=<bucket> …"
     local interactive=false
     [[ "$flagged" == false && -t 0 && "$from_panel" == false ]] && interactive=true
 
@@ -2812,6 +2816,7 @@ _bk_destination_show() {
 _bk_destination_add() {
     local mode="$1"; shift||true
     local name="${1:-}"; shift||true
+    panel_access_guard "backup destination ${mode} <name> …"
     [[ -z "$name" ]] && { error "Usage: cipi backup destination ${mode} <name> [--bucket=B] [--key=K] [--secret-stdin] [--region=R] [--endpoint=URL] | --type=sftp --host=H --user=U [--port=22] [--path=DIR]  [--use=<profile>]"; exit 1; }
     _bk_require_config
     _bk_valid_dest_name "$name" || { error "Invalid destination name '${name}' (lowercase letters, digits and dashes, 2-32 chars; 'local' is this server)"; exit 1; }
@@ -3001,6 +3006,7 @@ _bk_destination_key() {
 
 _bk_destination_remove() {
     local n="${1:-}"
+    panel_access_guard "backup destination remove <name>"
     [[ -z "$n" ]] && { error "Usage: cipi backup destination remove <name>"; exit 1; }
     _bk_require_config
     _bk_s3_exists "$n" || { error "No such destination: ${n}"; exit 1; }

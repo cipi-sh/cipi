@@ -911,11 +911,14 @@ _zt_disable() {
     rm -f /etc/apt/sources.list.d/cloudflared.list
     apt-get update -qq >/dev/null 2>&1 || true
 
+    local -a were=()
+    mapfile -t were < <(_zt_on_tunnel)
     st=$(echo "$st" | jq '.enabled = false | .lock_http = false | .lock_ssh = false
         | .lock_http_mode = "" | .hostnames = {} | .gui = {} | .api = {} | .ssh = {}
         | .tcp = {} | .service_tokens = {} | .previews = (.previews // {}) | .replica = false
         | .tunnel_id = "" | .tunnel_name = ""')
     _zt_state_write "$st"
+    _zt_vhosts_sync "${were[@]}" || warn "Some vhosts were not written again: see nginx -t"
 
     log_action "ZT DISABLE"
     log_event "Cloudflare Zero Trust disabled on $(hostname)"
@@ -1077,6 +1080,47 @@ _zt_status_mesh() {
 
 # ── hostname ─────────────────────────────────────────────────
 
+# What is on the tunnel, one per line: the apps, then gui and api.
+_zt_on_tunnel() {
+    _zt_state | jq -r '((.hostnames // {}) | keys[]),
+        (if (.gui.domain // "") != "" then "gui" else empty end),
+        (if (.api.domain // "") != "" then "api" else empty end)' 2>/dev/null || true
+}
+
+# The vhosts of these, written again after they joined the tunnel or left it.
+# The tunnel asks on :80 for pages a visitor asked over HTTPS: a :80 that
+# redirects to https:// sends the browser round in circles. The writers of the
+# vhosts know it (app_on_cf_tunnel, panel_on_cf_tunnel), but until 6.1.0
+# nobody called them here: an app with a certificate went on redirecting until
+# something else wrote its vhost, the panel and the API for ever.
+# Status 1: nginx refused one, and that one is as it was.
+_zt_vhosts_sync() {   # <app|gui|api>…
+    local t rc=0
+    for t in "$@"; do
+        case "$t" in
+            gui|api) panel_vhost_sync "$t" || rc=1 ;;
+            *)       _zt_app_vhost_sync "$t" || rc=1 ;;
+        esac
+    done
+    return $rc
+}
+
+_zt_app_vhost_sync() {   # <app>
+    local app="$1" vh="/etc/nginx/sites-available/${1}" saved
+    # Without a certificate :80 is all there is, on the tunnel or not.
+    app_exists "$app" 2>/dev/null && [[ -f "$vh" ]] && app_has_tls "$app" || return 0
+    # shellcheck source=/dev/null
+    declare -f _create_nginx_vhost >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
+    saved=$(mktemp) || return 1
+    cp -p "$vh" "$saved" || { rm -f "$saved"; return 1; }
+    if ! _create_nginx_vhost "$app" "$(app_get "$app" domain)" "$(app_get "$app" php)" || ! reload_nginx; then
+        cp -p "$saved" "$vh"; rm -f "$saved"
+        reload_nginx || true
+        return 1
+    fi
+    rm -f "$saved"
+}
+
 _zt_hostname() {
     local action="${1:-}"; shift || true
     case "$action" in
@@ -1117,10 +1161,16 @@ _zt_hostname_add() {
     st=$(echo "$st" | jq --arg a "$app" --argjson d "$domain_json" \
         '.hostnames[$a] = ((.hostnames[$a] // {}) + {domains:$d})')
     _zt_state_write "$st"
+    _zt_vhosts_sync "$app" || { _zt_vhost_refused "$app" "cipi zt hostname add ${app}"; exit 1; }
     _zt_reload_tunnel || exit 1
     log_action "ZT HOSTNAME ADD ${app}"
     success "${app} is public on the tunnel (CDN/WAF, no Access)"
     echo -e "  ${DIM}Protect it: cipi zt access enable ${app}${NC}"
+}
+
+_zt_vhost_refused() {   # <what> <command>
+    error "nginx refused the vhost of ${1}: on the tunnel it would answer with a redirect to itself, without end"
+    echo "  Fix what nginx says above (nginx -t), then again: ${2}"
 }
 
 # The panel (--gui) or the API (--api) on the tunnel: their own domain.
@@ -1140,6 +1190,7 @@ _zt_hostname_add_special() {
     st=$(echo "$st" | jq --arg t "$t" --arg d "$domain" --arg z "$zone" --arg r "$rec" \
         '.[$t] = ((.[$t] // {}) + {domain:$d, zone_id:$z, dns_id:$r})')
     _zt_state_write "$st"
+    _zt_vhosts_sync "$t" || { _zt_vhost_refused "$(_zt_target_label "$t")" "cipi zt hostname add --${t}"; exit 1; }
     _zt_reload_tunnel || exit 1
     log_action "ZT HOSTNAME ADD ${t} ${domain}"
     if [[ "$t" == gui ]]; then
@@ -1165,6 +1216,7 @@ _zt_hostname_remove() {
         _zt_dns_delete "$(echo "$st" | jq -r --arg t "$t" '.[$t].zone_id // empty')" "$(echo "$st" | jq -r --arg t "$t" '.[$t].dns_id // empty')"
         st=$(echo "$st" | jq --arg t "$t" '.[$t] = {}')
         _zt_state_write "$st"
+        _zt_vhosts_sync "$t" || warn "The vhost of $(_zt_target_label "$t") was not written again: see nginx -t"
         _zt_reload_tunnel || true
         log_action "ZT HOSTNAME REMOVE ${t}"
         success "$( [[ "$t" == gui ]] && echo GUI || echo API ) removed from the tunnel"
@@ -1182,6 +1234,7 @@ _zt_hostname_remove() {
         | while read -r z r; do _zt_dns_delete "$z" "$r"; done
     st=$(_zt_state | jq --arg a "$app" 'del(.hostnames[$a])')
     _zt_state_write "$st"
+    _zt_vhosts_sync "$app" || warn "The vhost of ${app} was not written again: see nginx -t"
     _zt_reload_tunnel || true
     log_action "ZT HOSTNAME REMOVE ${app}"
     success "${app} removed from the tunnel"
@@ -1931,16 +1984,19 @@ _zt_lock_http_refuse_http01() {
     return 0
 }
 
-_zt_all_http_on_tunnel() {
+# What nginx serves and the tunnel does not carry, one per line: apps, the
+# panel, the API. 80/443 are closed to everyone only when nothing is left: until
+# 6.1.0 the API was not looked at, and one that was not on the tunnel could be
+# reached by nobody after `lock http`.
+_zt_http_off_tunnel() {
     local st a
     st=$(_zt_state)
     while IFS= read -r a; do
         [[ -z "$a" ]] && continue
-        echo "$st" | jq -e --arg a "$a" '.hostnames[$a] != null' >/dev/null 2>&1 || return 1
+        echo "$st" | jq -e --arg a "$a" '.hostnames[$a] != null' >/dev/null 2>&1 || echo "$a"
     done < <(vault_read apps.json | jq -r 'keys[]?' 2>/dev/null)
-    if _zt_gui_domain >/dev/null 2>&1; then
-        [[ -n "$(echo "$st" | jq -r '.gui.domain // empty')" ]] || return 1
-    fi
+    if _zt_gui_domain >/dev/null 2>&1 && [[ -z "$(echo "$st" | jq -r '.gui.domain // empty')" ]]; then echo "the panel"; fi
+    if _zt_api_domain >/dev/null 2>&1 && [[ -z "$(echo "$st" | jq -r '.api.domain // empty')" ]]; then echo "the API"; fi
     return 0
 }
 
@@ -1999,14 +2055,17 @@ _zt_lock_http() {
             || { info "Aborted"; return 0; }
     fi
     _zt_fetch_ips || true
-    local mode="cf-ips"
-    if _zt_all_http_on_tunnel; then
+    local mode="cf-ips" off
+    off=$(_zt_http_off_tunnel | paste -sd, | sed 's/,/, /g')
+    if [[ -z "$off" ]]; then
         mode="dark"
         step "Every HTTP hostname is on the tunnel — closing 80/443 entirely"
         _zt_lock_http_dark
     else
-        step "Some apps are not on the tunnel — 80/443 only from Cloudflare IPs"
+        step "Not on the tunnel: ${off} — 80/443 only from Cloudflare IPs"
         _zt_lock_http_cf_ips
+        echo -e "  ${DIM}They answer only behind Cloudflare's proxy (the orange cloud). To close the ports to everyone:${NC}"
+        echo -e "  ${DIM}cipi zt hostname add <app|--gui|--api>, then cipi zt lock http again — or cipi zt lockdown${NC}"
     fi
     local st
     st=$(_zt_state)
@@ -2246,6 +2305,9 @@ _zt_replica_join() {
         | .hostnames = $b.hostnames | .gui = $b.gui | .api = $b.api | .ssh = $b.ssh | .tcp = $b.tcp
         | .lock_http = (.lock_http // false) | .lock_ssh = (.lock_ssh // false)')
     _zt_state_write "$st"
+    local -a names=()
+    mapfile -t names < <(_zt_on_tunnel)
+    _zt_vhosts_sync "${names[@]}" || { error "nginx refused a vhost (see above): fix it (nginx -t) and join again"; exit 1; }
     _zt_write_unit
     _zt_reload_tunnel || exit 1
     log_action "ZT REPLICA JOIN tunnel=${id} from=$(echo "$b" | jq -r .from)"
@@ -2281,9 +2343,12 @@ _zt_replica_leave() {
     systemctl daemon-reload 2>/dev/null || true
     rm -rf "$ZT_CF_DIR"
     local st
+    local -a were=()
+    mapfile -t were < <(_zt_on_tunnel)
     st=$(_zt_state | jq '.enabled = false | .replica = false | .lock_http = false | .lock_ssh = false | .lock_http_mode = ""
         | .hostnames = {} | .gui = {} | .api = {} | .ssh = {} | .tcp = {} | .service_tokens = {} | .tunnel_id = "" | .tunnel_name = ""')
     _zt_state_write "$st"
+    _zt_vhosts_sync "${were[@]}" || warn "Some vhosts were not written again: see nginx -t"
     log_action "ZT REPLICA LEAVE"
     log_event "Left the Cloudflare Tunnel on $(hostname)"
     success "The tunnel no longer runs here; the other servers keep it. cloudflared stays installed."

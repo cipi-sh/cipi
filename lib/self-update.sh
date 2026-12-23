@@ -182,8 +182,8 @@ _su_policy_json() {
 # cipi self-update policy [--verify=on|off] [--delay=12h|off] [--json]
 selfupdate_policy() {
     parse_args "$@"
-    local p changed=false
-    p=$(_su_policy)
+    local p before changed=false
+    p=$(_su_policy); before="$p"
     if [[ -n "${ARG_verify:-}" ]]; then
         case "${ARG_verify}" in
             on|true|yes)
@@ -240,9 +240,20 @@ selfupdate_policy() {
         changed=true
     fi
     if [[ "$changed" == true ]]; then
+        # The panel may make the updates stricter; a check turned off or a
+        # shorter delay is one of the commands that give access.
+        if jq -ne --argjson a "$before" --argjson b "$p" '($a.verify and ($b.verify | not)) or $b.delay_hours < $a.delay_hours' >/dev/null; then
+            panel_access_guard "self-update policy --verify=off --delay=off"
+        fi
         printf '%s' "$p" | vault_write selfupdate.json
         _su_delay_cron_sync
         log_action "SELF-UPDATE POLICY: verify=$(jq -r '.verify' <<< "$p") delay=$(jq -r '.delay_hours' <<< "$p")h"
+        if [[ "$(jq -cS . <<< "$before")" != "$(jq -cS . <<< "$p")" ]]; then
+            cipi_notify \
+                "How Cipi updates itself changed on $(hostname)" \
+                "The update policy was changed (cipi self-update policy, by $(notify_actor)).\n\nServer: $(hostname)\nSignature check: $(jq -r 'if .verify then "on" else "off" end' <<< "$p") (it was $(jq -r 'if .verify then "on" else "off" end' <<< "$before"))\nDelay: $(jq -r '.delay_hours' <<< "$p")h (it was $(jq -r '.delay_hours' <<< "$before")h)\nTime: $(notify_now)" \
+                self_update_policy || true
+        fi
     fi
     if [[ "${ARG_json:-}" == "true" ]]; then _su_policy_json; return 0; fi
     local j; j=$(_su_policy_json)

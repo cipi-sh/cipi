@@ -239,6 +239,8 @@ exit 0
 EOF
 chmod +x "${BIN}"/* "${PKG}"/*
 
+# The panel with its access commands on (off since 6.1.0: tests/verify-panel-access.sh).
+echo on > "$CFG/panel-access"
 ENVV=(PATH="${BIN}:${PATH}" STATE="$STATE" PKG="$PKG" BIN="$BIN" CIPI_LIB="$LIB" CIPI_CONFIG="$CFG" CIPI_LOG="${TMP}/log"
       MESH_TS_KEYRING="${APT}/keyrings/tailscale.gpg" MESH_TS_LIST="${APT}/lists/tailscale.list"
       MESH_NB_KEYRING="${APT}/keyrings/netbird.asc" MESH_NB_LIST="${APT}/lists/netbird.list"
@@ -1023,6 +1025,7 @@ grep -q 'exceeded the timeout' "${ROOT}/CHANGELOG.md" && grep -q 'cipi_build_tim
 # ── the two clocks, per app: cipi app deploy-config, cipi.yml ──
 echo "--- deploy-config: --build-timeout, --step-timeout"
 DCD="${TMP}/dc"; mkdir -p "$DCD/cfg" "$DCD/lib" "$DCD/log"
+echo on > "$DCD/cfg/panel-access"   # the panel with its access commands on
 for a in shop front static early; do mkdir -p "$DCD/home/$a/.deployer"; done
 printf '%s\n' '{"shop":{"php":"8.5","repository":"git@github.com:acme/shop.git","branch":"main"},
   "front":{"php":"8.5","custom":true,"runtime":"node","node_build":"npm run build","node_mode":"spa","node_version":"22","node_output":"dist","repository":"git@github.com:acme/front.git","branch":"main"},
@@ -1390,6 +1393,7 @@ grep -q '_cache_sudoers_ensure' "${LIB}/migrations/5.18.0.sh" && pass "the migra
 
 echo "--- backups to SFTP: a VPS, a Storage Box"
 BS="${TMP}/bsftp"; mkdir -p "$BS/bin" "$BS/cfg" "$BS/log" "$BS/remote" "$BS/run/apps/shop" "$BS/run/databases/mariadb"
+echo on > "$BS/cfg/panel-access"   # the panel with its access commands on
 # sftp as a stand-in: the batch runs against $BS/remote, the user's home there.
 cat > "$BS/bin/sftp" <<'STUB'
 #!/bin/bash

@@ -309,6 +309,7 @@ _alerts_add() {
     fi
 
     _alerts_build_channel "$type" "$id"
+    _alert_before_change "The channel ${id} (${type}) was added"
     vault_read alerts.json | jq --argjson ch "$_ALERT_CH" '.channels += [$ch]' | vault_write alerts.json
     log_action "ALERT CHANNEL ADD: ${id} (${type})"
     success "Channel '${id}' (${type}) added — every notification trigger reaches it unless you choose (cipi notification events ${id} …)"
@@ -350,10 +351,17 @@ _alerts_update() {
     # type: it stays as it was.
     ch=$(jq -c --argjson e "$enabled" --argjson ev "$(jq -c '.events // null' <<<"$cur")" \
         '.enabled = $e | if $ev == null then . else .events = $ev end' <<<"$_ALERT_CH")
+    _alert_before_change "The channel ${id} (${type}) was changed"
     vault_read alerts.json | jq --arg id "$id" --argjson ch "$ch" \
         '.channels |= map(if .id == $id then $ch else . end)' | vault_write alerts.json
     log_action "ALERT CHANNEL UPDATE: ${id} (${type})"
     success "Channel '${id}' (${type}) updated"
+}
+
+# The channels in place hear of the change first (lib/notifications.sh).
+_alert_before_change() {
+    declare -f _notify_before_change >/dev/null 2>&1 || return 0
+    _notify_before_change "$1"
 }
 
 # Validates the ARG_* of a channel of <type> and leaves it, as JSON, in
@@ -421,6 +429,7 @@ _alerts_remove() {
         error "Channel '${id}' not found"
         exit 1
     fi
+    _alert_before_change "The channel ${id} was removed"
     vault_read alerts.json | jq --arg id "$id" '.channels |= map(select(.id != $id))' | vault_write alerts.json
     log_action "ALERT CHANNEL REMOVE: ${id}"
     success "Channel '${id}' removed"
@@ -433,6 +442,7 @@ _alerts_set_enabled() {
         error "Channel '${id}' not found"
         exit 1
     fi
+    _alert_before_change "The channel ${id} was turned $([[ "$enabled" == "true" ]] && echo on || echo off)"
     vault_read alerts.json | jq --arg id "$id" --argjson e "$enabled" \
         '.channels |= map(if .id == $id then .enabled = $e else . end)' | vault_write alerts.json
     if [[ "$enabled" == "true" ]]; then

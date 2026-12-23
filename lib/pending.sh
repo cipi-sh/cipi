@@ -23,6 +23,8 @@
 #   - apps that still share one Valkey instance and one password
 #   - an app run by a Supervisor program that is not Cipi's, as root
 #   - Ubuntu's security updates not automatic; logrotate refusing a Cipi rule
+#   - a panel that may give access to the server, which nobody has chosen: it
+#     is how the update to 6.1.0 found it (cipi api access-commands)
 #
 #   cipi pending [--json]     the list
 #   cipi pending --cron       daily: mails the list when it changed, and
@@ -411,6 +413,15 @@ _pending_logrotate() {
         "cipi app fix-permissions   (it rewrites Cipi's rules and takes Cipi's logs out of the rules of other packages; to see what logrotate says: logrotate -d /etc/logrotate.conf)"
 }
 
+# On because it always was, not because somebody wants it: said until a person
+# answers, with on or off (cipi-sh/gui#50).
+_pending_panel_access() {
+    _panel_access_lib || return 0
+    _cipi_panel_installed && cipi_panel_access_kept || return 0
+    _pending_add warning panel-access "The panel may give access to this server (SSH keys, a mesh network, apps and backups sent elsewhere): a stolen session or token is enough to take it" \
+        "sudo cipi api access-commands off   (or on, to keep it as it is and end this notice)"
+}
+
 # Fills PENDING_ITEMS, and keeps the list for `cipi status` (the panel asks
 # for the status every few seconds: it reads the list, it does not rebuild it).
 pending_collect() {
@@ -430,6 +441,7 @@ pending_collect() {
     _pending_stray_programs
     _pending_unattended
     _pending_logrotate
+    _pending_panel_access
     _pending_cache_write
     return 0
 }

@@ -1307,19 +1307,23 @@ show_help_topic() {
             echo ""
             ;;
 
-        git|github|gitlab|bitbucket|azure|origin|codecommit)
+        git|github|gitlab|hub|bitbucket|azure|origin|codecommit)
             _help_topic_header "Git integration"
             echo ""
             _help_cmd "cipi git status"                "Git provider status"
             _help_cmd "cipi git github-token <token>"  "Save GitHub PAT"
             _help_cmd "cipi git gitlab-token <token>"  "Save GitLab PAT"
             _help_cmd "cipi git gitlab-url <url>"      "Self-hosted GitLab URL"
+            _help_cmd "cipi git hub-url <url>"         "Where your Hub is ${DIM}(self-hosted Git: hub.web.ap.it)${NC}"
+            _help_cmd "cipi git hub-token <token>"     "Save Hub access token ${DIM}(made with 'Use the API too')${NC}"
+            _help_cmd "cipi git hub-deploy-token <app> <token>" "Give an app a deploy token made by hand in Hub"
             _help_cmd "cipi git origin-token <token>"  "Save Cursor Origin API key"
             _help_cmd "cipi git bitbucket-token <token>" "Save Bitbucket API token"
             _help_cmd "cipi git azure-token <PAT>"     "Save Azure DevOps PAT"
             _help_cmd "cipi git codecommit-token <ak> <sk> <user>" "AWS access key + IAM user"
             _help_cmd "cipi git remove-github"         "Remove GitHub token"
             _help_cmd "cipi git remove-gitlab"         "Remove GitLab token + URL"
+            _help_cmd "cipi git remove-hub"            "Remove Hub token + URL"
             _help_cmd "cipi git remove-origin"         "Remove Origin token"
             _help_cmd "cipi git remove-bitbucket"      "Remove Bitbucket token"
             _help_cmd "cipi git remove-azure"          "Remove Azure DevOps PAT"
@@ -1327,6 +1331,7 @@ show_help_topic() {
             _help_cmd "cipi git refresh [app]"         "Re-sync deploy keys + webhooks"
             _help_note "refresh flags: --rotate-keys --rotate-secret --force  (one app's key: cipi app deploy-key <app> --regenerate)"
             _help_cmd "cipi git check [app]"           "Can the deploy key read the repository (and its branch)?"
+            _help_note "Hub: HTTPS only — each app reads its repository with a deploy token of its own, not with the SSH key"
             _help_note "Origin: account SSH key; no per-repo HTTP webhook"
             _help_note "CodeCommit: IAM SSH key (max 5 per user); no HTTP webhook"
             echo ""

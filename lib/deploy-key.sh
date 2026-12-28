@@ -68,6 +68,12 @@ _dk_type() {   # <public key>
     awk '{ sub(/^ssh-/, "", $1); print $1 }' <<< "${1:-}"
 }
 
+# Hub has no SSH: the app reads its repository there with a deploy token of its
+# own (git.sh), and this key only signs Deployer in to this server.
+_dk_by_token() {   # <provider>
+    [[ "${1:-}" == "hub" ]]
+}
+
 # Where the key goes on each forge — one line for a known one, all of them
 # for a repository Cipi has no API for.
 _dk_where() {   # <provider>
@@ -104,12 +110,15 @@ _dk_json() {   # <app>
     key_id=$(app_get "$app" git_deploy_key_id); [[ "$key_id" == "null" ]] && key_id=""
     [[ -n "$provider" ]] && label=$(_git_provider_label "$provider")
     where=$(_dk_where "$provider")
+    # The ID saved for Hub is the token's: this key is on no repository.
+    local by_token=false
+    _dk_by_token "$provider" && { by_token=true; key_id=""; }
     local ready=false
     [[ -n "$provider" ]] && _git_provider_ready "$provider" && ready=true
     jq -n --arg app "$app" --arg pub "$pub" --arg type "$(_dk_type "$pub")" --arg fp "$(_dk_fingerprint "$pub")" \
         --arg repository "$repository" --arg branch "$branch" --argjson public "$public" \
         --arg provider "$provider" --arg label "$label" --arg key_id "$key_id" --argjson token "$ready" \
-        --arg where "$where" '{
+        --argjson by_token "$by_token" --arg where "$where" '{
         app: $app,
         public_key: (if $pub == "" then null else $pub end),
         type: (if $pub == "" then null else $type end),
@@ -117,14 +126,15 @@ _dk_json() {   # <app>
         repository: (if $repository == "" then null else $repository end),
         branch: (if $repository == "" then null elif $branch == "" then "main" else $branch end),
         public_repository: $public,
-        needed: ($repository != "" and ($public | not)),
+        needed: ($repository != "" and ($public | not) and ($by_token | not)),
+        reads_with: (if $repository == "" or $public then null elif $by_token then "token" else "key" end),
         provider: (if $provider == "" then null else $provider end),
         provider_label: (if $label == "" then null else $label end),
         token: $token,
         registered: ($provider != "" and $key_id != ""),
         key_id: (if $key_id == "" then null else $key_id end),
         title: ("cipi:" + $app),
-        where: (if $repository == "" or $public then [] else ($where | split("\n") | map(select(. != ""))) end)
+        where: (if $repository == "" or $public or $by_token then [] else ($where | split("\n") | map(select(. != ""))) end)
     }'
 }
 
@@ -153,6 +163,10 @@ _dk_show() {   # <app>
     elif [[ "$(jq -r '.public_repository' <<< "$j")" == "true" ]]; then
         printf "  %-12s %s\n" "Repository" "$repository"
         printf "  %-12s ${DIM}%s${NC}\n" "" "public and not yours, read over https: no deploy key on it"
+    elif _dk_by_token "$provider"; then
+        printf "  %-12s %s ${DIM}(%s)${NC}\n" "Repository" "$repository" "$branch"
+        printf "  %-12s ${DIM}%s${NC}\n" "" "on Hub, read with a deploy token of the app's own: this key is not needed there"
+        printf "  %-12s ${DIM}%s${NC}\n" "" "a new token: cipi git refresh ${app}"
     else
         printf "  %-12s %s ${DIM}(%s)${NC}\n" "Repository" "$repository" "$branch"
         if [[ "$(jq -r '.registered' <<< "$j")" == "true" ]]; then
@@ -218,7 +232,11 @@ _dk_regenerate() {   # <app>
     provider=$(_dk_provider "$app")
     [[ -n "$provider" ]] && label=$(_git_provider_label "$provider")
     [[ "$provider" == "codecommit" ]] && forge_type="rsa"
-    if [[ -n "$provider" ]] && _git_provider_ready "$provider"; then
+    # On Hub the token reads the repository, and it stays: only the key of this
+    # server changes, as for an app whose repository needs no key.
+    local by_token=false
+    _dk_by_token "$provider" && { by_token=true; key_id=""; }
+    if [[ -n "$provider" && "$by_token" != true ]] && _git_provider_ready "$provider"; then
         token=true
         repo_id=$(_git_parse_repo "$provider" "$repository")
         [[ "$manual" == true ]] || auto=true
@@ -233,7 +251,7 @@ _dk_regenerate() {   # <app>
     fi
 
     # The repository needs the key, and Cipi cannot put it there.
-    if [[ -n "$repository" && "$public" != "true" && "$auto" != true ]]; then
+    if [[ -n "$repository" && "$public" != "true" && "$by_token" != true && "$auto" != true ]]; then
         if [[ "$manual" == true && "$token" == true ]]; then
             warn "--manual: ${label} is not asked — deploys of '${app}' fail until you add the new key to the repository"
         elif [[ -n "$provider" ]]; then
@@ -368,7 +386,7 @@ _dk_regenerate() {   # <app>
     log_action "DEPLOY KEY REGENERATED: ${app} provider=${provider:-none} registered=${registered}$([[ "$manual" == true ]] && echo " manual=true") old=${old_fp:-none} new=${new_fp}"
     cipi_notify \
         "Cipi deploy key regenerated: ${app} on $(hostname)" \
-        "The deploy key of ${app} was replaced.\n\nServer: $(hostname)\nApp: ${app}\nRepository: ${repository:-none}\nOld key: ${old_fp:-none}\nNew key: ${new_fp}\nOn the repository: $([[ "$registered" == true ]] && echo "added by Cipi (${label})" || echo "to be added by hand")\nTime: $(notify_now)" \
+        "The deploy key of ${app} was replaced.\n\nServer: $(hostname)\nApp: ${app}\nRepository: ${repository:-none}\nOld key: ${old_fp:-none}\nNew key: ${new_fp}\nOn the repository: $([[ "$registered" == true ]] && echo "added by Cipi (${label})" || { [[ "$by_token" == true ]] && echo "nothing to change, Hub is read with a deploy token" || echo "to be added by hand"; })\nTime: $(notify_now)" \
         git_configure
 
     echo -e "\n${BOLD}Deploy key of '${app}'${NC}\n"
@@ -378,6 +396,8 @@ _dk_regenerate() {   # <app>
         printf "  %-12s ${DIM}%s${NC}\n" "Repository" "none — the key reads no repository"
     elif [[ "$public" == "true" ]]; then
         printf "  %-12s ${DIM}%s${NC}\n" "Repository" "public and not yours, read over https: nothing to change on it"
+    elif [[ "$by_token" == true ]]; then
+        printf "  %-12s ${DIM}%s${NC}\n" "Repository" "on Hub, read with the app's deploy token: nothing to change on it"
     elif [[ "$registered" != true ]]; then
         echo ""
         echo -e "  ${YELLOW}Add it to the repository, read access only — deploys fail until it is there:${NC}"

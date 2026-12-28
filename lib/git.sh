@@ -1,7 +1,7 @@
 #!/bin/bash
 #############################################
 # Cipi — Git Provider Integration
-# Deploy key + webhook automation for GitHub, GitLab,
+# Deploy key + webhook automation for GitHub, GitLab, Hub,
 # Cursor Origin, Bitbucket, Azure DevOps, and AWS CodeCommit.
 #############################################
 
@@ -77,10 +77,14 @@ git_seed_app_known_hosts() {
 
 # ── DETECT PROVIDER ──────────────────────────────────────────
 
-# Returns: github, gitlab, origin, bitbucket, azure, codecommit, or empty
+# Returns: hub, github, gitlab, origin, bitbucket, azure, codecommit, or empty.
+# Hub first: it is on a domain of one's own, which may be called anything, and
+# only the address saved with `cipi git hub-url` says so.
 _git_detect_provider() {
     local url="$1"
-    if [[ "$url" == *"github.com"* ]]; then
+    if _git_is_hub "$url"; then
+        echo "hub"
+    elif [[ "$url" == *"github.com"* ]]; then
         echo "github"
     elif [[ "$url" == *"origin.cursor.com"* || "$url" == *"cursor.com/codebase"* ]]; then
         echo "origin"
@@ -103,6 +107,9 @@ _git_provider_ready() {
             && -n "$(_git_server_get codecommit_secret_key)" \
             && -n "$(_git_server_get codecommit_iam_user)" ]]
             ;;
+        hub)
+            [[ -n "$(_git_server_get hub_url)" && -n "$(_git_server_get hub_token)" ]]
+            ;;
         *)
             [[ -n "$(_git_server_get "${provider}_token")" ]]
             ;;
@@ -111,7 +118,7 @@ _git_provider_ready() {
 
 _git_provider_webhooks() {
     case "$1" in
-        github|gitlab|bitbucket|azure) return 0 ;;
+        github|gitlab|bitbucket|azure|hub) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -119,6 +126,12 @@ _git_provider_webhooks() {
 _git_token_hint() {
     case "$1" in
         codecommit) echo "cipi git codecommit-token <access-key> <secret-key> <iam-user>" ;;
+        hub)
+            if [[ -n "$(_git_server_get hub_url)" ]]; then
+                echo "cipi git hub-token <token>"
+            else
+                echo "cipi git hub-url <url> && cipi git hub-token <token>"
+            fi ;;
         *) echo "cipi git ${1}-token <token>" ;;
     esac
 }
@@ -131,8 +144,15 @@ _git_provider_label() {
         bitbucket) echo "Bitbucket" ;;
         azure) echo "Azure DevOps" ;;
         codecommit) echo "CodeCommit" ;;
+        hub) echo "Hub" ;;
         *) echo "$1" ;;
     esac
+}
+
+# What the app reads its repository with, as the messages call it: Hub has no
+# SSH, so there it is a token and not a key.
+_git_key_word() {
+    [[ "${1:-}" == "hub" ]] && echo "deploy token" || echo "deploy key"
 }
 
 # ── PARSE REPO URL ───────────────────────────────────────────
@@ -194,6 +214,12 @@ _git_parse_codecommit_repo() {
     echo "${region}/${repo}"
 }
 
+# Hub: https://hub.example.com/git/project/repo.git → project/repo. The last two
+# parts, whatever the address: it may be the one Hub had before it moved.
+_git_parse_hub_repo() {
+    echo "$1" | sed -E 's|/+$||; s|.*/([^/]+/[^/]+)$|\1|; s|\.git$||'
+}
+
 _codecommit_region() { echo "$1" | cut -d/ -f1; }
 _codecommit_repo()   { echo "$1" | cut -d/ -f2-; }
 
@@ -205,6 +231,7 @@ _git_parse_repo() {
         bitbucket)  _git_parse_bitbucket_repo "$2" ;;
         azure)      _git_parse_azure_repo "$2" ;;
         codecommit) _git_parse_codecommit_repo "$2" ;;
+        hub)        _git_parse_hub_repo "$2" ;;
     esac
 }
 
@@ -243,9 +270,12 @@ _gitlab_access_hint() {
 _bitbucket_access_hint() {
     echo "check the workspace/repository in the app's repository URL, then the token: it needs 'Repositories: Admin' (deploy keys) and 'Webhooks: Read and write'. Save a new one with: cipi git bitbucket-token <token>"
 }
+_hub_access_hint() {
+    echo "check the project/repository in the app's repository URL, then the token: it is made with 'Use the API too' ticked, by an owner or a maintainer of the project. Save a new one with: cipi git hub-token <token>"
+}
 
 # One line per failed call: what, where, the HTTP code, and what it means.
-# Usage: _git_api_fail <github|gitlab|bitbucket> <what> <repo> <code> <body>
+# Usage: _git_api_fail <github|gitlab|bitbucket|hub> <what> <repo> <code> <body>
 _git_api_fail() {
     local provider="$1" what="$2" repo="$3" code="$4" body="$5" label msg hint
     label=$(_git_provider_label "$provider")
@@ -278,6 +308,7 @@ _git_repo_visible() {
         github)    resp=$(_github_api GET "/repos/${repo}") || resp="" ;;
         gitlab)    resp=$(_gitlab_api GET "/projects/${repo}") || resp="" ;;
         bitbucket) resp=$(_bitbucket_api GET "/repositories/$(_bitbucket_ws_repo "$repo")") || resp="" ;;
+        hub)       resp=$(_hub_api GET "/repositories/${repo}") || resp="" ;;
         *) return 2 ;;
     esac
     code=$(_git_http_code "$resp")
@@ -1029,6 +1060,182 @@ EOF
     } | app_write "$app" "$cfg" 600
 }
 
+# ── HUB ──────────────────────────────────────────────────────
+#
+# Hub (https://hub.web.ap.it) is a Git host of one's own. It is on a domain of
+# yours, so its address is saved (cipi git hub-url), and a repository is Hub's
+# when its URL starts there: https://hub.example.com/git/<project>/<repo>.git.
+#
+# It speaks HTTPS and no SSH, so the app's SSH key opens nothing on it. In its
+# place Hub makes a deploy token, which reads one repository and nothing else:
+# it is the app's own (~/.cipi/git-credentials, 600), and the app user's Git
+# reads it there. The server's token (cipi git hub-token) stays in server.json
+# and never reaches an app.
+#
+# The webhook is signed as GitHub's is (X-Hub-Signature-256).
+
+# https://<anything>/git/<project>/<repo>: the shape of a Hub's address. Looked at
+# before server.json is read: no other URL costs a read of the vault.
+_git_hub_shape() {   # <repository>
+    [[ "${1:-}" =~ ^https://[^/@]+(/[^@]*)?/git/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]
+}
+
+_git_is_hub() {   # <repository>
+    local base
+    _git_hub_shape "${1:-}" || return 1
+    base=$(_git_server_get hub_url 2>/dev/null) || return 1
+    [[ -n "$base" && "${1%/git/*/*}" == "$base" ]]
+}
+
+# A repository at an address shaped like Hub's, on a server that has not been
+# told of a Hub there: what to type.
+_git_hub_tip() {   # <app> <repository>
+    _git_hub_shape "$2" || return 0
+    info "If that is a Hub: cipi git hub-url ${2%/git/*/*} && cipi git hub-token <token> && cipi git refresh ${1}"
+}
+
+_hub_api() {
+    local method="$1" endpoint="$2" data="${3:-}"
+    local token base
+    token=$(_git_server_get "hub_token"); base=$(_git_server_get "hub_url")
+    [[ -z "$token" || -z "$base" ]] && return 1
+
+    local args=(-sS --connect-timeout 10 --max-time 30 -w "\n%{http_code}" -X "$method"
+        -H "Accept: application/json"
+        -H "Authorization: Bearer ${token}")
+    [[ -n "$data" ]] && args+=(-H "Content-Type: application/json" -d "$data")
+
+    curl "${args[@]}" "${base}/api/v1${endpoint}"
+}
+
+# The file the app's Git reads the token from, one line per repository, and the
+# two lines of ~/.gitconfig that say so — for that host only, and by path:
+# without useHttpPath the token of one repository would be sent for every other
+# one of the same Hub. A line for another repository (a private package of
+# yours) is left where it is. Everything is written by the app user.
+#
+# Git only reads it: `get` is the one thing the helper passes on. After a sign-in
+# Git also asks its helper to keep the password or to drop it, and `store` does
+# both in the file: it wrote the line again its own way (a port as %3a), so that
+# the next token was added after the old one; and one 401 — a Hub being put back
+# from a backup — took the app's token away for good.
+_hub_credentials_file() { printf '/home/%s/.cipi/git-credentials' "$1"; }
+
+_hub_credentials_write() {   # <app> <repository> <token>
+    local app="$1" where="${2#https://}" token="$3" file host
+    file=$(_hub_credentials_file "$app"); host="${where%%/*}"
+    app_mkdir "$app" "${file%/*}" 700 || return 1
+    {
+        _hub_credentials_others "$app" "$where"
+        printf 'https://cipi:%s@%s\n' "$token" "$where"
+    } | app_write "$app" "$file" 600 || return 1
+    _hub_credentials_config "$app" "$host"
+}
+
+_hub_credentials_config() {   # <app> <host>
+    # shellcheck disable=SC2016
+    app_sh "$1" 'export HOME="$1"
+        git config --global "credential.https://$3.helper" "!f() { [ \"\$1\" != get ] || git credential-store --file $2 get; }; f" \
+            && git config --global "credential.https://$3.useHttpPath" true' \
+        "/home/$1" "$(_hub_credentials_file "$1")" "$2" < /dev/null
+}
+
+# The lines of the file that are not this repository's.
+_hub_credentials_others() {   # <app> <host/path>
+    local file; file=$(_hub_credentials_file "$1")
+    [[ -f "$file" ]] || return 0
+    app_read "$1" "$file" | awk -v w="@$2" 'length($0) && substr($0, length($0) - length(w) + 1) != w' || true
+}
+
+# The app no longer reads this repository.
+_hub_credentials_forget() {   # <app> <repository>
+    local app="$1" file rest
+    file=$(_hub_credentials_file "$app")
+    [[ -f "$file" ]] || return 0
+    rest=$(_hub_credentials_others "$app" "${2#https://}")
+    if [[ -n "$rest" ]]; then
+        printf '%s\n' "$rest" | app_write "$app" "$file" 600
+    else
+        app_rm "$app" "$file"
+    fi
+}
+
+# A deploy token named cipi:<app>, given to the app. Prints its ID. The one it
+# takes the place of is not touched: the caller removes it, once this one is in
+# the app's hands. No other with the same name is either — Hub has no key to
+# tell them apart by, and it can be the one of the same app on another server.
+_hub_add_deploy_token() {   # <project/repo> <cipi:app>
+    local repo="$1" title="$2" app="${2#cipi:}" resp code body id token
+    resp=$(_hub_api POST "/repositories/${repo}/deploy-tokens" "$(jq -n --arg n "$title" '{name: $n}')") || resp=""
+    code=$(_git_http_code "$resp"); body=$(_git_http_body "$resp")
+    if [[ "$code" != "201" ]]; then
+        _git_api_fail hub "deploy token" "$repo" "$code" "$body"
+        return 1
+    fi
+    id=$(jq -r '.data.id // empty' <<< "$body" 2>/dev/null) || id=""
+    token=$(jq -r '.data.token // empty' <<< "$body" 2>/dev/null) || token=""
+    if [[ -z "$id" || ! "$token" =~ ^hub_dep_[A-Za-z0-9]+$ ]]; then
+        error "Hub deploy token failed: an answer Cipi cannot read (is $(_git_server_get hub_url) up to date?)"
+        return 1
+    fi
+    if ! _hub_credentials_write "$app" "$(_git_server_get hub_url)/git/${repo}.git" "$token" >/dev/null 2>&1; then
+        _hub_remove_deploy_token "$repo" "$id" >/dev/null 2>&1 || true
+        error "Hub deploy token failed: it could not be written to $(_hub_credentials_file "$app")"
+        return 1
+    fi
+    echo "$id"
+}
+
+_hub_remove_deploy_token() {
+    local repo="$1" id="$2" resp code
+    [[ -z "$id" || "$id" == "null" ]] && return 0
+    resp=$(_hub_api DELETE "/repositories/${repo}/deploy-tokens/${id}") || resp=""
+    code=$(_git_http_code "$resp")
+    [[ "$code" == "204" || "$code" == "404" ]] && return 0
+    warn "Hub remove deploy token: HTTP ${code:-000}"
+    return 1
+}
+
+_hub_find_webhook_ids() {
+    local repo="$1" webhook_url="$2" resp
+    resp=$(_hub_api GET "/repositories/${repo}/webhooks") || return 1
+    [[ "$(_git_http_code "$resp")" == "200" ]] || return 1
+    _git_http_body "$resp" | jq -r --arg u "$webhook_url" '.data[] | select(.url == $u) | .id'
+}
+
+_hub_add_webhook() {
+    local repo="$1" webhook_url="$2" secret="$3" payload resp code body id
+    payload=$(jq -n --arg u "$webhook_url" --arg s "$secret" '{url: $u, secret: $s}')
+    resp=$(_hub_api POST "/repositories/${repo}/webhooks" "$payload") || resp=""
+    code=$(_git_http_code "$resp")
+    # Hub calls an address once: one that is there from before is this app's too
+    # (its address names the app), with a secret nobody can read back.
+    if [[ "$code" == "422" ]]; then
+        id=$(_hub_find_webhook_ids "$repo" "$webhook_url" | head -1) || id=""
+        if [[ -n "$id" ]] && _hub_remove_webhook "$repo" "$id" >/dev/null; then
+            resp=$(_hub_api POST "/repositories/${repo}/webhooks" "$payload") || resp=""
+            code=$(_git_http_code "$resp")
+        fi
+    fi
+    body=$(_git_http_body "$resp")
+    if [[ "$code" == "201" ]]; then
+        jq -r '.data.id' <<< "$body"
+        return 0
+    fi
+    _git_api_fail hub "webhook" "$repo" "$code" "$body"
+    return 1
+}
+
+_hub_remove_webhook() {
+    local repo="$1" id="$2" resp code
+    [[ -z "$id" || "$id" == "null" ]] && return 0
+    resp=$(_hub_api DELETE "/repositories/${repo}/webhooks/${id}") || resp=""
+    code=$(_git_http_code "$resp")
+    [[ "$code" == "204" || "$code" == "404" ]] && return 0
+    warn "Hub remove webhook: HTTP ${code:-000}"
+    return 1
+}
+
 # ── DISPATCH ─────────────────────────────────────────────────
 
 _git_add_deploy_key() {
@@ -1040,6 +1247,7 @@ _git_add_deploy_key() {
         bitbucket)  _bitbucket_add_deploy_key "$repo" "$title" "$pub_key" ;;
         azure)      _azure_add_ssh_key "$repo" "$title" "$pub_key" ;;
         codecommit) _codecommit_add_ssh_key "$pub_key" ;;
+        hub)        _hub_add_deploy_token "$repo" "$title" ;;
         *) return 1 ;;
     esac
 }
@@ -1053,6 +1261,7 @@ _git_remove_deploy_key() {
         bitbucket)  _bitbucket_remove_deploy_key "$repo" "$key_id" ;;
         azure)      _azure_remove_ssh_key "$repo" "$key_id" ;;
         codecommit) _codecommit_remove_ssh_key "$key_id" ;;
+        hub)        _hub_remove_deploy_token "$repo" "$key_id" ;;
         *) return 0 ;;
     esac
 }
@@ -1064,6 +1273,7 @@ _git_add_webhook() {
         gitlab)    _gitlab_add_webhook "$repo" "$webhook_url" "$secret" ;;
         bitbucket) _bitbucket_add_webhook "$repo" "$webhook_url" "$secret" ;;
         azure)     _azure_add_webhook "$repo" "$webhook_url" "$secret" ;;
+        hub)       _hub_add_webhook "$repo" "$webhook_url" "$secret" ;;
         *) return 1 ;;
     esac
 }
@@ -1075,6 +1285,7 @@ _git_remove_webhook() {
         gitlab)    _gitlab_remove_webhook "$repo" "$hook_id" ;;
         bitbucket) _bitbucket_remove_webhook "$repo" "$hook_id" ;;
         azure)     _azure_remove_webhook "$repo" "$hook_id" ;;
+        hub)       _hub_remove_webhook "$repo" "$hook_id" ;;
         *) return 0 ;;
     esac
 }
@@ -1099,6 +1310,7 @@ _git_find_webhook_ids() {
         gitlab)    _gitlab_find_webhook_ids "$repo" "$webhook_url" ;;
         bitbucket) _bitbucket_find_webhook_ids "$repo" "$webhook_url" ;;
         azure)     _azure_find_webhook_ids "$repo" "$webhook_url" ;;
+        hub)       _hub_find_webhook_ids "$repo" "$webhook_url" ;;
         *) return 0 ;;
     esac
 }
@@ -1141,6 +1353,7 @@ git_setup_repo() {
     [[ -n "$webhook_url" && -n "$webhook_token" ]] || skip_webhook="skip_webhook"
     local repo_id; repo_id=$(_git_parse_repo "$provider" "$repository")
     local label; label=$(_git_provider_label "$provider")
+    local key; key=$(_git_key_word "$provider")
 
     step "Configuring ${label} integration..."
 
@@ -1157,7 +1370,7 @@ git_setup_repo() {
     else
         GIT_DEPLOY_KEY_ID=""
         GIT_SETUP_KEY_ERROR=$(_git_last_message "$out")
-        warn "Could not add the deploy key to ${label}: ${GIT_SETUP_KEY_ERROR:-no answer}"
+        warn "Could not add the ${key} to ${label}: ${GIT_SETUP_KEY_ERROR:-no answer}"
     fi
     if [[ "$provider" == "codecommit" && -n "$GIT_DEPLOY_KEY_ID" ]]; then
         _codecommit_write_ssh_config "$app" "$GIT_DEPLOY_KEY_ID"
@@ -1177,14 +1390,14 @@ git_setup_repo() {
 
     if [[ "$skip_webhook" == "skip_webhook" ]]; then
         # Nothing to add when the key was refused: the warning above said it.
-        [[ -z "$GIT_DEPLOY_KEY_ID" ]] || success "${label} deploy key configured (webhook skipped)"
+        [[ -z "$GIT_DEPLOY_KEY_ID" ]] || success "${label} ${key} configured (webhook skipped)"
     elif [[ -n "$GIT_DEPLOY_KEY_ID" && -n "$GIT_WEBHOOK_ID" ]]; then
-        success "${label} deploy key + webhook configured automatically"
+        success "${label} ${key} + webhook configured automatically"
     elif [[ -n "$GIT_DEPLOY_KEY_ID" ]]; then
-        success "${label} deploy key added"
+        success "${label} ${key} added"
         warn "No webhook: a push will not deploy until it exists — fix the token, then: cipi git refresh ${app}"
     elif [[ -n "$GIT_WEBHOOK_ID" ]]; then
-        success "${label} webhook added (deploy key needs manual setup)"
+        success "${label} webhook added (${key} needs manual setup)"
     fi
 }
 
@@ -1348,8 +1561,9 @@ git_verify_repo_access() {
     local domain="${4:-}" webhook_token="${5:-}" pub_key="${6:-}" skip_webhook="${7:-}"
     GIT_REPO_ACCESS=""
     [[ -z "$repository" ]] && return 0
-    local provider label rc
+    local provider label rc key
     provider=$(_git_detect_provider "$repository")
+    key=$(_git_key_word "$provider")
     label=$(_git_provider_label "${provider:-git}")
     [[ -z "$provider" ]] && label="the git host"
 
@@ -1364,7 +1578,7 @@ git_verify_repo_access() {
         GIT_REPO_ACCESS="nobranch"; return 1
     fi
 
-    warn "Cannot read the repository with the deploy key${GIT_ACCESS_ERROR:+: ${GIT_ACCESS_ERROR}}"
+    warn "Cannot read the repository with the ${key}${GIT_ACCESS_ERROR:+: ${GIT_ACCESS_ERROR}}"
     GIT_REPO_ACCESS="denied"
 
     # The fix, on a terminal: a token for the forge, then the key goes in by itself.
@@ -1373,7 +1587,7 @@ git_verify_repo_access() {
         if _git_provider_ready "$provider"; then
             question="The ${label} token may have expired or not cover this repository. Replace it and retry?"
         else
-            question="No ${label} token is saved. Save one now and retry? (Cipi then adds the deploy key for you)"
+            question="No ${label} token is saved. Save one now and retry? (Cipi then adds the ${key} for you)"
         fi
         if confirm "$question"; then
             local token
@@ -1398,7 +1612,17 @@ git_verify_repo_access() {
     fi
 
     # What to do, for a script or a declined prompt.
-    if [[ -n "$provider" && "$provider" != "codecommit" ]]; then
+    if [[ "$provider" == "hub" ]]; then
+        [[ "$repository" == *.git ]] || info "The address of a repository on Hub ends in .git: cipi app edit ${app} --repository=${repository}.git"
+        if _git_provider_ready "$provider"; then
+            info "Ask Hub for another deploy token: cipi git refresh ${app}"
+            info "The token of this server may have expired: $(_git_token_hint "$provider")"
+        else
+            info "Save a Hub token and Cipi asks for the deploy token for you:"
+            info "  $(_git_token_hint "$provider") && cipi git refresh ${app}"
+            info "Or make one in Hub (repository → Integrations): cipi git hub-deploy-token ${app} <token>"
+        fi
+    elif [[ -n "$provider" && "$provider" != "codecommit" ]]; then
         if _git_provider_ready "$provider"; then
             info "Renew the ${label} token, then re-register the key:"
             info "  $(_git_token_hint "$provider") && cipi git refresh ${app}"
@@ -1415,6 +1639,7 @@ git_verify_repo_access() {
     else
         info "Add the deploy key to the repository (cipi app deploy-key ${app} shows it, and where it goes)"
         info "A host on a non-standard port or an unknown host key: cipi deploy ${app} --trust-host=<host[:port]>"
+        _git_hub_tip "$app" "$repository"
     fi
     info "Check again at any time: cipi git check ${app}"
     return 1
@@ -1482,11 +1707,15 @@ git_cleanup_repo() {
     local key_id; key_id=$(app_get "$app" git_deploy_key_id 2>/dev/null || true)
     local hook_id; hook_id=$(app_get "$app" git_webhook_id 2>/dev/null || true)
 
+    # The token of a repository on Hub, one given by hand too: no use here any more.
+    _hub_credentials_forget "$app" "$repository" || true
+
     [[ -z "$provider" ]] && return 0
     [[ -z "$key_id" && -z "$hook_id" ]] && return 0
 
+    local key; key=$(_git_key_word "$provider")
     if ! _git_provider_ready "$provider"; then
-        warn "No ${provider} credentials — cannot remove deploy key/webhook from repo automatically"
+        warn "No ${provider} credentials — cannot remove ${key}/webhook from repo automatically"
         return 0
     fi
 
@@ -1497,7 +1726,7 @@ git_cleanup_repo() {
     _git_remove_deploy_key "$provider" "$repo_id" "$key_id" 2>/dev/null || true
     _git_remove_webhook "$provider" "$repo_id" "$hook_id" 2>/dev/null || true
 
-    success "${label} deploy key + webhook removed"
+    success "${label} ${key} + webhook removed"
 }
 
 # Save git integration data into apps.json (uses jq numeric for IDs)
@@ -1745,8 +1974,11 @@ git_refresh_app() {
         return 0
     fi
     provider=$(_git_detect_provider "$repository")
+    # On Hub before `cipi git remove-hub`: nothing else says what that host is.
+    [[ -z "$provider" && "$(app_get "$app" git_provider 2>/dev/null || true)" == "hub" ]] && provider="hub"
     if [[ -z "$provider" ]]; then
         info "${app}: unsupported git host — skipped"
+        _git_hub_tip "$app" "$repository"
         return 0
     fi
     if ! _git_provider_ready "$provider"; then
@@ -1807,8 +2039,9 @@ git_refresh_app() {
     local title="cipi:${app}"
     local repo_id; repo_id=$(_git_parse_repo "$provider" "$repository")
     local label; label=$(_git_provider_label "$provider")
+    local key; key=$(_git_key_word "$provider")
 
-    step "Refreshing ${label} deploy key..."
+    step "Refreshing ${label} ${key}..."
     if [[ "$provider" == "codecommit" ]]; then
         if [[ "$rotate_keys" == "true" ]]; then
             app_rm "$app" "${home}/.ssh/id_rsa" "${home}/.ssh/id_rsa.pub" || true
@@ -1818,9 +2051,17 @@ git_refresh_app() {
             return 1
         }
     fi
-    [[ -n "$key_id" ]] && _git_remove_deploy_key "$provider" "$repo_id" "$key_id" 2>/dev/null || true
-    _git_remove_deploy_keys_by_title "$provider" "$repo_id" "$title" || true
+    # A key can be on a repository once, so the old one goes first. Hub makes a
+    # new token each time: the old one goes when the app has the new one, and
+    # an app whose refresh fails keeps reading its repository.
+    if [[ "$provider" != "hub" ]]; then
+        [[ -n "$key_id" ]] && _git_remove_deploy_key "$provider" "$repo_id" "$key_id" 2>/dev/null || true
+        _git_remove_deploy_keys_by_title "$provider" "$repo_id" "$title" || true
+    fi
     new_key_id=$(_git_add_deploy_key "$provider" "$repo_id" "$title" "$pub_key") || new_key_id=""
+    if [[ "$provider" == "hub" && -n "$new_key_id" && -n "$key_id" ]]; then
+        _git_remove_deploy_key "$provider" "$repo_id" "$key_id" || true
+    fi
     if [[ -z "$new_key_id" || "$new_key_id" == "null" ]]; then
         new_key_id=$(_git_find_deploy_key_id "$provider" "$repo_id" "$pub_key") || true
     fi
@@ -1828,7 +2069,7 @@ git_refresh_app() {
     # Only when the token can see the repository: a 404/401/403 is the token
     # or the URL, and a new key would not change that — it would only drop
     # the key the old repository still accepts.
-    if [[ -z "$new_key_id" || "$new_key_id" == "null" ]] && [[ "$did_rotate_keys" != "true" ]]; then
+    if [[ -z "$new_key_id" || "$new_key_id" == "null" ]] && [[ "$did_rotate_keys" != "true" && "$provider" != "hub" ]]; then
         local visible=0
         _git_repo_visible "$provider" "$repo_id" || visible=$?
         if [[ $visible -eq 1 ]]; then
@@ -1845,7 +2086,7 @@ git_refresh_app() {
         new_key_id=$(_git_add_deploy_key "$provider" "$repo_id" "$title" "$pub_key") || new_key_id=""
     fi
     if [[ -z "$new_key_id" || "$new_key_id" == "null" ]]; then
-        error "${app}: could not add ${label} deploy key"
+        error "${app}: could not add ${label} ${key}"
         info "Once the token is right, run again: cipi git refresh ${app}"
         return 1
     fi
@@ -1872,9 +2113,9 @@ git_refresh_app() {
     git_save_app_data "$app" "$provider" "$new_key_id" "${new_hook_id:-}"
 
     if [[ "$skip_webhook" == "true" ]]; then
-        success "${app}: deploy key refreshed (webhook skipped)"
+        success "${app}: ${key} refreshed (webhook skipped)"
     else
-        success "${app}: deploy key + webhook refreshed"
+        success "${app}: ${key} + webhook refreshed"
     fi
     return 0
 }
@@ -2015,6 +2256,99 @@ _git_set_gitlab_url() {
     success "GitLab URL set to ${url}"
 }
 
+# Where Hub is. https only: tokens travel to it, the server's and the apps'.
+_git_set_hub_url() {
+    local url="${1:-}" host
+    url="${url%/}"
+    [[ -z "$url" ]] && { error "Usage: cipi git hub-url https://hub.example.com"; exit 1; }
+    if [[ ! "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$ ]]; then
+        error "Not the address of a Hub: '${url}' — it starts with https://, as in https://hub.example.com"
+        exit 1
+    fi
+    host="${url#https://}"; host="${host%%/*}"
+    url="https://${host,,}${url#"https://${host}"}"
+    _git_server_set "hub_url" "$url"
+    log_action "GIT: Hub URL set to ${url}"
+    cipi_notify \
+        "Cipi Hub URL configured on $(hostname)" \
+        "Git provider settings were updated.\n\nServer: $(hostname)\nHub URL: ${url}\nTime: $(notify_now)" \
+        git_configure
+    success "Hub URL set to ${url}"
+    if [[ -z "$(_git_server_get hub_token)" ]]; then
+        info "Now its token (Hub: Settings → Access tokens, with 'Use the API too'): cipi git hub-token <token>"
+    fi
+}
+
+# Asked of Hub before it is saved: a token made for Git alone, or a mistyped one,
+# would show up later, as an app whose repository cannot be read.
+_git_set_hub_token() {
+    local token="${1:-}" old resp code
+    [[ -z "$token" ]] && { error "Usage: cipi git hub-token <token>"; exit 1; }
+    if [[ -n "$(_git_server_get hub_url)" ]]; then
+        old=$(_git_server_get hub_token)
+        _git_server_set "hub_token" "$token"
+        resp=$(_hub_api GET "/user" 2>/dev/null) || resp=""
+        code=$(_git_http_code "$resp")
+        case "$code" in
+            200) ;;
+            401|403)
+                if [[ -n "$old" ]]; then _git_server_set "hub_token" "$old"; else _git_server_remove "hub_token"; fi
+                if [[ "$code" == "403" ]]; then
+                    error "Hub: this token is for Git only — make one with 'Use the API too' ticked (Settings → Access tokens)"
+                else
+                    error "Hub refused the token (HTTP 401): mistyped, deleted or expired"
+                fi
+                [[ -n "$old" ]] && info "The one from before is still saved"
+                exit 1 ;;
+            *) warn "$(_git_server_get hub_url) did not answer as a Hub does (HTTP ${code:-000}): the token is saved, not checked" ;;
+        esac
+    else
+        warn "Cipi does not know where Hub is yet: cipi git hub-url https://hub.example.com"
+    fi
+    _git_set_named_token "hub_token" "Hub" "cipi git hub-token <token>" "$token"
+}
+
+# cipi git hub-deploy-token <app> <token> — a deploy token made by hand in Hub,
+# for a server that has no token of Hub's. The app keeps the one it has when the
+# new one does not read its repository.
+_git_set_hub_deploy_token() {
+    local app="${1:-}" token="${2:-}" repository branch file old="" rc=0 key_id
+    [[ -z "$app" || -z "$token" ]] && { error "Usage: cipi git hub-deploy-token <app> <token>"; exit 1; }
+    app_exists "$app" || { error "App '${app}' not found"; exit 1; }
+    [[ "$token" =~ ^hub_dep_[A-Za-z0-9]+$ ]] \
+        || { error "Not a deploy token: it starts with hub_dep_ (Hub: the repository → Integrations → Deploy tokens)"; exit 1; }
+    repository=$(app_get "$app" repository); branch=$(app_get "$app" branch); branch="${branch:-main}"
+    _git_hub_shape "$repository" \
+        || { error "The repository of '${app}' is not on Hub: '${repository:-none}' — it is https://<hub>/git/<project>/<repository>.git"; exit 1; }
+    file=$(_hub_credentials_file "$app")
+    [[ -f "$file" ]] && old=$(app_read "$app" "$file" || true)
+
+    step "Repository access..."
+    _hub_credentials_write "$app" "$repository" "$token" || { error "Could not write ${file}"; exit 1; }
+    _git_ls_remote "$app" "$repository" "$branch" || rc=$?
+    if [[ $rc -eq 1 ]]; then
+        if [[ -n "$old" ]]; then printf '%s\n' "$old" | app_write "$app" "$file" 600; else app_rm "$app" "$file"; fi
+        error "'${app}' cannot read its repository with this token${GIT_ACCESS_ERROR:+: ${GIT_ACCESS_ERROR}}"
+        info "A deploy token reads one repository: make it in ${repository%.git} → Integrations. Nothing changed."
+        exit 1
+    fi
+    # The one Cipi had asked for is no longer used.
+    key_id=$(app_get "$app" git_deploy_key_id)
+    if [[ -n "$key_id" && "$key_id" != "null" ]] && _git_is_hub "$repository"; then
+        if _git_provider_ready hub; then _hub_remove_deploy_token "$(_git_parse_hub_repo "$repository")" "$key_id" || true; fi
+        app_unset "$app" git_deploy_key_id
+    fi
+    log_action "GIT: Hub deploy token given to ${app}"
+    if [[ $rc -eq 2 ]]; then
+        warn "The token reads the repository, which has no branch '${branch}': cipi app edit ${app} --branch=<name>"
+    else
+        success "Repository reachable — branch '${branch}' found"
+    fi
+    if [[ -z "$(app_get "$app" git_webhook_id)" ]]; then
+        info "To deploy at each push, add the webhook in Hub too: cipi app webhook show ${app}"
+    fi
+}
+
 _git_remove_named_token() {
     local label="$1"
     shift
@@ -2045,6 +2379,10 @@ _git_remove_bitbucket_token() {
 
 _git_remove_azure_token() {
     _git_remove_named_token "Azure DevOps" "azure_token"
+}
+
+_git_remove_hub_token() {
+    _git_remove_named_token "Hub" "hub_token" "hub_url"
 }
 
 _git_remove_codecommit_token() {
@@ -2078,6 +2416,15 @@ _git_status() {
     else
         _git_status_line "GitLab" ""
     fi
+    local hub_url; hub_url=$(_git_server_get "hub_url")
+    local hub_token; hub_token=$(_git_server_get "hub_token")
+    if [[ -n "$hub_url" && -z "$hub_token" ]]; then
+        printf "  %-16s ${YELLOW}○ no token${NC} → %s\n" "Hub" "$hub_url"
+    elif [[ -n "$hub_token" ]]; then
+        _git_status_line "Hub" "$hub_token" "${hub_url:-no address: cipi git hub-url <url>}"
+    else
+        _git_status_line "Hub" ""
+    fi
     _git_status_line "Origin" "$(_git_server_get origin_token)"
     _git_status_line "Bitbucket" "$(_git_server_get bitbucket_token)"
     _git_status_line "Azure DevOps" "$(_git_server_get azure_token)"
@@ -2110,12 +2457,16 @@ _git_status() {
     echo "    cipi git github-token <token>              Save GitHub PAT"
     echo "    cipi git gitlab-token <token>              Save GitLab PAT"
     echo "    cipi git gitlab-url <url>                  Set self-hosted GitLab URL"
+    echo "    cipi git hub-url <url>                     Where your Hub is (https://hub.web.ap.it)"
+    echo "    cipi git hub-token <token>                 Save Hub access token"
+    echo "    cipi git hub-deploy-token <app> <token>    A deploy token made by hand in Hub"
     echo "    cipi git origin-token <token>              Save Cursor Origin API key"
     echo "    cipi git bitbucket-token <token>           Save Bitbucket API token"
     echo "    cipi git azure-token <PAT>                 Save Azure DevOps PAT"
     echo "    cipi git codecommit-token <ak> <sk> <user> AWS access key + IAM user"
     echo "    cipi git remove-github                     Remove GitHub token"
     echo "    cipi git remove-gitlab                     Remove GitLab token + URL"
+    echo "    cipi git remove-hub                        Remove Hub token + URL"
     echo "    cipi git remove-origin                     Remove Origin token"
     echo "    cipi git remove-bitbucket                  Remove Bitbucket token"
     echo "    cipi git remove-azure                      Remove Azure DevOps PAT"
@@ -2132,12 +2483,16 @@ git_command() {
         github-token)      _git_set_github_token "$@" ;;
         gitlab-token)      _git_set_gitlab_token "$@" ;;
         gitlab-url)        _git_set_gitlab_url "$@" ;;
+        hub-url)           _git_set_hub_url "$@" ;;
+        hub-token)         _git_set_hub_token "$@" ;;
+        hub-deploy-token)  _git_set_hub_deploy_token "$@" ;;
         origin-token)      _git_set_origin_token "$@" ;;
         bitbucket-token)   _git_set_bitbucket_token "$@" ;;
         azure-token)       _git_set_azure_token "$@" ;;
         codecommit-token)  _git_set_codecommit_token "$@" ;;
         remove-github)     _git_remove_github_token ;;
         remove-gitlab)     _git_remove_gitlab_token ;;
+        remove-hub)        _git_remove_hub_token ;;
         remove-origin)     _git_remove_origin_token ;;
         remove-bitbucket)  _git_remove_bitbucket_token ;;
         remove-azure)      _git_remove_azure_token ;;
@@ -2146,8 +2501,8 @@ git_command() {
         check)             _git_check "$@" ;;
         status|"")         _git_status ;;
         *) error "Unknown: $sub"
-           echo "Use: github-token gitlab-token gitlab-url origin-token bitbucket-token azure-token codecommit-token"
-           echo "     remove-github remove-gitlab remove-origin remove-bitbucket remove-azure remove-codecommit"
+           echo "Use: github-token gitlab-token gitlab-url hub-url hub-token hub-deploy-token origin-token bitbucket-token azure-token codecommit-token"
+           echo "     remove-github remove-gitlab remove-hub remove-origin remove-bitbucket remove-azure remove-codecommit"
            echo "     refresh check status"
            exit 1 ;;
     esac

@@ -20,6 +20,13 @@ All notable changes to Cipi are documented in this file.
   - Without a token of Hub's on the server: `cipi git hub-deploy-token <app> <token>`, with a deploy token made by hand. One that does not read the repository is refused, and the app keeps the one it has.
   - `cipi git hub-token` asks Hub before it saves: a token for Git only, or a mistyped one, is refused there and then.
   - `cipi app deploy-key` says that the key is not what reads the repository; `--json` has `reads_with` (`key` or `token`). `cipi sync` takes the token along with the SSH keys. The deploys that a push to Hub starts are `hub` in the deploy log and in the audit. The setup offers Hub with the other providers.
+- **A new server can be installed without a database server.** The installer put MariaDB on every machine, also where the apps read their databases somewhere else: it took memory and patches until `cipi db uninstall mariadb --remove`. It now asks, before it installs anything:
+  - **MariaDB**, the default: as before. Enter keeps it, and so does an install without a terminal.
+  - **None**: the databases are elsewhere — a managed database (Amazon RDS and the like), another server, or one managed with [Mario](https://mario.web.ap.it).
+
+  `DATABASE=none` in the environment answers the question: `wget -O - https://cipi.sh/setup.sh | DATABASE=none bash`. A value that is neither `mariadb` nor `none` stops the installer before it changes anything.
+
+  With none, the server is as `cipi db uninstall mariadb --remove` leaves it: the command-line client is there (`schema:dump`, `cipi aws database`), nothing listens on port 3306, the monitor does not look for it, and `cipi app create` makes a Laravel app without a database, with the `DB_*` lines of its `.env` to fill in. `cipi db install mariadb` puts a server there later, `cipi db install pgsql` PostgreSQL alone.
 
 ### Fixed
 
@@ -27,11 +34,14 @@ All notable changes to Cipi are documented in this file.
 - **`cipi app edit <app> --repository=…` on a custom app** said that the webhook was missing and to fix the token, with a token that was right. It had no webhook to add.
 - **The summary of a custom app on somebody else's public repository** asked for a deploy key that such an app does not need.
 - **The summary of a custom app whose deploy key the provider refused** did not say so, nor why: only "add it to the repository". It says what the provider answered, as for the other types.
+- **PostgreSQL installed on a server with no database server was not its default engine.** The default went on naming MariaDB, which was not there: `cipi db create` and `cipi app create` stopped with "MariaDB is not installed" until `cipi db default pgsql`. The first engine installed on such a server is now its default, and the command says so. A default that is installed is not touched.
+- **`cipi disk db` said that MariaDB did not answer** on a server where it had been removed on purpose. It no longer lists it.
 
 ### On update
 
 - Nothing changes by itself. A custom app from before does not start to deploy on a push because of the update, or because the server gets a domain: it does with `cipi app webhook auto <app> on`.
 - If you added `https://<domain>/cipi/webhook` by hand to the repository of a custom app, remove it: it never answered.
+- Nothing changes on a server that is already installed: the question is the installer's.
 
 ### Tests
 
@@ -39,6 +49,7 @@ All notable changes to Cipi are documented in this file.
 - `tests/verify-git-hub.sh` (53): which addresses are Hub's; the four commands; `cipi app create` run for real against an API like Hub's, with Git asked which password it would send, and for which repository; refresh, with a token that expired or may not manage the repository; a repository changed, an app deleted; by hand, without a token; the deploy key; sync; a push signed by Hub.
 - `tests/verify-app-summary-repo-access.sh` (14): a repository on Hub that cannot be read is about the deploy token, not the key.
 - `tests/verify-5.24.0.sh` no longer wants `/cipi/webhook` for a custom app.
+- `tests/verify-setup-database.sh` (37): the question on a terminal, without one and from the environment; the plan, the summary and the credentials for each answer; what is installed and what `server.json` says, on a new machine and when the installer runs again; then, from that state, the engines, the monitor's services, `cipi disk db`, MariaDB or PostgreSQL installed later and which of them is the default.
 
 ## [6.1.0] — 2026-12-23
 

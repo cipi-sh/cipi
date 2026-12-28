@@ -846,6 +846,25 @@ _db_install_engine() {
     esac
 }
 
+# The first engine of a server that had none is its default. A server without
+# a database server (installed with DATABASE=none, or after `cipi db uninstall
+# … --remove`) keeps the name of an engine that is not there: with the other
+# one installed next to that name, `cipi db create` and `cipi app create`
+# asked for an engine nobody had chosen and stopped. A default that is
+# installed is never touched.
+_db_default_first() {   # <engine just installed>
+    local engine="$1" default tmp
+    default=$(db_get_default_engine)
+    [[ "$default" != "$engine" ]] || return 0
+    ! db_engine_is_installed "$default" || return 0
+    tmp=$(mktemp)
+    vault_read server.json | jq --arg e "$engine" '.db_default_engine = $e' > "$tmp"
+    vault_write server.json < "$tmp"
+    rm -f "$tmp"
+    log_action "DB DEFAULT ENGINE: $engine (the only one installed)"
+    info "The default engine is now $(db_engine_label "$engine") ($(_db_engine_shown "$engine")): no other is installed"
+}
+
 _db_install_mariadb() {
     local flavor label; flavor=$(db_mysql_flavor); label=$(db_mysql_label)
     if db_engine_is_installed mariadb; then
@@ -858,6 +877,7 @@ _db_install_mariadb() {
     _db_switch_record "$flavor" true "$pass"
     log_action "DB ENGINE INSTALLED: mariadb (${flavor})"
     success "${label} installed on port 3306"
+    _db_default_first mariadb
     echo -e "${YELLOW}Root password saved in vault. Reset with: cipi reset db-password --engine=mariadb${NC}"
 }
 
@@ -1294,7 +1314,8 @@ HBA
         "PostgreSQL was installed.\n\nServer: $(hostname)\nPort: 5432\nTime: $(notify_now)" \
         db_install
     success "PostgreSQL installed on port 5432"
-    echo -e "  Set as default: ${CYAN}cipi db default pgsql${NC}"
+    _db_default_first pgsql
+    [[ "$(db_get_default_engine)" == "pgsql" ]] || echo -e "  Set as default: ${CYAN}cipi db default pgsql${NC}"
     echo -e "  Create DB:      ${CYAN}cipi db create --engine=pgsql${NC}"
 }
 
@@ -1335,7 +1356,8 @@ HBA
 # The default engine moves to the other one when it is installed. With none
 # installed the server has no local database: `cipi app create` then makes a
 # Laravel app without one (its DB_* lines are in .env, to point elsewhere),
-# and `cipi db install <engine>` brings one back.
+# and `cipi db install <engine>` brings one back. A server installed with
+# DATABASE=none (setup.sh) starts in the same state.
 
 [[ -z "${DB_UNINSTALL_DUMPS:-}" ]] && DB_UNINSTALL_DUMPS="/var/backups/cipi-db-uninstall"
 
@@ -1754,8 +1776,9 @@ _db_engines() {
                        default: ($e == $d), server: $s, label: $l}]' <<< "$rows")
         done
         # "local": false on a server with no database server of its own
-        # (cipi db uninstall … --remove): "default" then names the engine a
-        # new app's .env is written for, not one that is installed.
+        # (installed with DATABASE=none, or cipi db uninstall … --remove):
+        # "default" then names the engine a new app's .env is written for, not
+        # one that is installed.
         jq -n --arg d "$default" --argjson e "$rows" \
             '{default: $d, local: ([$e[] | select(.status == "installed")] | length > 0), engines: $e}'
         return 0

@@ -1076,6 +1076,8 @@ show_help_topic() {
             _help_cmd "cipi db pitr points <name>"     "From when it can be brought back, and its bases  ${DIM}· base [<name>]: take one now${NC}"
             _help_note "pitr never touches the database in use: the copy has a user of its own, and the replay runs as a user that can write the copy alone."
             _help_note "MariaDB is native (3306). Optional: cipi db install pgsql (5432)"
+            _help_note "A server installed with DATABASE=none has no database server: its apps read theirs elsewhere."
+            _help_note "One here later: cipi db install mariadb (or mysql, after cipi db switch mysql; or pgsql)"
             _help_note "app create: --engine=mariadb|pgsql (default from cipi db default)"
             echo ""
             ;;

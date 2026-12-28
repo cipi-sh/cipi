@@ -2197,19 +2197,21 @@ _setup_git_token() {
     echo -e "  ${DIM}With an access token, ${NC}cipi app create${DIM} adds the deploy key and the push webhook to each${NC}"
     echo -e "  ${DIM}repository by itself. Without one you add both by hand for every app. It can be added later.${NC}"
     echo ""
-    _has_tty || { echo -e "  ${DIM}Later: cipi git github-token <token>  (gitlab-token, bitbucket-token, azure-token — cipi help git)${NC}"; echo ""; return 0; }
+    _has_tty || { echo -e "  ${DIM}Later: cipi git github-token <token>  (gitlab-token, bitbucket-token, azure-token, hub-token — cipi help git)${NC}"; echo ""; return 0; }
     echo -e "    ${CYAN}1${NC}  GitHub"
     echo -e "    ${CYAN}2${NC}  GitLab ${DIM}(gitlab.com or self-hosted)${NC}"
     echo -e "    ${CYAN}3${NC}  Bitbucket"
     echo -e "    ${CYAN}4${NC}  Azure DevOps"
+    echo -e "    ${CYAN}5${NC}  Hub ${DIM}(self-hosted: hub.web.ap.it)${NC}"
     echo -e "    ${CYAN}Enter${NC}  skip — I will add it later, or add keys and webhooks by hand"
-    echo -en "  ${BOLD}Where are your repositories?${NC} [1-4, Enter = skip] "
+    echo -en "  ${BOLD}Where are your repositories?${NC} [1-5, Enter = skip] "
     read -r choice < /dev/tty
     case "$(printf '%s' "$choice" | tr -d '[:space:]')" in
         1) provider=github; label="GitHub" ;;
         2) provider=gitlab; label="GitLab" ;;
         3) provider=bitbucket; label="Bitbucket" ;;
         4) provider=azure; label="Azure DevOps" ;;
+        5) provider=hub; label="Hub" ;;
         *) echo -e "  ${DIM}Skipped. Later: cipi git github-token <token>  (cipi help git for the other providers)${NC}"; echo ""; return 0 ;;
     esac
     echo ""
@@ -2246,6 +2248,18 @@ _setup_git_token() {
             echo -e "  ${DIM}your account and a service hook to each project, so it must be allowed to manage both${NC}"
             echo -e "  ${DIM}(a token with Full access is).${NC}"
             ;;
+        hub)
+            echo -e "  In your Hub: Settings → Access tokens → a token with ${BOLD}Use the API too${NC} ticked"
+            echo -e "    Role                ${BOLD}Owner or Maintainer${NC} of the projects you will deploy"
+            echo -en "  ${BOLD}Address of your Hub${NC} ${DIM}(https://hub.example.com; Enter = skip)${NC}: "
+            read -r url < /dev/tty
+            url=$(printf '%s' "$url" | tr -d '[:space:]')
+            if [[ -z "$url" ]] || ! /usr/local/bin/cipi git hub-url "$url" < /dev/tty; then
+                echo -e "  ${DIM}Skipped. Later: cipi git hub-url <url>, then cipi git hub-token <token>${NC}"
+                echo ""
+                return 0
+            fi
+            ;;
     esac
     echo ""
     echo -en "  ${BOLD}Paste the ${label} token${NC} ${DIM}(not shown; Enter = skip)${NC}: "
@@ -2267,16 +2281,19 @@ _setup_git_token() {
 }
 
 # The server's own domain (cipi server domain): a wildcard record that points
-# here. Asked once, optional; `cipi server domain set` checks the DNS itself
+# here. Asked once, recommended, never required (Enter skips it): it is the one
+# way every type of app has a Git webhook. `cipi server domain set` checks the DNS itself
 # and stops when the wildcard does not reach this server.
 SETUP_SERVER_DOMAIN=""
 _setup_server_domain() {
     local d
-    echo -e "  ${BOLD}Optional — a domain for the server itself${NC}"
+    echo -e "  ${BOLD}Recommended — a domain for the server itself${NC}"
     echo -e "  ${DIM}A wildcard DNS record that points here: ${NC}*.example.com${DIM} — or a level down, ${NC}*.cipi.example.com${DIM} — → ${SERVER_IP}.${NC}"
-    echo -e "  ${DIM}With it Cipi answers the Git webhook of every app itself (no cipi/agent to add to a Laravel${NC}"
-    echo -e "  ${DIM}project), the panel API has a name (api.<domain>), and a branch can have a preview with a host${NC}"
-    echo -e "  ${DIM}and a database of its own (cipi preview). It can be added later.${NC}"
+    echo -e "  ${DIM}With it Cipi answers the Git webhook of every app itself, on webhooks.<domain>/<app>: a Laravel${NC}"
+    echo -e "  ${DIM}project needs no cipi/agent, a custom PHP app has a webhook too (it has no other), and the DNS,${NC}"
+    echo -e "  ${DIM}the certificate or the basic auth of an app cannot stop its deploys. The panel API has a name${NC}"
+    echo -e "  ${DIM}(api.<domain>), and a branch can have a preview with a host and a database of its own.${NC}"
+    echo -e "  ${DIM}Best a domain that no app uses. It can be added later.${NC}"
     echo ""
     _has_tty || { echo -e "  ${DIM}Later: cipi server domain set *.example.com${NC}"; echo ""; return 0; }
     while true; do
@@ -2284,7 +2301,7 @@ _setup_server_domain() {
         read -r d < /dev/tty
         d=$(printf '%s' "$d" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
         if [[ -z "$d" ]]; then
-            echo -e "  ${DIM}Skipped. Later: cipi server domain set *.example.com${NC}"
+            echo -e "  ${DIM}Skipped. Recommended before the first app: cipi server domain set *.example.com${NC}"
             echo ""
             return 0
         fi
@@ -2325,7 +2342,7 @@ _setup_optional_wizard() {
         echo ""
     fi
     echo -e "  ${BOLD}Later, whenever you want${NC}"
-    echo -e "  ${CYAN}cipi server domain set '*.yourdomain.com'${NC}  webhooks without cipi/agent, api.<domain>, previews of a branch"
+    echo -e "  ${CYAN}cipi server domain set '*.yourdomain.com'${NC}  recommended: a Git webhook for every app, api.<domain>, previews of a branch"
     echo -e "  ${CYAN}cipi api api.yourdomain.com${NC}      panel API — DNS check, install, HTTPS and a token in one go"
     echo -e "  ${CYAN}cipi gui panel.yourdomain.com${NC}    web GUI — DNS check, install and HTTPS in one go"
     if [[ "$DATABASE" == "none" ]]; then

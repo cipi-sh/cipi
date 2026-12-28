@@ -147,7 +147,7 @@ touch "$LOG" 2>/dev/null || true
 # sent: a trigger the app wrote itself, or the agent's MCP deploy tool, is
 # somebody asking for this deploy, and goes on.
 case "${m_source:-}" in
-    github|gitlab|gitea|bitbucket|azure|webhook)
+    github|gitlab|gitea|bitbucket|azure|hub|webhook)
         if [[ -f "${HOME_DIR}/.cipi/webhook.json" && ! -L "${HOME_DIR}/.cipi/webhook.json" ]] && command -v jq >/dev/null 2>&1 \
             && [[ "$(jq -r 'if .auto == false then "off" else "on" end' "${HOME_DIR}/.cipi/webhook.json" 2>/dev/null || true)" == "off" ]]; then
             printf '[%(%Y-%m-%d %H:%M:%S)T] ===== deploy skipped  app=%s trigger=%s — automatic deploys are off for this app (cipi app webhook auto %s on); by hand: cipi deploy %s =====\n\n' \

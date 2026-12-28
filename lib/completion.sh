@@ -761,10 +761,10 @@ _cipi_complete() {
             esac ;;
         git)
             case $pos in
-                1) sub="status github-token gitlab-token gitlab-url origin-token bitbucket-token azure-token codecommit-token remove-github remove-gitlab remove-origin remove-bitbucket remove-azure remove-codecommit refresh check" ;;
+                1) sub="status github-token gitlab-token gitlab-url hub-url hub-token hub-deploy-token origin-token bitbucket-token azure-token codecommit-token remove-github remove-gitlab remove-hub remove-origin remove-bitbucket remove-azure remove-codecommit refresh check" ;;
                 2) case "$w1" in
                        refresh) sub="$(_cipi_apps) --rotate-keys --rotate-secret --force" ;;
-                       check)   sub="$(_cipi_apps)" ;;
+                       check|hub-deploy-token) sub="$(_cipi_apps)" ;;
                    esac ;;
                 3) case "$w1" in
                        refresh) sub="--rotate-keys --rotate-secret --force" ;;

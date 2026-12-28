@@ -8,6 +8,18 @@ All notable changes to Cipi are documented in this file.
 
 ### Added
 
+- **A custom PHP app has a Git webhook, on the server's domain.** Made with a repository while the server has its domain (`cipi server domain set *.example.com`), `cipi app create --custom` now does what it does for every other type: `https://webhooks.example.com/<app>`, a secret, the webhook on GitHub, GitLab, Bitbucket or Azure DevOps when their token is saved, and the deploy trigger in the app's crontab. A push runs `cipi deploy <app>`. Without a provider token the summary gives the URL and the secret to add by hand.
+  - A custom app that was there before: `cipi app webhook auto <app> on`. What is in its crontab stays. `cipi server domain set` names the ones it applies to.
+  - An app made over SFTP gets it with its first repository (`cipi app edit <app> --repository=…`).
+  - `cipi server domain remove` takes those webhooks off the provider and says so; the secret stays, and they are back with the next domain.
+- **Cipi recommends a domain for the server, wherever a webhook is.** On an app's own domain a webhook depends on that app: `cipi/agent` in the release of a Laravel app, the DNS record, the certificate, the basic auth. On the server's domain it depends on none of them. `cipi app create`, `cipi app webhook show`, `cipi deploy <app> --webhook`, `cipi server domain`, `cipi status` and the install say it, with the command, until the server has one. Best a domain that no app uses.
+- `cipi app webhook show <app> --json` has `can_enable`: the app has no webhook, and `auto on` gives it one.
+- **Hub in `cipi git`: a repository on your own Git host, set up as one on GitHub.** [Hub](https://hub.web.ap.it) is a Git platform you host yourself. `cipi git hub-url https://hub.example.com` and `cipi git hub-token <token>` connect the server once; from then on `cipi app create --repository=https://hub.example.com/git/<project>/<repository>.git` asks Hub for what the app needs, for every type of app, and `cipi app edit --repository`, `cipi git refresh`, `cipi git check` and `cipi app delete` do with it what they do with the other providers. It needs a Hub with the API (Settings → Access tokens, *Use the API too*).
+  - Hub speaks HTTPS, not SSH, so the app gets a **deploy token** in the place of the deploy key: `cipi:<app>`, which reads that repository and nothing else. It is in `~/.cipi/git-credentials` (600, the app user's), and Git sends it for that repository only. The server's token stays with Cipi.
+  - `cipi git refresh` gives the app a new token before the old one goes: one that fails leaves the app reading its repository.
+  - Without a token of Hub's on the server: `cipi git hub-deploy-token <app> <token>`, with a deploy token made by hand. One that does not read the repository is refused, and the app keeps the one it has.
+  - `cipi git hub-token` asks Hub before it saves: a token for Git only, or a mistyped one, is refused there and then.
+  - `cipi app deploy-key` says that the key is not what reads the repository; `--json` has `reads_with` (`key` or `token`). `cipi sync` takes the token along with the SSH keys. The deploys that a push to Hub starts are `hub` in the deploy log and in the audit. The setup offers Hub with the other providers.
 - **A new server can be installed without a database server.** The installer put MariaDB on every machine, also where the apps read their databases somewhere else: it took memory and patches until `cipi db uninstall mariadb --remove`. It now asks, before it installs anything:
   - **MariaDB**, the default: as before. Enter keeps it, and so does an install without a terminal.
   - **None**: the databases are elsewhere — a managed database (Amazon RDS and the like), another server, or one managed with [Mario](https://mario.web.ap.it).
@@ -18,15 +30,25 @@ All notable changes to Cipi are documented in this file.
 
 ### Fixed
 
+- **A custom PHP app was given a webhook that does not exist.** Cipi named `https://<domain>/cipi/webhook` for it, the address of `cipi/agent`, a Laravel package: a push there got a 404 and nothing deployed. The summary of the panel showed it for every new custom app. Without a server domain there is now no URL, and `cipi app webhook show`, `cipi app show` and the summary of `cipi app create` say why and what to do. The panel shows the same with the next cipi/api.
+- **`cipi app edit <app> --repository=…` on a custom app** said that the webhook was missing and to fix the token, with a token that was right. It had no webhook to add.
+- **The summary of a custom app on somebody else's public repository** asked for a deploy key that such an app does not need.
+- **The summary of a custom app whose deploy key the provider refused** did not say so, nor why: only "add it to the repository". It says what the provider answered, as for the other types.
 - **PostgreSQL installed on a server with no database server was not its default engine.** The default went on naming MariaDB, which was not there: `cipi db create` and `cipi app create` stopped with "MariaDB is not installed" until `cipi db default pgsql`. The first engine installed on such a server is now its default, and the command says so. A default that is installed is not touched.
 - **`cipi disk db` said that MariaDB did not answer** on a server where it had been removed on purpose. It no longer lists it.
 
 ### On update
 
+- Nothing changes by itself. A custom app from before does not start to deploy on a push because of the update, or because the server gets a domain: it does with `cipi app webhook auto <app> on`.
+- If you added `https://<domain>/cipi/webhook` by hand to the repository of a custom app, remove it: it never answered.
 - Nothing changes on a server that is already installed: the question is the installer's.
 
 ### Tests
 
+- `tests/verify-webhook-custom.sh` (44): the URL and the reason with and without a server domain; `cipi app create --custom`, run for real on a copy of `lib/`; an app from before turned on, with its crontab kept; the domain removed and set again; a provider that refuses, and none; where the recommendation is and is not.
+- `tests/verify-git-hub.sh` (53): which addresses are Hub's; the four commands; `cipi app create` run for real against an API like Hub's, with Git asked which password it would send, and for which repository; refresh, with a token that expired or may not manage the repository; a repository changed, an app deleted; by hand, without a token; the deploy key; sync; a push signed by Hub.
+- `tests/verify-app-summary-repo-access.sh` (14): a repository on Hub that cannot be read is about the deploy token, not the key.
+- `tests/verify-5.24.0.sh` no longer wants `/cipi/webhook` for a custom app.
 - `tests/verify-setup-database.sh` (37): the question on a terminal, without one and from the environment; the plan, the summary and the credentials for each answer; what is installed and what `server.json` says, on a new machine and when the installer runs again; then, from that state, the engines, the monitor's services, `cipi disk db`, MariaDB or PostgreSQL installed later and which of them is the default.
 
 ## [6.1.0] — 2026-12-23

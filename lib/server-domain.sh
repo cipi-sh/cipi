@@ -33,6 +33,11 @@
 # Where the agent is, the agent comes first: a Laravel app whose release has
 # cipi/agent keeps its webhook on its own domain (/cipi/webhook, answered by
 # the app). app_webhook_url (lib/common.sh) is the one place that decides.
+#
+# A custom PHP app (cipi app create --custom) has its webhook here and
+# nowhere else: one made while the server has a domain gets it with its
+# repository; one from before is turned on by hand, cipi app webhook auto
+# <app> on, because until then a push did not deploy it.
 #############################################
 
 [[ -z "${CIPI_WEBHOOKS_VHOST:-}" ]] && readonly CIPI_WEBHOOKS_VHOST="cipi-webhooks"
@@ -241,6 +246,10 @@ webhook_endpoint_ensure() {   # <app>
     _sd_receiver_install || { warn "${app}: Cipi's webhook receiver is missing (${CIPI_LIB}/cipi-webhook.php)"; return 0; }
     _sd_pool_ensure "$app" || { warn "${app}: no PHP-FPM pool for the webhook receiver (PHP $(app_get "$app" php))"; return 0; }
     app_webhook_config_write "$app" || warn "${app}: could not write ~/.cipi/webhook.json"
+    # Every other type has the deploy trigger in the crontab Cipi writes for it.
+    if app_is_generic_php "$app"; then
+        app_deploy_trigger_cron_ensure "$app" || warn "${app}: could not add the deploy trigger to its crontab — a push will not deploy"
+    fi
     [[ -f "$conf" ]] && before=$(cat "$conf" 2>/dev/null || true)
     _sd_location_write "$app" || { warn "${app}: could not write ${conf}"; return 0; }
     [[ "$before" == "$(cat "$conf" 2>/dev/null || true)" ]] || SD_NGINX_RELOAD=true
@@ -298,7 +307,15 @@ webhook_reconcile() {   # <app>
     [[ -n "$token" ]] || return 0
     [[ "$(app_get "$app" git_public)" == "true" ]] && return 0
     want=$(app_webhook_url "$app")
-    [[ -n "$want" ]] || return 0
+    if [[ -z "$want" ]]; then
+        if app_is_generic_php "$app"; then _webhook_gone "$app"; fi
+        return 0
+    fi
+    # A custom PHP app had no address before this one: it is added, not moved.
+    if app_is_generic_php "$app" && [[ -z "$(app_get "$app" webhook_url)" ]]; then
+        _webhook_register "$app"
+        return
+    fi
     have=$(app_get "$app" webhook_url)
     # An app from before this was recorded: what its provider has is the URL
     # on the app's own domain.
@@ -328,6 +345,79 @@ webhook_reconcile() {   # <app>
     fi
     app_set "$app" webhook_url "$want"
     info "${app}: its webhook is now ${want} — change it on the Git provider (cipi app webhook show ${app})"
+    return 0
+}
+
+# The webhook of an app put on its provider for the first time, or the URL to
+# add by hand. 1 when the provider was asked and refused.
+_webhook_register() {   # <app>
+    local app="$1" url token repository provider label repo_id id new_id
+    url=$(app_webhook_url "$app"); token=$(app_get "$app" webhook_token)
+    [[ -n "$url" && -n "$token" ]] || return 0
+    declare -f _git_provider_ready >/dev/null 2>&1 || source "${CIPI_LIB}/git.sh"
+    repository=$(app_get "$app" repository)
+    provider=$(_git_detect_provider "$repository")
+    if [[ -n "$provider" ]] && ! _git_provider_webhooks "$provider"; then return 0; fi
+    if [[ -z "$provider" ]] || ! _git_provider_ready "$provider"; then
+        app_set "$app" webhook_url "$url"
+        info "${app}: its webhook is ${url} — add it to the repository, with its secret (cipi app webhook show ${app})"
+        return 0
+    fi
+    label=$(_git_provider_label "$provider")
+    repo_id=$(_git_parse_repo "$provider" "$repository")
+    # One left there with this address would start every deploy twice.
+    for id in $(_git_find_webhook_ids "$provider" "$repo_id" "$url" 2>/dev/null || true); do
+        _git_remove_webhook "$provider" "$repo_id" "$id" 2>/dev/null || true
+    done
+    if new_id=$(_git_add_webhook "$provider" "$repo_id" "$url" "$token" 2>&1) && [[ -n "$new_id" && "$new_id" != "null" ]]; then
+        app_set "$app" git_provider "$provider"
+        _git_app_set_id "$app" git_webhook_id "$new_id"
+        app_set "$app" webhook_url "$url"
+        success "${app}: ${label} webhook → ${url}"
+        return 0
+    fi
+    warn "${app}: could not add the webhook to ${label} — $(_git_last_message "$new_id")"
+    info "Once the token is right: cipi git refresh ${app}. By hand: cipi app webhook show ${app}"
+    return 1
+}
+
+# The server's domain went, and with it the only address of a custom PHP
+# app's webhook: off its provider, or said. Its secret stays, for the next one.
+_webhook_gone() {   # <app>
+    local app="$1" had hook_id provider
+    had=$(app_get "$app" webhook_url); hook_id=$(app_get "$app" git_webhook_id)
+    [[ -n "$had" || -n "$hook_id" ]] || return 0
+    provider=$(app_get "$app" git_provider)
+    declare -f _git_provider_ready >/dev/null 2>&1 || source "${CIPI_LIB}/git.sh"
+    if [[ -n "$hook_id" && -n "$provider" ]] && _git_provider_ready "$provider"; then
+        _git_remove_webhook "$provider" "$(_git_parse_repo "$provider" "$(app_get "$app" repository)")" "$hook_id" 2>/dev/null || true
+        info "${app}: its webhook was taken off $(_git_provider_label "$provider") — a push no longer deploys it: cipi deploy ${app}"
+    else
+        info "${app}: a push no longer deploys it — remove ${had:-its webhook} from the repository, and deploy with: cipi deploy ${app}"
+    fi
+    app_unset "$app" webhook_url; app_unset "$app" git_webhook_id
+}
+
+# A webhook for a custom PHP app that has none yet: a secret, the endpoint on
+# the server's domain, the deploy trigger, the provider's webhook.
+webhook_generic_enable() {   # <app>
+    local app="$1"
+    step "Webhook of '${app}' on the server's domain..."
+    app_set "$app" webhook_token "$(generate_token)"
+    webhook_endpoint_sync_app "$app"
+    success "$(app_webhook_url "$app")"
+    webhook_reconcile "$app" || true
+}
+
+# The custom PHP apps a push could deploy and does not, one per line: they
+# have a repository of one's own, and no webhook yet.
+_webhook_generic_without() {
+    local app
+    while IFS= read -r app; do
+        [[ -n "$app" ]] || continue
+        if app_is_generic_php "$app"; then printf '%s\n' "$app"; fi
+    done < <(vault_read apps.json 2>/dev/null | jq -r 'to_entries[] | select((.value.custom // false) == true and (.value.repository // "") != ""
+        and (.value.git_public // false) != true and (.value.webhook_token // "") == "") | .key' 2>/dev/null || true)
     return 0
 }
 
@@ -403,6 +493,13 @@ server_domain_set() {
     log_action "SERVER DOMAIN SET: ${base}"
     echo ""
     echo -e "  ${BOLD}Webhooks${NC}   ${CYAN}https://${host}/<app>${NC}  ${DIM}— no cipi/agent needed; where the agent is, it comes first${NC}"
+    # Custom PHP apps from before: a push did not deploy them, and does not
+    # start to because the server has a domain.
+    local without; without=$(_webhook_generic_without | paste -sd' ' -)
+    if [[ -n "$without" ]]; then
+        echo -e "  ${BOLD}Custom PHP${NC} ${DIM}a push does not deploy these yet:${NC} ${without// /, }"
+        echo -e "             ${DIM}to turn it on, for each:${NC} ${CYAN}cipi app webhook auto <app> on${NC}"
+    fi
     if ! panel_domain api >/dev/null 2>&1; then
         echo -e "  ${BOLD}API${NC}        ${DIM}not installed — cipi api suggests${NC} ${CYAN}api.${base}${NC}"
     fi
@@ -423,7 +520,7 @@ server_domain_remove() {
         exit 1
     fi
     if [[ "${ARG_yes:-}" != "true" && "${ARG_force:-}" != "true" ]]; then
-        echo ""; warn "The webhooks on ${CIPI_WEBHOOKS_LABEL}.${base} stop answering. A Laravel app without cipi/agent no longer deploys on push."
+        echo ""; warn "The webhooks on ${CIPI_WEBHOOKS_LABEL}.${base} stop answering. A Laravel app without cipi/agent and a custom PHP app no longer deploy on push."
         confirm "Remove the server domain ${base}?" || { info "Cancelled"; return 0; }
     fi
     _sd_store "" || exit 1
@@ -492,9 +589,10 @@ server_domain_status() {
     echo -e "\n${BOLD}Server domain${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     if [[ -z "$base" ]]; then
-        echo -e "  ${DIM}Not set.${NC} A wildcard record that points here gives every app a Git webhook"
-        echo -e "  without cipi/agent, a name for the API and previews of a branch:"
-        echo -e "    ${CYAN}cipi server domain set *.example.com${NC}"
+        echo -e "  ${DIM}Not set.${NC}"
+        echo ""
+        server_domain_advice
+        echo -e "              ${DIM}It also names the API (api.example.com) and the previews of a branch (cipi preview).${NC}"
         echo ""
         return 0
     fi
@@ -586,12 +684,24 @@ server_ip_command() {
 _webhook_unavailable() {   # <app>
     local app="$1" repository provider
     repository=$(app_get "$app" repository)
-    if [[ -z "$(app_get "$app" webhook_token)" ]]; then
-        if [[ -z "$repository" ]]; then echo "the app has no Git repository"; else echo "an app deployed with git pull has no webhook"; fi
+    if [[ -z "$repository" && -z "$(app_get "$app" webhook_token)" ]]; then
+        echo "the app has no Git repository"
         return 0
     fi
     if [[ "$(app_get "$app" git_public)" == "true" ]]; then
         echo "the repository is public and not yours: nobody but its owner can add a webhook to it — deploy by hand"
+        return 0
+    fi
+    if app_is_generic_php "$app"; then
+        if [[ -z "$(server_domain)" ]]; then
+            echo "a custom PHP app has its webhook on the server's domain, and this server has none (cipi server domain set *.example.com)"
+            return 0
+        elif [[ -z "$(app_get "$app" webhook_token)" ]]; then
+            echo "it is not turned on for this app (cipi app webhook auto ${app} on)"
+            return 0
+        fi
+    elif [[ -z "$(app_get "$app" webhook_token)" ]]; then
+        echo "the app has no webhook secret"
         return 0
     fi
     declare -f _git_detect_provider >/dev/null 2>&1 || source "${CIPI_LIB}/git.sh"
@@ -623,7 +733,11 @@ _webhook_show_json() {   # <app>
     if [[ "$mode" == "server" ]] && ! _sd_has_cert "$base"; then
         ready=false; needs="a certificate for ${CIPI_WEBHOOKS_LABEL}.${base} (cipi server domain set *.${base})"
     fi
-    jq -n --arg app "$app" --arg why "$why" --arg mode "$mode" --arg url "$url" --arg token "$token" \
+    # A custom PHP app without a webhook that "auto on" gives one: the panel
+    # offers the switch where there is one to turn.
+    local can_enable=false
+    if [[ -z "$token" && -n "$base" && -n "$(app_get "$app" repository)" && "$(app_get "$app" git_public)" != "true" ]] && app_is_generic_php "$app"; then can_enable=true; fi
+    jq -n --arg app "$app" --arg why "$why" --arg mode "$mode" --arg url "$url" --arg token "$token" --argjson can_enable "$can_enable" \
         --arg branch "$(app_get "$app" branch)" --arg provider "$provider" --arg hook "$hook_id" \
         --arg registered_url "$registered_url" --argjson agent "$agent" --argjson auto "$auto" \
         --arg base "$base" --argjson in_sync "$in_sync" --argjson ready "$ready" --arg needs "$needs" \
@@ -645,7 +759,8 @@ _webhook_show_json() {   # <app>
         hook_id: (if $hook == "" then null else $hook end),
         registered_url: (if $registered_url == "" then null else $registered_url end),
         in_sync: $in_sync,
-        public: $public
+        public: $public,
+        can_enable: $can_enable
     }'
 }
 
@@ -660,8 +775,11 @@ app_webhook_show() {
     echo -e "\n${BOLD}Webhook of '${app}'${NC}"
     if [[ "$(jq -r '.available' <<< "$j")" != "true" ]]; then
         echo -e "  ${YELLOW}Not available${NC}: $(jq -r '.reason' <<< "$j")"
-        echo -e "  ${DIM}cipi deploy ${app}${NC}"
+        echo -e "  ${DIM}Deploy with: cipi deploy ${app}${NC}"
         echo ""
+        if app_is_generic_php "$app" && [[ -n "$(app_get "$app" repository)" && "$(jq -r '.public' <<< "$j")" != "true" && -z "$(server_domain)" ]]; then
+            server_domain_advice; echo ""
+        fi
         return 0
     fi
     local mode; mode=$(jq -r '.mode' <<< "$j")
@@ -685,6 +803,7 @@ app_webhook_show() {
     fi
     [[ "$(jq -r '.ready' <<< "$j")" == "true" ]] || echo -e "  ${YELLOW}Needs${NC}      $(jq -r '.needs' <<< "$j")"
     echo ""
+    if [[ -z "$(server_domain)" ]]; then server_domain_advice; echo ""; fi
 }
 
 app_webhook_auto_set() {
@@ -696,6 +815,12 @@ app_webhook_auto_set() {
         off|disable|false) state=off ;;
         *) error "Usage: cipi app webhook auto <app> on|off"; exit 1 ;;
     esac
+    # A custom PHP app from before the server had its domain, or from before
+    # Cipi gave it a webhook: "on" is what makes it one.
+    if [[ "$state" == "on" && -z "$(app_get "$app" webhook_token)" && -n "$(server_domain)" && -n "$(app_get "$app" repository)" ]] \
+        && [[ "$(app_get "$app" git_public)" != "true" ]] && app_is_generic_php "$app"; then
+        webhook_generic_enable "$app"
+    fi
     local why; why=$(_webhook_unavailable "$app")
     [[ -z "$why" ]] || { error "'${app}' has no webhook: ${why}"; exit 1; }
     if [[ "$state" == "off" ]]; then app_set "$app" webhook_auto off; else app_unset "$app" webhook_auto; fi

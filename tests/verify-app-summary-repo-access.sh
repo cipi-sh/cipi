@@ -27,14 +27,18 @@ fn=$(sed -n '/^_app_summary_repo_access() {/,/^}/p' "${LIB}/app.sh")
 run() {   # <GIT_REPO_ACCESS> <branch_assumed> <GIT_REMOTE_BRANCHES>
     bash -c 'set -euo pipefail
 BOLD=""; NC=""; GREEN=""; YELLOW=""; RED=""; DIM=""; CYAN=""
-app_get() { [[ "$2" == branch_assumed ]] && echo "$ASSUMED"; }
+app_get() { case "$2" in branch_assumed) echo "$ASSUMED" ;; repository) echo "$REPOSITORY" ;; *) return 1 ;; esac; }
+_git_detect_provider() { case "$1" in *hub.example.com*) echo hub ;; *github.com*) echo github ;; esac; }
 git_branches_shown() { echo "$GIT_REMOTE_BRANCHES"; }
+eval "$KEY_WORD"
 eval "$FN"
 _app_summary_repo_access app main
 echo "NEXT"' 2>&1 <<< "" \
         || true
 }
-export FN="$fn"
+export FN="$fn" REPOSITORY="git@github.com:acme/shop.git"
+KEY_WORD=$(sed -n '/^_git_key_word() {/,/^}/p' "${LIB}/git.sh"); export KEY_WORD
+[[ -n "$KEY_WORD" ]] && pass "_git_key_word is in git.sh" || fail "_git_key_word not found"
 for c in "ok||" "nobranch||" "nobranch||dev main" "denied|false|" "denied|true|" "denied||" "||" "checked||"; do
     IFS='|' read -r acc assumed branches <<< "$c"
     out=$(GIT_REPO_ACCESS="$acc" ASSUMED="$assumed" GIT_REMOTE_BRANCHES="$branches" run)
@@ -49,6 +53,10 @@ grep -q 'not readable with the deploy key' <<< "$out" && grep -q 'Branch: main f
 out=$(GIT_REPO_ACCESS=denied ASSUMED=false GIT_REMOTE_BRANCHES="" run)
 grep -q 'not readable with the deploy key' <<< "$out" && ! grep -q 'Branch: main for now' <<< "$out" \
     && pass "denied, branch chosen: no branch line" || fail "denied, branch chosen: ${out}"
+# Hub has no SSH: what cannot read the repository there is the app's token.
+out=$(REPOSITORY=https://hub.example.com/git/acme/shop.git GIT_REPO_ACCESS=denied ASSUMED=false GIT_REMOTE_BRANCHES="" run)
+grep -q 'not readable with the deploy token' <<< "$out" && grep -q '^NEXT$' <<< "$out" \
+    && pass "denied, a repository on Hub: the deploy token, not the key" || fail "denied, on Hub: ${out}"
 
 echo ""
 echo "  ${PASS} OK, ${FAIL} FAIL"

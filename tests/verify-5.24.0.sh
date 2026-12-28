@@ -111,8 +111,8 @@ apps_reset
 echo "--- where a push goes"
 q() { G 'AGENT_APPS="'"${AG:-}"'"; for a in '"$1"'; do printf "%s:%s:%s\n" "$a" "$(app_webhook_mode "$a")" "$(app_webhook_url "$a")"; done'; }
 out=$(q "shop blog front plain")
-[[ "$out" == $'shop:agent:https://shop.example.com/cipi/webhook\nblog:app:https://blog.example.com/cipi/webhook\nfront:app:https://front.example.com/cipi/webhook\nplain:none:https://plain.example.com/cipi/webhook' ]] \
-    && pass "no server domain: everything is where it was — the agent's URL for Laravel, Cipi's receiver on the app's domain for the others" || fail "without a domain: ${out}"
+[[ "$out" == $'shop:agent:https://shop.example.com/cipi/webhook\nblog:app:https://blog.example.com/cipi/webhook\nfront:app:https://front.example.com/cipi/webhook\nplain:none:' ]] \
+    && pass "no server domain: everything is where it was — the agent's URL for Laravel, Cipi's receiver on the app's domain for the others, and none for a custom app, where nothing answers it" || fail "without a domain: ${out}"
 G '_sd_store cipi.example.com' >/dev/null
 out=$(q "shop fast blog sym front rusty")
 [[ "$out" == $'shop:server:https://webhooks.cipi.example.com/shop\nfast:server:https://webhooks.cipi.example.com/fast\nblog:server:https://webhooks.cipi.example.com/blog\nsym:server:https://webhooks.cipi.example.com/sym\nfront:server:https://webhooks.cipi.example.com/front\nrusty:server:https://webhooks.cipi.example.com/rusty' ]] \

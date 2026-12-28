@@ -1137,6 +1137,8 @@ git_setup_repo() {
 
     GIT_PROVIDER="$provider"
     local webhook_url; webhook_url=$(app_webhook_url "$app" "$domain")
+    # A custom PHP app on a server without a domain: no address, no webhook.
+    [[ -n "$webhook_url" && -n "$webhook_token" ]] || skip_webhook="skip_webhook"
     local repo_id; repo_id=$(_git_parse_repo "$provider" "$repository")
     local label; label=$(_git_provider_label "$provider")
 
@@ -1538,7 +1540,11 @@ git_recreate_webhook() {
 
     [[ -z "$repository" ]] && { error "App '${app}' has no repository"; return 1; }
     [[ -z "$domain" ]] && { error "App '${app}' has no domain"; return 1; }
-    [[ -z "$wt" ]] && { error "App '${app}' has no webhook token (custom/SFTP apps have no webhook)"; return 1; }
+    if [[ -z "$wt" || -z "$(app_webhook_url "$app")" ]]; then
+        declare -f _webhook_unavailable >/dev/null 2>&1 || source "${CIPI_LIB}/server-domain.sh"
+        error "App '${app}' has no webhook: $(_webhook_unavailable "$app")"
+        return 1
+    fi
 
     provider="${provider:-$(_git_detect_provider "$repository")}"
     [[ -z "$provider" ]] && { error "Unsupported git provider for ${repository}"; return 1; }
@@ -1617,6 +1623,7 @@ git_update_webhook_domain() {
     # On the server's domain (cipi server domain) the webhook does not name
     # the app's domain: nothing to move.
     local webhook_url; webhook_url=$(app_webhook_url "$app" "$domain")
+    [[ -n "$webhook_url" ]] || return 0
     [[ "$webhook_url" == "$(app_get "$app" webhook_url 2>/dev/null || true)" ]] && return 0
 
     if ! _git_provider_ready "$provider"; then
@@ -1783,8 +1790,10 @@ git_refresh_app() {
     # Every app that has a webhook secret has a webhook: Laravel, Node,
     # WordPress, Symfony, Laravel Rust and Laravel Go apps. (Before 5.24.0 a WordPress
     # or Symfony app was left out here, and its webhook was never refreshed.)
+    # A custom PHP app has one while the server has a domain.
     local skip_webhook="true"
     [[ -n "$wt" ]] && skip_webhook="false"
+    [[ -n "$webhook_url" ]] || skip_webhook="true"
 
     if [[ "$skip_webhook" == "false" && "$rotate_secret" == "true" ]]; then
         step "Rotating webhook secret..."

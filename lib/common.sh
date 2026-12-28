@@ -1866,6 +1866,22 @@ server_domain_covers() {   # <name>
     [[ "$n" == "$base" || "$n" == *".${base}" ]]
 }
 
+# What Cipi recommends for the Git webhooks, on a server without a domain of
+# its own: said where an app is made and where its webhook is asked about, in
+# one place, so that it is the same everywhere. On an app's own domain a
+# webhook depends on that app (cipi/agent in a Laravel release, the app's DNS,
+# certificate, basic auth), and a custom PHP app has none at all. Nothing
+# once the server has its domain.
+server_domain_advice() {
+    [[ -z "$(server_domain)" ]] || return 0
+    echo -e "  ${YELLOW}${BOLD}Recommended${NC} ${BOLD}a domain for the server: one webhook address for every app${NC}"
+    echo -e "              ${CYAN}cipi server domain set *.example.com${NC}  ${DIM}(a wildcard DNS record that points here)${NC}"
+    echo -e "              ${DIM}A push then goes to https://${CIPI_WEBHOOKS_LABEL}.example.com/<app> and Cipi answers it: a Laravel app needs${NC}"
+    echo -e "              ${DIM}no cipi/agent, a custom PHP app has a webhook too, and the DNS, the certificate or the${NC}"
+    echo -e "              ${DIM}basic auth of an app cannot stop its deploys. Best a domain that no app uses.${NC}"
+    echo -e "              ${DIM}https://cipi.sh/docs/server-domain${NC}"
+}
+
 # ── Which endpoint a push reaches ────────────────────────────
 #
 # A Laravel app whose release has cipi/agent answers its own webhook, on its
@@ -1874,6 +1890,14 @@ server_domain_covers() {   # <name>
 # WordPress, Symfony, Laravel Rust or Laravel Go app — is answered by Cipi's
 # receiver (lib/cipi-webhook.php): on the server's domain when there is one,
 # else on the app's domain, where a Laravel app still needs the agent.
+#
+# A custom PHP app (cipi app create --custom) has a webhook on the server's
+# domain only: its vhost has no /cipi/webhook, neither Cipi's nor the agent's.
+# Until 6.1.0 app_webhook_url named that address for it all the same.
+app_is_generic_php() {   # <app>
+    [[ "$(app_kind "$1")" == "custom" ]]
+}
+
 app_has_agent() {   # <app>
     [[ "$(app_get "$1" custom 2>/dev/null || true)" != "true" ]] && [[ -f "/home/${1}/current/vendor/cipi/agent/composer.json" ]]
 }
@@ -1884,13 +1908,15 @@ app_webhook_mode() {   # <app>
     [[ -n "$(app_get "$app" webhook_token 2>/dev/null || true)" ]] || { echo none; return 0; }
     if app_has_agent "$app"; then echo agent; return 0; fi
     if [[ -n "$(server_domain)" ]]; then echo server; return 0; fi
+    if app_is_generic_php "$app"; then echo none; return 0; fi
     if [[ "$(app_get "$app" custom)" == "true" ]]; then echo app; else echo agent; fi
 }
 
 # The URL a Git provider calls. Works before the app is in apps.json (cipi
 # app create asks while it sets up the repository): no release yet, so no
 # agent — the server's domain when there is one. $2: the app's domain, when
-# it is being changed or is not saved yet.
+# it is being changed or is not saved yet. Nothing for a custom PHP app on a
+# server without a domain: no address answers its pushes.
 app_webhook_url() {   # <app> [domain]
     local app="$1" d="${2:-}" base
     if ! app_has_agent "$app"; then
@@ -1900,6 +1926,7 @@ app_webhook_url() {   # <app> [domain]
             return 0
         fi
     fi
+    if app_is_generic_php "$app"; then return 0; fi
     [[ -n "$d" ]] || d=$(app_get "$app" domain 2>/dev/null || true)
     [[ -n "$d" ]] || return 0
     printf 'https://%s/cipi/webhook\n' "$(domain_url_host "$d")"
@@ -1926,6 +1953,22 @@ app_webhook_config_write() {   # <app>
     }') || return 1
     app_mkdir "$app" "$dir" 700
     printf '%s\n' "$json" | app_write "$app" "${dir}/webhook.json" 600
+}
+
+# The line that starts the deploy a webhook asked for (~/.deploy-trigger), added
+# to the crontab of a custom PHP app when it is not there. That crontab is the
+# app's own — Cipi writes none for it — so what is in it stays.
+app_deploy_trigger_cron_ensure() {   # <app>
+    local app="$1" home="/home/${1}" php now=""
+    php=$(app_get "$app" php)
+    [[ -n "$php" ]] || return 1
+    now=$(crontab -u "$app" -l 2>/dev/null) || now=""
+    if grep -Eq "^[^#]*/usr/local/bin/cipi-app-deploy ${app} " <<< "$now"; then return 0; fi
+    {
+        if [[ -n "$now" ]]; then printf '%s\n' "$now"; fi
+        echo "# Cipi deploy trigger (written by the Git webhook)"
+        echo "* * * * * test -f ${home}/.deploy-trigger && mv -f ${home}/.deploy-trigger ${home}/.deploy-trigger.run && /usr/local/bin/cipi-app-deploy ${app} ${php} webhook >/dev/null 2>&1"
+    } | crontab -u "$app" -
 }
 
 # What an app is, in one word — what `cipi app run --commands` suggests

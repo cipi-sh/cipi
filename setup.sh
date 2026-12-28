@@ -2147,16 +2147,19 @@ _setup_git_token() {
 }
 
 # The server's own domain (cipi server domain): a wildcard record that points
-# here. Asked once, optional; `cipi server domain set` checks the DNS itself
+# here. Asked once, recommended, never required (Enter skips it): it is the one
+# way every type of app has a Git webhook. `cipi server domain set` checks the DNS itself
 # and stops when the wildcard does not reach this server.
 SETUP_SERVER_DOMAIN=""
 _setup_server_domain() {
     local d
-    echo -e "  ${BOLD}Optional — a domain for the server itself${NC}"
+    echo -e "  ${BOLD}Recommended — a domain for the server itself${NC}"
     echo -e "  ${DIM}A wildcard DNS record that points here: ${NC}*.example.com${DIM} — or a level down, ${NC}*.cipi.example.com${DIM} — → ${SERVER_IP}.${NC}"
-    echo -e "  ${DIM}With it Cipi answers the Git webhook of every app itself (no cipi/agent to add to a Laravel${NC}"
-    echo -e "  ${DIM}project), the panel API has a name (api.<domain>), and a branch can have a preview with a host${NC}"
-    echo -e "  ${DIM}and a database of its own (cipi preview). It can be added later.${NC}"
+    echo -e "  ${DIM}With it Cipi answers the Git webhook of every app itself, on webhooks.<domain>/<app>: a Laravel${NC}"
+    echo -e "  ${DIM}project needs no cipi/agent, a custom PHP app has a webhook too (it has no other), and the DNS,${NC}"
+    echo -e "  ${DIM}the certificate or the basic auth of an app cannot stop its deploys. The panel API has a name${NC}"
+    echo -e "  ${DIM}(api.<domain>), and a branch can have a preview with a host and a database of its own.${NC}"
+    echo -e "  ${DIM}Best a domain that no app uses. It can be added later.${NC}"
     echo ""
     _has_tty || { echo -e "  ${DIM}Later: cipi server domain set *.example.com${NC}"; echo ""; return 0; }
     while true; do
@@ -2164,7 +2167,7 @@ _setup_server_domain() {
         read -r d < /dev/tty
         d=$(printf '%s' "$d" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
         if [[ -z "$d" ]]; then
-            echo -e "  ${DIM}Skipped. Later: cipi server domain set *.example.com${NC}"
+            echo -e "  ${DIM}Skipped. Recommended before the first app: cipi server domain set *.example.com${NC}"
             echo ""
             return 0
         fi
@@ -2205,7 +2208,7 @@ _setup_optional_wizard() {
         echo ""
     fi
     echo -e "  ${BOLD}Later, whenever you want${NC}"
-    echo -e "  ${CYAN}cipi server domain set '*.yourdomain.com'${NC}  webhooks without cipi/agent, api.<domain>, previews of a branch"
+    echo -e "  ${CYAN}cipi server domain set '*.yourdomain.com'${NC}  recommended: a Git webhook for every app, api.<domain>, previews of a branch"
     echo -e "  ${CYAN}cipi api api.yourdomain.com${NC}      panel API — DNS check, install, HTTPS and a token in one go"
     echo -e "  ${CYAN}cipi gui panel.yourdomain.com${NC}    web GUI — DNS check, install and HTTPS in one go"
     echo -e "  ${CYAN}cipi db install pgsql${NC}            PostgreSQL next to MariaDB"

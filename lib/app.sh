@@ -740,7 +740,10 @@ app_create() {
         # So does Laravel Go.
         [[ "$is_rust" == true || "$is_go" == true ]] && app_key=$(generate_app_key)
     else
+        # A custom PHP app has a webhook on the server's domain, and nowhere
+        # else: nothing answers /cipi/webhook in its vhost.
         webhook_token=""
+        if [[ -n "$repository" && "$git_public" != true && -n "$(server_domain)" ]]; then webhook_token=$(generate_token); fi
         app_key=""
     fi
     home="/home/${app_user}"
@@ -861,14 +864,14 @@ BASH
     chmod 700 "${home}/.ssh"
     success "Deploy key"
 
-    # 3b. Git provider integration (auto-add deploy key; webhook only for Laravel)
+    # 3b. Git provider integration (deploy key, and the webhook of an app that has one)
     if [[ "$git_public" == true ]]; then
         GIT_PROVIDER="" GIT_DEPLOY_KEY_ID="" GIT_WEBHOOK_ID="" GIT_SETUP_KEY_ERROR="" GIT_SETUP_HOOK_ERROR=""
         info "Public repository, read over https — no deploy key and no webhook are registered on it"
     elif [[ "$app_type" == "laravel" || "$app_type" == "node" || -n "$php_fw" ]]; then
         git_setup_repo "$app_user" "$repository" "$url_host" "$webhook_token" "$deploy_key"
     else
-        git_setup_repo "$app_user" "$repository" "$url_host" "" "$deploy_key" "skip_webhook"
+        git_setup_repo "$app_user" "$repository" "$url_host" "$webhook_token" "$deploy_key" "$([[ -n "$webhook_token" ]] || echo skip_webhook)"
     fi
 
     # 3c. Can the app read the repository with that key? Better now than at the
@@ -887,7 +890,7 @@ BASH
             _app_create_branch_pick "$app_user" "$repository" "$branch"
             branch="$APP_BRANCH"; branch_assumed="$APP_BRANCH_ASSUMED"
         fi
-        if [[ "$app_type" == "custom" ]]; then
+        if [[ "$app_type" == "custom" && -z "$webhook_token" ]]; then
             git_verify_repo_access "$app_user" "$repository" "$branch" "$url_host" "" "$deploy_key" "skip_webhook" || true
         else
             git_verify_repo_access "$app_user" "$repository" "$branch" "$url_host" "$webhook_token" "$deploy_key" || true
@@ -911,6 +914,7 @@ BASH
                 git_verify_repo_access "$app_user" "$repository" "$branch" || true
             fi
             GIT_PROVIDER="" GIT_SETUP_KEY_ERROR="" GIT_SETUP_HOOK_ERROR=""
+            [[ "$app_type" != "custom" ]] || webhook_token=""
         fi
         # The check may have made the repository readable (a token saved at the
         # prompt): what it found out about an assumed branch is used at once.
@@ -1086,8 +1090,9 @@ ENV
         reload_php_fpm "$php_ver"
         success "PHP-FPM ${php_ver}"
     elif [[ "$app_type" == "custom" ]]; then
+        # With a webhook the pool may read Cipi's receiver, as a Laravel app's.
         step "PHP-FPM pool..."
-        _create_fpm_pool "$app_user" "$php_ver"
+        _create_fpm_pool "$app_user" "$php_ver" "${webhook_token:+generic}"
         reload_php_fpm "$php_ver"
         success "PHP-FPM ${php_ver}"
     fi
@@ -1160,6 +1165,7 @@ ENV
 }
 JSON
 )"
+        if [[ -n "$webhook_token" ]]; then app_set "$app_user" webhook_token "$webhook_token"; fi
     elif [[ -n "$octane_server" ]]; then
         app_save "$app_user" "$(cat <<JSON
 {
@@ -1304,11 +1310,16 @@ JSON
         success "Skipped"
     fi
 
-    # 10. Crontab (Laravel only; custom: no cron)
+    # 10. Crontab (a custom PHP app: the deploy trigger when it has a webhook, else none)
     step "Crontab..."
     if [[ "$app_type" == "custom" ]]; then
         crontab -u "$app_user" -r 2>/dev/null || true
-        success "None"
+        if [[ -n "$webhook_token" ]]; then
+            app_deploy_trigger_cron_ensure "$app_user"
+            success "Deploy trigger"
+        else
+            success "None"
+        fi
     elif [[ "$is_rust" == true ]]; then
         rust_crontab_write "$app_user" "$php_ver"
         if [[ "$rust_scheduler" == true ]]; then success "Scheduler + deploy trigger"; else success "Deploy trigger"; fi
@@ -1458,13 +1469,18 @@ SUDO
     fi
     if [[ "$app_type" == "custom" ]]; then
         if [[ -n "$repository" ]]; then
-            if [[ -n "${GIT_PROVIDER:-}" && -n "${GIT_DEPLOY_KEY_ID:-}" ]]; then
+            if [[ -n "$webhook_token" || "$git_public" == true ]]; then
+                _app_summary_git "$app_user" "$url_host" "$webhook_token" "$repository" "$deploy_key" "Secret"
+            elif [[ -n "${GIT_PROVIDER:-}" && -n "${GIT_DEPLOY_KEY_ID:-}" ]]; then
                 echo -e "  ${BOLD}Git${NC}         ${GREEN}${GIT_PROVIDER} deploy key ✓${NC}"
             else
                 echo -e "  ${BOLD}Deploy Key${NC}  ${YELLOW}add it to the repository before the first deploy — the deploy fails without it${NC}"
                 echo -e "  ${CYAN}${deploy_key}${NC}"
                 echo -e "  ${DIM}$(_app_deploy_key_hint "$repository")${NC}"
                 [[ -z "${GIT_PROVIDER:-}" ]] && echo -e "  ${DIM}Tip: cipi git status — save a provider token to auto-configure next time${NC}"
+            fi
+            if [[ -z "$webhook_token" && "$git_public" != true ]]; then
+                echo -e "  ${BOLD}Webhook${NC}     ${YELLOW}none${NC} ${DIM}— a push does not deploy a custom PHP app until the server has a domain${NC}"
             fi
             _app_summary_repo_access "$app_user" "$branch"
             echo ""
@@ -1585,8 +1601,14 @@ SUDO
             echo -e "  ${BOLD}Next:${NC} ${agent_next}"
             echo -e "        cipi deploy ${app_user}"
             echo -e "        cipi ssl install ${app_user}"
-            echo -e "  ${DIM}Without cipi/agent a push does not deploy — or give the server a domain: cipi server domain set *.example.com${NC}"
+            echo -e "  ${DIM}Without cipi/agent a push does not deploy, unless the server has a domain.${NC}"
         fi
+    fi
+    # Where the webhook would be better off, for every type: nothing once the
+    # server has its domain, nor for an app without a repository.
+    if [[ -n "$repository" && "$git_public" != true && -z "$(server_domain)" ]]; then
+        echo ""
+        server_domain_advice
     fi
     if domain_is_wildcard "$domain"; then
         echo ""
@@ -1882,7 +1904,10 @@ app_show() {
     fi
 
     local show_webhook; show_webhook=$(app_get "$app" webhook_token)
-    if [[ -n "$show_webhook" ]] && [[ "$is_custom" != "true" || "$runtime_show" == "node" || -n "$fw_show" ]]; then
+    if app_is_generic_php "$app" && [[ -n "$repo" ]] && { [[ -z "$show_webhook" ]] || [[ -z "$(app_webhook_url "$app")" ]]; }; then
+        declare -f _webhook_unavailable >/dev/null 2>&1 || source "${CIPI_LIB}/server-domain.sh"
+        echo -e "\n  ${BOLD}Webhook${NC}  ${DIM}none — $(_webhook_unavailable "$app")${NC}"
+    elif [[ -n "$show_webhook" ]]; then
         if [[ "$(app_get "$app" git_public)" == "true" ]]; then
             echo -e "\n  ${BOLD}Webhook${NC}  ${DIM}not available — a public repository that is not yours: cipi deploy ${app}${NC}"
         else
@@ -2273,6 +2298,13 @@ app_edit() {
             else
                 # A repository of one's own again: the mark of the one before goes.
                 [[ "$(app_get "$app" git_public)" == "true" ]] && app_unset "$app" git_public
+                # The first repository of a custom PHP app: the webhook it
+                # would have had if it had been made with it (cipi app create).
+                # The endpoint and the deploy trigger follow, below.
+                if [[ -z "$old_repo" && -z "$wt" && -n "$(server_domain)" ]] && app_is_generic_php "$app"; then
+                    wt=$(generate_token)
+                    app_set "$app" webhook_token "$wt"
+                fi
                 if [[ -n "$pub_key" ]]; then
                     git_setup_repo "$app" "${ARG_repository}" "$d" "$wt" "$pub_key"
                     if [[ -n "${GIT_PROVIDER:-}" ]]; then
@@ -2294,7 +2326,7 @@ app_edit() {
             declare -f git_verify_repo_access >/dev/null 2>&1 || source "${CIPI_LIB}/git.sh"
             local pk="" skip=""
             [[ -f "/home/${app}/.ssh/id_ed25519.pub" ]] && pk=$(app_read "$app" "/home/${app}/.ssh/id_ed25519.pub" || true)
-            [[ "$(app_get "$app" custom)" == "true" && "$(app_get "$app" runtime)" != "node" && -z "$(app_framework "$app")" ]] && skip="skip_webhook"
+            [[ -n "$(app_webhook_url "$app")" && -n "$(app_get "$app" webhook_token)" ]] || skip="skip_webhook"
             if [[ "$(app_get "$app" git_public)" == "true" ]]; then
                 # Nothing to offer a token for: it is read over https, by anybody.
                 git_verify_repo_access "$app" "$cur_repo" "${cur_branch:-main}" || true
@@ -4079,11 +4111,13 @@ _create_fpm_pool() {
     # A WordPress or Symfony app takes its Git webhook in its own pool: the
     # receiver (lib/cipi-webhook.php, root's) is read from outside its home.
     # So does a Laravel app, on the server's domain (cipi server domain),
-    # when it has no cipi/agent. The type comes as $3 from cipi app create,
-    # before apps.json has it; a custom app (no webhook) has none.
+    # when it has no cipi/agent, and a custom PHP app that has a webhook. The
+    # type comes as $3 from cipi app create, before apps.json has it; a generic
+    # PHP app without a webhook has none.
     if [[ $# -lt 3 ]]; then
         fw=$(app_framework "$app")
         if [[ -z "$fw" ]] && app_exists "$app" && [[ "$(app_get "$app" custom)" != "true" ]]; then fw="laravel"; fi
+        if [[ -z "$fw" ]] && app_exists "$app" && [[ -n "$(app_get "$app" webhook_token)" ]]; then fw="generic"; fi
     fi
     basedir="/home/${app}/:/var/log/cipi-apps/${app}/:/tmp/:/proc/"
     [[ -n "$fw" ]] && basedir+=":/usr/local/share/cipi/"

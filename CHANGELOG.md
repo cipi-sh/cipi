@@ -6,6 +6,14 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A server's API could be installed twice, under two names, with one copy never updated.** The API is `cipi/api` on Packagist, and that is all Cipi asks for. Until December 2026 Packagist also had `cipi-sh/api`, made from the same repository. On a server where somebody had required that one by hand, or where `andreapollastri/cipi-api`, the name up to 4.2.5, was still there, Composer put `cipi/api` next to it: the same classes twice, one of them old. `cipi api update`, which runs every night, and `cipi api upgrade` now take the other name off first. A server that has only `cipi/api` sees no difference.
+
+### Tests
+
+- `tests/verify-panel-releases.sh` (27 checks): the other names are taken off before `cipi/api` goes in, nothing is taken off where there is only `cipi/api`, and every Composer command of the core for the API names `cipi/api`.
+
 ## [6.2.0] — 2026-12-28
 
 ### Added

@@ -634,10 +634,21 @@ _api_ensure_laravel_app() {
 # repository either: Composer cloned and scanned the whole repo and hung soft
 # updates, while Packagist already had the current release.
 _api_require_release() {   # <dir>
-    local dir="$1" ver rc=0
+    local dir="$1" ver other rc=0
     panel_composer "$dir" config --unset repositories.cipi-api 2>/dev/null || true
     panel_composer "$dir" config minimum-stability stable 2>/dev/null || true
     panel_composer "$dir" config prefer-stable true 2>/dev/null || true
+    # One API, under one name. It was andreapollastri/cipi-api up to 4.2.5, and
+    # until December 2026 Packagist had cipi-sh/api as well, from the same
+    # repository. Cipi never asked for that one, but where somebody did,
+    # Composer kept both: two copies of the same classes, one of them never
+    # updated. Out of composer.json only: the require below takes it out of
+    # vendor/, and if that fails the API goes on with what it has.
+    for other in andreapollastri/cipi-api cipi-sh/api; do
+        jq -e --arg n "$other" '.require[$n]' "${dir}/composer.json" >/dev/null 2>&1 || continue
+        step "Taking off ${other}: the API is cipi/api"
+        panel_composer "$dir" remove "$other" --no-update --no-interaction --no-ansi || warn "${other} is still in ${dir}/composer.json"
+    done
     step "Composer require cipi/api from Packagist (timeout ${CIPI_COMPOSER_TIMEOUT:-600}s)..."
     panel_composer "$dir" require cipi/api --no-interaction --prefer-dist --no-ansi || rc=$?
     if [[ "$rc" -ne 0 ]]; then

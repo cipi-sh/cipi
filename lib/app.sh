@@ -1472,11 +1472,9 @@ SUDO
             if [[ -n "$webhook_token" || "$git_public" == true ]]; then
                 _app_summary_git "$app_user" "$url_host" "$webhook_token" "$repository" "$deploy_key" "Secret"
             elif [[ -n "${GIT_PROVIDER:-}" && -n "${GIT_DEPLOY_KEY_ID:-}" ]]; then
-                echo -e "  ${BOLD}Git${NC}         ${GREEN}${GIT_PROVIDER} deploy key ✓${NC}"
+                echo -e "  ${BOLD}Git${NC}         ${GREEN}${GIT_PROVIDER} $(_git_key_word "$GIT_PROVIDER") ✓${NC}"
             else
-                echo -e "  ${BOLD}Deploy Key${NC}  ${YELLOW}add it to the repository before the first deploy — the deploy fails without it${NC}"
-                echo -e "  ${CYAN}${deploy_key}${NC}"
-                echo -e "  ${DIM}$(_app_deploy_key_hint "$repository")${NC}"
+                _app_summary_key_todo "$app_user" "$repository" "$deploy_key"
                 [[ -z "${GIT_PROVIDER:-}" ]] && echo -e "  ${DIM}Tip: cipi git status — save a provider token to auto-configure next time${NC}"
             fi
             if [[ -z "$webhook_token" && "$git_public" != true ]]; then
@@ -1659,16 +1657,9 @@ _app_summary_git() {
         return 0
     fi
     if [[ -n "${GIT_PROVIDER:-}" && -n "${GIT_DEPLOY_KEY_ID:-}" ]]; then
-        echo -e "  ${BOLD}Git${NC}         ${GREEN}${GIT_PROVIDER} deploy key ✓${NC}"
+        echo -e "  ${BOLD}Git${NC}         ${GREEN}${GIT_PROVIDER} $(_git_key_word "$GIT_PROVIDER") ✓${NC}"
     else
-        if [[ -n "${GIT_PROVIDER:-}" ]]; then
-            echo -e "  ${BOLD}Deploy Key${NC}  ${RED}not added on ${GIT_PROVIDER}${NC}${GIT_SETUP_KEY_ERROR:+ — ${GIT_SETUP_KEY_ERROR}}"
-            echo -e "              ${YELLOW}add it to the repository before the first deploy — the deploy fails without it${NC}"
-        else
-            echo -e "  ${BOLD}Deploy Key${NC}  ${YELLOW}add it to the repository before the first deploy — the deploy fails without it${NC}"
-        fi
-        echo -e "  ${CYAN}${deploy_key}${NC}"
-        echo -e "  ${DIM}$(_app_deploy_key_hint "$repository")${NC}"
+        _app_summary_key_todo "$app" "$repository" "$deploy_key"
     fi
     echo ""
     if [[ -n "${GIT_PROVIDER:-}" ]] && ! _git_provider_webhooks "$GIT_PROVIDER"; then
@@ -1685,9 +1676,34 @@ _app_summary_git() {
     fi
 }
 
+# The key that is not on the repository yet — on Hub, the token the app has not
+# got: Hub has no SSH, and the public key printed there would open nothing.
+_app_summary_key_todo() {   # <app> <repository> <deploy key>
+    local app="$1" repository="$2" deploy_key="$3"
+    if [[ "$(_git_detect_provider "$repository")" == "hub" ]]; then
+        if [[ -n "${GIT_PROVIDER:-}" ]]; then
+            echo -e "  ${BOLD}Token${NC}       ${RED}not made on hub${NC}${GIT_SETUP_KEY_ERROR:+ — ${GIT_SETUP_KEY_ERROR}}"
+        else
+            echo -e "  ${BOLD}Token${NC}       ${YELLOW}the app has no deploy token yet — the deploy fails without it${NC}"
+        fi
+        echo -e "              ${DIM}$(_app_deploy_key_hint "$repository")${NC}"
+        echo -e "              ${DIM}then: ${NC}${CYAN}cipi git hub-deploy-token ${app} <token>${NC}"
+        return 0
+    fi
+    if [[ -n "${GIT_PROVIDER:-}" ]]; then
+        echo -e "  ${BOLD}Deploy Key${NC}  ${RED}not added on ${GIT_PROVIDER}${NC}${GIT_SETUP_KEY_ERROR:+ — ${GIT_SETUP_KEY_ERROR}}"
+        echo -e "              ${YELLOW}add it to the repository before the first deploy — the deploy fails without it${NC}"
+    else
+        echo -e "  ${BOLD}Deploy Key${NC}  ${YELLOW}add it to the repository before the first deploy — the deploy fails without it${NC}"
+    fi
+    echo -e "  ${CYAN}${deploy_key}${NC}"
+    echo -e "  ${DIM}$(_app_deploy_key_hint "$repository")${NC}"
+}
+
 # Where the deploy key goes on the forge of this repository (summary hint).
 _app_deploy_key_hint() {
     case "$(_git_detect_provider "${1:-}")" in
+        hub)        echo "Hub: the repository → Integrations → Deploy tokens → Create token" ;;
         github)     echo "GitHub: Settings → Deploy keys (read access is enough)" ;;
         gitlab)     echo "GitLab: Settings → Repository → Deploy keys (read access is enough)" ;;
         bitbucket)  echo "Bitbucket: Repository settings → Access keys" ;;
@@ -1706,7 +1722,7 @@ _app_summary_repo_access() {
         nobranch) echo -e "  ${BOLD}Repository${NC}  ${YELLOW}reachable, but it has no branch '${branch}'${NC} ${DIM}— cipi app edit ${app} --branch=<name>${NC}"
                   # The name to put there, when the repository says which is its default.
                   [[ -n "${GIT_REMOTE_BRANCHES:-}" ]] && echo -e "              ${DIM}It has: $(git_branches_shown)${NC}" ;;
-        denied)   echo -e "  ${BOLD}Repository${NC}  ${RED}not readable with the deploy key${NC} ${DIM}— the first deploy fails until it is; check with: cipi git check ${app}${NC}"
+        denied)   echo -e "  ${BOLD}Repository${NC}  ${RED}not readable with the $(_git_key_word "$(_git_detect_provider "$(app_get "$app" repository)")")${NC} ${DIM}— the first deploy fails until it is; check with: cipi git check ${app}${NC}"
                   # No --branch was given and the repository could not be asked: main for now.
                   [[ "$(app_get "$app" branch_assumed 2>/dev/null || true)" == "true" ]] \
                       && echo -e "              ${DIM}Branch: main for now — the first deploy takes the repository's default if it has no main${NC}" ;;

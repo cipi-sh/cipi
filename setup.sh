@@ -2077,19 +2077,21 @@ _setup_git_token() {
     echo -e "  ${DIM}With an access token, ${NC}cipi app create${DIM} adds the deploy key and the push webhook to each${NC}"
     echo -e "  ${DIM}repository by itself. Without one you add both by hand for every app. It can be added later.${NC}"
     echo ""
-    _has_tty || { echo -e "  ${DIM}Later: cipi git github-token <token>  (gitlab-token, bitbucket-token, azure-token — cipi help git)${NC}"; echo ""; return 0; }
+    _has_tty || { echo -e "  ${DIM}Later: cipi git github-token <token>  (gitlab-token, bitbucket-token, azure-token, hub-token — cipi help git)${NC}"; echo ""; return 0; }
     echo -e "    ${CYAN}1${NC}  GitHub"
     echo -e "    ${CYAN}2${NC}  GitLab ${DIM}(gitlab.com or self-hosted)${NC}"
     echo -e "    ${CYAN}3${NC}  Bitbucket"
     echo -e "    ${CYAN}4${NC}  Azure DevOps"
+    echo -e "    ${CYAN}5${NC}  Hub ${DIM}(self-hosted: hub.web.ap.it)${NC}"
     echo -e "    ${CYAN}Enter${NC}  skip — I will add it later, or add keys and webhooks by hand"
-    echo -en "  ${BOLD}Where are your repositories?${NC} [1-4, Enter = skip] "
+    echo -en "  ${BOLD}Where are your repositories?${NC} [1-5, Enter = skip] "
     read -r choice < /dev/tty
     case "$(printf '%s' "$choice" | tr -d '[:space:]')" in
         1) provider=github; label="GitHub" ;;
         2) provider=gitlab; label="GitLab" ;;
         3) provider=bitbucket; label="Bitbucket" ;;
         4) provider=azure; label="Azure DevOps" ;;
+        5) provider=hub; label="Hub" ;;
         *) echo -e "  ${DIM}Skipped. Later: cipi git github-token <token>  (cipi help git for the other providers)${NC}"; echo ""; return 0 ;;
     esac
     echo ""
@@ -2125,6 +2127,18 @@ _setup_git_token() {
             echo -e "  ${DIM}Azure DevOps has no deploy key per repository: the token adds the server's SSH key to${NC}"
             echo -e "  ${DIM}your account and a service hook to each project, so it must be allowed to manage both${NC}"
             echo -e "  ${DIM}(a token with Full access is).${NC}"
+            ;;
+        hub)
+            echo -e "  In your Hub: Settings → Access tokens → a token with ${BOLD}Use the API too${NC} ticked"
+            echo -e "    Role                ${BOLD}Owner or Maintainer${NC} of the projects you will deploy"
+            echo -en "  ${BOLD}Address of your Hub${NC} ${DIM}(https://hub.example.com; Enter = skip)${NC}: "
+            read -r url < /dev/tty
+            url=$(printf '%s' "$url" | tr -d '[:space:]')
+            if [[ -z "$url" ]] || ! /usr/local/bin/cipi git hub-url "$url" < /dev/tty; then
+                echo -e "  ${DIM}Skipped. Later: cipi git hub-url <url>, then cipi git hub-token <token>${NC}"
+                echo ""
+                return 0
+            fi
             ;;
     esac
     echo ""

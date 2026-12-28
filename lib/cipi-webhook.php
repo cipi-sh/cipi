@@ -16,6 +16,8 @@
  *
  * Verification is the same as cipi/agent's:
  *   GitHub     X-Hub-Signature-256: sha256=HMAC(body, secret)
+ *   Hub        the same, and the same payload (https://hub.web.ap.it); its
+ *              X-Hub-Event header is what tells it from GitHub
  *   Bitbucket  X-Hub-Signature:     sha256=HMAC(body, secret)
  *   GitLab     X-Gitlab-Token:      secret
  *   Azure      X-Gitlab-Token:      secret (Cipi registers the hook that way)
@@ -186,7 +188,7 @@ if (!$auto) {
 
 // ── trigger ──────────────────────────────────────────────────
 $meta = [
-    'source' => $provider,
+    'source' => $provider === 'github' && cipi_header('X-Hub-Event') !== '' ? 'hub' : $provider,
     'actor' => cipi_clean($actor),
     'ip' => cipi_clean((string) ($_SERVER['REMOTE_ADDR'] ?? ''), 64),
     'ref' => cipi_clean($branch . ($commit !== '' ? '@' . substr($commit, 0, 12) : '')),

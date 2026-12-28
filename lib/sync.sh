@@ -41,6 +41,26 @@ _sync_export_copy() {   # <app> <file> <destination>
     fi
     return 0
 }
+# The deploy token of a repository on Hub (git.sh), which has no SSH: it goes
+# with the keys, as what reads the repository on the server the app comes to.
+# One that server has already asked Hub for (cipi app create) is left alone.
+_sync_git_credentials() {   # <app> <archive dir of the app>
+    local app="$1" from="${2}/git-credentials" file host
+    [[ -f "$from" ]] || return 0
+    # shellcheck source=/dev/null
+    declare -f _hub_credentials_config >/dev/null 2>&1 || source "${CIPI_LIB}/git.sh"
+    file=$(_hub_credentials_file "$app")
+    [[ -f "$file" ]] && return 0
+    if app_mkdir "$app" "${file%/*}" 700 && app_write "$app" "$file" 600 < "$from"; then
+        while IFS= read -r host; do
+            _hub_credentials_config "$app" "$host" || true
+        done < <(sed -nE 's|^https://[^@/]+@([A-Za-z0-9.-]+(:[0-9]+)?)/.*|\1|p' "$from" | sort -u)
+        success "Deploy token (restored from source)"
+    else
+        warn "The deploy token could not be written — cipi git refresh ${app}"
+    fi
+    return 0
+}
 # shared/storage as a tar.gz, made by the app's user. A second try after
 # handing the tree back, for files root left there (see _app_reown).
 _sync_export_storage() {   # <app> <archive>
@@ -200,6 +220,7 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
         ssh-keyscan -H localhost 127.0.0.1 2>/dev/null >> "${home}/.ssh/known_hosts" || true
         success "SSH keys (restored from source)"
     fi
+    [[ "$fresh" == "true" ]] && _sync_git_credentials "$app" "$ad"
 
     # 2. .env: the source's, with this server's database (and Valkey) in it.
     if [[ -f "${ad}/env" && -f "${home}/shared/.env" ]]; then
@@ -596,6 +617,7 @@ _sync_export() {
         for f in id_ed25519 id_ed25519.pub known_hosts config authorized_keys; do
             _sync_export_copy "$app" "/home/${app}/.ssh/${f}" "${ad}/ssh/${f}"
         done
+        _sync_export_copy "$app" "/home/${app}/.cipi/git-credentials" "${ad}/git-credentials"
 
         # Supervisor config
         [[ -f "/etc/supervisor/conf.d/${app}.conf" ]] && cp "/etc/supervisor/conf.d/${app}.conf" "${ad}/supervisor.conf"
@@ -1121,6 +1143,7 @@ BASH
         chmod 600 "${home}/.ssh/authorized_keys" "${home}/.ssh/known_hosts"
         warn "SSH keys (generated new — update deploy key on git provider)"
     fi
+    _sync_git_credentials "$app" "$ad"
 
     # 4. Database
     local eng db_pass db_conn db_port

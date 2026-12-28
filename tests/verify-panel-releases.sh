@@ -98,12 +98,26 @@ grep -qF 'composer[api] config --unset repositories.cipi-api' "$S/calls" && grep
 out=$(COMPOSER_LOCKS=dev-main run _api_update_package); rc=$?; [[ $rc -ne 0 && "$out" == *"cipi/api went in as dev-main, which is not a release"* ]] && pass "what went in is not a release: said, and the update fails" || fail "dev lock rc=${rc}: ${out}"
 for v in 1.64 1.64.0 v2.0.1; do COMPOSER_LOCKS="$v" run _api_require_release "$S/api" >/dev/null || fail "${v} refused"; done; pass "1.64, 1.64.0, v2.0.1 are releases"
 out=$(COMPOSER_FAILS=1 run _api_update_package); rc=$?; [[ $rc -eq 2 && "$out" == *"Composer require cipi/api failed (exit 2)"* ]] && pass "Composer fails: its status" || fail "composer fails rc=${rc}: ${out}"
+
+# The same code under another name: Composer keeps both, one of them never updated.
+api_json() { jq -n '{require: ([$ARGS.positional[] | {(.): "*"}] | add)}' --args "$@" > "$S/api/composer.json"; }
+for other in cipi-sh/api andreapollastri/cipi-api; do
+    api_json laravel/framework "$other" cipi/api; out=$(run _api_update_package); rc=$?
+    off=$(grep -nxF "composer[api] remove ${other} --no-update --no-interaction --no-ansi" "$S/calls" | cut -d: -f1); req=$(grep -n '^composer\[api\] require cipi/api ' "$S/calls" | cut -d: -f1)
+    [[ $rc -eq 0 && -n "$off" && "$off" -lt "${req:-0}" && "$(grep -c ' remove ' "$S/calls")" == 1 && "$out" == *"${other}"* ]] && pass "${other} in composer.json: taken off before cipi/api goes in, and said" || fail "${other} rc=${rc}: ${out} $(cat "$S/calls")"
+done
+api_json laravel/framework cipi/api; run _api_update_package >/dev/null; ! grep -q ' remove ' "$S/calls" && pass "cipi/api alone: nothing is taken off" || fail "remove: $(cat "$S/calls")"
+rm -f "$S/api/composer.json"; run _api_update_package >/dev/null && ! grep -q ' remove ' "$S/calls" && pass "no composer.json to read: nothing is taken off" || fail "no composer.json: $(cat "$S/calls")"
 up=$(fn api.sh api_upgrade)
 [[ "$(grep -n '_api_require_release "$build" ||' <<< "$up" | cut -d: -f1)" -lt "$(grep -n 'mv "${CIPI_API_ROOT}" ' <<< "$up" | head -1 | cut -d: -f1)" ]] && grep -q 'the API stays as it is' <<< "$up" && pass "cipi api upgrade: no release to put in, no swap" || fail "upgrade order"
 
 echo "--- nowhere else"
 live=$(cat "${LIB}/api.sh" "${LIB}/gui.sh" "${LIB}/self-update.sh" "${ROOT}/setup.sh" | grep -vE '^[[:space:]]*#')
 ! grep -qE '@dev|dev-main|minimum-stability dev|CIPI_GUI_BRANCH|/opt/cipi/cipi-api([^-]|$)|cipi-sh/(gui|api)/archive/refs/heads' <<< "$live" && pass "no @dev, no branch, no development copy in api.sh, gui.sh, self-update.sh, setup.sh" || fail "left: $(grep -nE '@dev|dev-main|minimum-stability dev|CIPI_GUI_BRANCH|/opt/cipi/cipi-api([^-]|$)' <<< "$live")"
+
+# Up to December 2026 Packagist had cipi-sh/api too, from the same repository. Migrations are the releases of the past.
+names=$(cat "${LIB}"/*.sh "${ROOT}/setup.sh" "${ROOT}/cipi" | grep -vE '^[[:space:]]*#' | grep -oE '(require|update|reinstall|show|create-project) "?[a-z][a-z-]*/(cipi-)?api\b' | sed -E 's/^[a-z-]+ "?//' | sort | uniq -c | sed 's/^ *//')
+[[ "$names" =~ ^[0-9]+\ cipi/api$ ]] && pass "every Composer command for the API names cipi/api (${names%% *})" || fail "names of the API: ${names}"
 
 echo
 echo "=== ${PASS} passed, ${FAIL} failed ==="

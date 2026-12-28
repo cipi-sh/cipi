@@ -6,6 +6,31 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **A custom PHP app has a Git webhook, on the server's domain.** Made with a repository while the server has its domain (`cipi server domain set *.example.com`), `cipi app create --custom` now does what it does for every other type: `https://webhooks.example.com/<app>`, a secret, the webhook on GitHub, GitLab, Bitbucket or Azure DevOps when their token is saved, and the deploy trigger in the app's crontab. A push runs `cipi deploy <app>`. Without a provider token the summary gives the URL and the secret to add by hand.
+  - A custom app that was there before: `cipi app webhook auto <app> on`. What is in its crontab stays. `cipi server domain set` names the ones it applies to.
+  - An app made over SFTP gets it with its first repository (`cipi app edit <app> --repository=…`).
+  - `cipi server domain remove` takes those webhooks off the provider and says so; the secret stays, and they are back with the next domain.
+- **Cipi recommends a domain for the server, wherever a webhook is.** On an app's own domain a webhook depends on that app: `cipi/agent` in the release of a Laravel app, the DNS record, the certificate, the basic auth. On the server's domain it depends on none of them. `cipi app create`, `cipi app webhook show`, `cipi deploy <app> --webhook`, `cipi server domain`, `cipi status` and the install say it, with the command, until the server has one. Best a domain that no app uses.
+- `cipi app webhook show <app> --json` has `can_enable`: the app has no webhook, and `auto on` gives it one.
+
+### Fixed
+
+- **A custom PHP app was given a webhook that does not exist.** Cipi named `https://<domain>/cipi/webhook` for it, the address of `cipi/agent`, a Laravel package: a push there got a 404 and nothing deployed. The summary of the panel showed it for every new custom app. Without a server domain there is now no URL, and `cipi app webhook show`, `cipi app show` and the summary of `cipi app create` say why and what to do. The panel shows the same with the next cipi/api.
+- **`cipi app edit <app> --repository=…` on a custom app** said that the webhook was missing and to fix the token, with a token that was right. It had no webhook to add.
+- **The summary of a custom app on somebody else's public repository** asked for a deploy key that such an app does not need.
+
+### On update
+
+- Nothing changes by itself. A custom app from before does not start to deploy on a push because of the update, or because the server gets a domain: it does with `cipi app webhook auto <app> on`.
+- If you added `https://<domain>/cipi/webhook` by hand to the repository of a custom app, remove it: it never answered.
+
+### Tests
+
+- `tests/verify-webhook-custom.sh` (44): the URL and the reason with and without a server domain; `cipi app create --custom`, run for real on a copy of `lib/`; an app from before turned on, with its crontab kept; the domain removed and set again; a provider that refuses, and none; where the recommendation is and is not.
+- `tests/verify-5.24.0.sh` no longer wants `/cipi/webhook` for a custom app.
+
 ## [6.1.0] — 2026-12-23
 
 **What the panel may do to the server itself is now yours to decide** (cipi-sh/gui#50, proposed by [donniewr](https://github.com/donniewr)). The panel can add an SSH key to the `cipi` user, send an app to another server, join a mesh network, change where backups go: each of them is a way into the server that stays after the panel is closed. A stolen session, or a token with those abilities, was enough. `cipi api access-commands` turns them off for the panel. They are off on a panel you install from now on.

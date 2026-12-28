@@ -286,6 +286,8 @@ show_help_topic() {
             _help_note "webhooks.<domain>/<app>: the Git webhook of every app, answered by Cipi — cipi/agent becomes"
             _help_note "optional in a Laravel app (where the agent is, its own webhook comes first); api.<domain>: what"
             _help_note "cipi api suggests; <app>-<branch>-<random>.<domain>: previews of a branch (cipi help preview)."
+            _help_note "Recommended on every server, best with a domain no app uses: a custom PHP app has a"
+            _help_note "webhook only there, and an app's own DNS, certificate or basic auth cannot stop its deploys."
             echo ""
             ;;
 
@@ -792,6 +794,8 @@ show_help_topic() {
             _help_cmd "cipi app webhook recreate <app>" "Register it again on the provider  ${DIM}[--rotate-secret]${NC}"
             _help_note "With a server domain (cipi server domain) the webhook is webhooks.<domain>/<app>, answered by Cipi:"
             _help_note "a Laravel app needs no cipi/agent for it. Where the agent is in the release, its own comes first."
+            _help_note "A custom PHP app has a webhook only there: with its repository when it is made after the"
+            _help_note "domain, with 'cipi app webhook auto <app> on' when it was there before."
             _help_note "--public on app create / app edit: a public repository that is not yours — read over https,"
             _help_note "no deploy key, no webhook (nobody but its owner can add one): it deploys by hand."
             _help_h "Credentials"
@@ -2016,6 +2020,13 @@ show_status() {
     printf "  %-14s ${CYAN}%s${NC}\n" "OS" "$(lsb_release -ds 2>/dev/null)"
     printf "  %-14s ${CYAN}%s${NC}\n" "Uptime" "$(uptime -p 2>/dev/null)"
     printf "  %-14s ${CYAN}v%s${NC}\n" "Cipi" "$CIPI_VERSION"
+    # The server's own domain: where the Git webhooks of the apps are answered.
+    local sdom; sdom=$(server_domain)
+    if [[ -n "$sdom" ]]; then
+        printf "  %-14s ${CYAN}*.%s${NC}  ${DIM}webhooks on %s.%s${NC}\n" "Server domain" "$sdom" "$CIPI_WEBHOOKS_LABEL" "$sdom"
+    else
+        printf "  %-14s ${YELLOW}not set${NC}  ${DIM}recommended for the Git webhooks:${NC} ${CYAN}cipi server domain set *.example.com${NC}\n" "Server domain"
+    fi
 
     local cpu; cpu=$(top -bn1 2>/dev/null | grep -E "Cpu|CPU" | head -1 | awk '{print $2}' | cut -d. -f1) || cpu="?"
     local mem_total; mem_total=$(free -m | awk '/^Mem:/{print $2}')

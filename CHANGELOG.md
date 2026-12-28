@@ -6,6 +6,8 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+## [6.2.0] — 2026-12-28
+
 ### Added
 
 - **A custom PHP app has a Git webhook, on the server's domain.** Made with a repository while the server has its domain (`cipi server domain set *.example.com`), `cipi app create --custom` now does what it does for every other type: `https://webhooks.example.com/<app>`, a secret, the webhook on GitHub, GitLab, Bitbucket or Azure DevOps when their token is saved, and the deploy trigger in the app's crontab. A push runs `cipi deploy <app>`. Without a provider token the summary gives the URL and the secret to add by hand.

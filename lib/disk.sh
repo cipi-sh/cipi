@@ -320,6 +320,10 @@ _disk_report() {
 _disk_db_mariadb() {
     local only="${1:-}"
     command -v "$(db_mysql_client)" >/dev/null 2>&1 || return 0
+    # The client without a server: this machine has none by choice (installed
+    # with DATABASE=none, or cipi db uninstall … --remove). Nothing to measure,
+    # and nothing that "did not answer".
+    [[ "$(vault_read server.json 2>/dev/null | jq -r '.db_engines.mariadb.installed == false' 2>/dev/null || true)" != "true" ]] || return 0
     # shellcheck source=/dev/null
     source "${CIPI_LIB}/db.sh"
     local out dir name kb du_kb

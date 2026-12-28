@@ -6,6 +6,29 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **A new server can be installed without a database server.** The installer put MariaDB on every machine, also where the apps read their databases somewhere else: it took memory and patches until `cipi db uninstall mariadb --remove`. It now asks, before it installs anything:
+  - **MariaDB**, the default: as before. Enter keeps it, and so does an install without a terminal.
+  - **None**: the databases are elsewhere — a managed database (Amazon RDS and the like), another server, or one managed with [Mario](https://mario.web.ap.it).
+
+  `DATABASE=none` in the environment answers the question: `wget -O - https://cipi.sh/setup.sh | DATABASE=none bash`. A value that is neither `mariadb` nor `none` stops the installer before it changes anything.
+
+  With none, the server is as `cipi db uninstall mariadb --remove` leaves it: the command-line client is there (`schema:dump`, `cipi aws database`), nothing listens on port 3306, the monitor does not look for it, and `cipi app create` makes a Laravel app without a database, with the `DB_*` lines of its `.env` to fill in. `cipi db install mariadb` puts a server there later, `cipi db install pgsql` PostgreSQL alone.
+
+### Fixed
+
+- **PostgreSQL installed on a server with no database server was not its default engine.** The default went on naming MariaDB, which was not there: `cipi db create` and `cipi app create` stopped with "MariaDB is not installed" until `cipi db default pgsql`. The first engine installed on such a server is now its default, and the command says so. A default that is installed is not touched.
+- **`cipi disk db` said that MariaDB did not answer** on a server where it had been removed on purpose. It no longer lists it.
+
+### On update
+
+- Nothing changes on a server that is already installed: the question is the installer's.
+
+### Tests
+
+- `tests/verify-setup-database.sh` (37): the question on a terminal, without one and from the environment; the plan, the summary and the credentials for each answer; what is installed and what `server.json` says, on a new machine and when the installer runs again; then, from that state, the engines, the monitor's services, `cipi disk db`, MariaDB or PostgreSQL installed later and which of them is the default.
+
 ## [6.1.0] — 2026-12-23
 
 **What the panel may do to the server itself is now yours to decide** (cipi-sh/gui#50, proposed by [donniewr](https://github.com/donniewr)). The panel can add an SSH key to the `cipi` user, send an app to another server, join a mesh network, change where backups go: each of them is a way into the server that stays after the panel is closed. A stolen session, or a token with those abilities, was enough. `cipi api access-commands` turns them off for the panel. They are off on a panel you install from now on.

@@ -288,6 +288,11 @@ SSH_PUBKEYS=()
 # SSH_HARDENING=high|low in the environment answers it.
 SSH_HARDENING="${SSH_HARDENING:-}"
 
+# Which database server this machine gets: mariadb (the default) or none — the
+# apps read their databases somewhere else. Asked at the start;
+# DATABASE=mariadb|none in the environment answers it.
+DATABASE="${DATABASE:-}"
+
 # The port SSH answers on. 22 unless SSH_PORT=<1024-65535> in the environment
 # says another (later: cipi ssh port <n>, which waits to be confirmed).
 SSH_PORT="${SSH_PORT:-22}"
@@ -545,6 +550,60 @@ collect_ssh_keys() {
     echo -e "${GREEN}✓ ${#SSH_PUBKEYS[@]} SSH key(s) accepted${NC}"
 }
 
+# ── DATABASE SERVER (asked before anything is installed) ──────
+
+# mariadb — what Cipi has always done, and the default: a server on port 3306,
+#           and a database of its own for every app.
+# none    — no database server on this machine: the apps read theirs elsewhere,
+#           and the memory MariaDB would take stays with them. Until this was
+#           asked, such a server was installed with MariaDB and then had it
+#           removed (cipi db uninstall mariadb --remove). Chosen explicitly:
+#           Enter, no terminal and nothing in the environment are mariadb.
+collect_database() {
+    local a
+    case "${DATABASE,,}" in
+        mariadb|1) DATABASE="mariadb"; return 0 ;;
+        none|2)    DATABASE="none";    return 0 ;;
+        "")        ;;
+        *)
+            echo -e "  ${RED}DATABASE is mariadb or none, not '${DATABASE}'${NC}"
+            exit 1 ;;
+    esac
+    DATABASE="mariadb"
+    _has_tty || return 0
+    echo ""
+    echo -e "${BOLD}Database server${NC}"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+    echo -e "  Where the databases of your apps live:"
+    echo ""
+    echo -e "  ${BOLD}1) MariaDB${NC} ${DIM}(default)${NC} — on this server. Each app gets a database and a user"
+    echo -e "     of its own when it is created."
+    echo ""
+    echo -e "  ${BOLD}2) None${NC} — no database server on this machine: the apps read theirs somewhere"
+    echo -e "     else. A managed database (Amazon RDS and the like), another server, or one"
+    echo -e "     you manage with Mario (${CYAN}https://mario.web.ap.it${NC}). You write its address and"
+    echo -e "     its password in the .env of each app."
+    echo -e "     ${DIM}A server here can be added later: cipi db install mariadb${NC}"
+    echo ""
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+    while true; do
+        echo -en "  ${BOLD}Database${NC} [1/2] ${DIM}(Enter = 1, MariaDB)${NC}: "
+        read -r a < /dev/tty
+        case "${a,,}" in
+            ""|1|mariadb) DATABASE="mariadb"; break ;;
+            2|none)       DATABASE="none";    break ;;
+            *) echo -e "  ${YELLOW}1 (MariaDB) or 2 (none).${NC}" ;;
+        esac
+    done
+    if [[ "$DATABASE" == "none" ]]; then
+        echo -e "  ${GREEN}✓ Database: none on this server${NC}"
+    else
+        echo -e "  ${GREEN}✓ Database: MariaDB${NC}"
+    fi
+}
+
 # ── PLAN ──────────────────────────────────────────────────────
 
 # What the installer is about to do, before it touches the machine, and the
@@ -588,11 +647,24 @@ confirm_plan() {
     fi
     echo ""
     echo -e "  ${BOLD}Stack${NC}"
-    echo -e "  Nginx · MariaDB 11.4 · PHP ${PHP_DEFAULT} (FPM) · Composer · Deployer · Node.js 22 · Supervisor"
+    if [[ "$DATABASE" == "none" ]]; then
+        echo -e "  Nginx · PHP ${PHP_DEFAULT} (FPM) · Composer · Deployer · Node.js 22 · Supervisor"
+    else
+        echo -e "  Nginx · MariaDB 11.4 · PHP ${PHP_DEFAULT} (FPM) · Composer · Deployer · Node.js 22 · Supervisor"
+    fi
     echo -e "  Valkey · Certbot · UFW (22, 80, 443) + fail2ban · swap · unattended security updates"
+    if [[ "$DATABASE" == "none" ]]; then
+        echo ""
+        echo -e "  ${BOLD}Database${NC}"
+        echo -e "  ${YELLOW}None on this server${NC} — the apps read theirs elsewhere (only the client is installed)"
+    fi
     echo ""
     echo -e "  ${BOLD}Generated during the install, shown once at the end${NC}"
-    if [[ "$SSH_HARDENING" == "low" ]]; then
+    if [[ "$DATABASE" == "none" && "$SSH_HARDENING" == "low" ]]; then
+        echo -e "  Valkey password ${DIM}(root keeps the password it has)${NC}"
+    elif [[ "$DATABASE" == "none" ]]; then
+        echo -e "  root password · Valkey password"
+    elif [[ "$SSH_HARDENING" == "low" ]]; then
         echo -e "  MariaDB root password · Valkey password ${DIM}(root keeps the password it has)${NC}"
     else
         echo -e "  root password · MariaDB root password · Valkey password"
@@ -1159,19 +1231,64 @@ EOF
     echo -e "${GREEN}✓ Firewall & fail2ban${NC}"
 }
 
-# ── MARIADB ───────────────────────────────────────────────────
+# ── DATABASE: MARIADB, OR NONE ────────────────────────────────
+
+install_database() {
+    if [[ "$DATABASE" == "none" ]]; then
+        install_database_client
+    else
+        install_mariadb
+    fi
+}
+
+# Where MariaDB's packages come from: MariaDB.org's repository when it has this
+# Ubuntu, Ubuntu's archive otherwise. MARIADB_SOURCE says which.
+MARIADB_SOURCE=""
+_mariadb_apt_source() {
+    MARIADB_SOURCE="Ubuntu archive"
+    _cipi_source_apt_helpers && cipi_sanitize_broken_apt_sources 2>/dev/null || _cipi_sanitize_known_broken_apt_sources
+    if _cipi_source_apt_helpers && mariadb_setup_apt_repo; then
+        MARIADB_SOURCE="MariaDB.org 11.4"
+    else
+        rm -f /etc/apt/sources.list.d/mariadb.list
+    fi
+}
+
+# DATABASE=none: the state `cipi db uninstall mariadb --remove` leaves, from
+# the first minute. The command-line client is there, as it is after that
+# command: Laravel's schema:dump, `cipi aws database` and a dump of a database
+# elsewhere need it.
+install_database_client() {
+    step_msg "No database server here: installing the client only..."
+
+    _mariadb_apt_source
+    _cipi_apt_update -qq
+    _cipi_apt_install -y -qq mariadb-client
+
+    # "Not installed" is written down, not left out: Cipi reads a server.json
+    # that says nothing as one with MariaDB (db_ensure_engine_state in
+    # lib/db.sh), and the monitor would then call it down every five minutes.
+    # An engine that is already in the file (the installer run again) stays as
+    # it is, with its password.
+    mkdir -p /etc/cipi
+    chmod 700 /etc/cipi
+    [ -f /etc/cipi/server.json ] || echo '{}' > /etc/cipi/server.json
+    local tmp
+    tmp=$(mktemp)
+    jq '
+        .db_default_engine = (.db_default_engine // "mariadb")
+        | .db_engines = ({mariadb: {installed: false, port: 3306}} + (.db_engines // {}))
+    ' /etc/cipi/server.json > "$tmp"
+    mv "$tmp" /etc/cipi/server.json
+    chmod 600 /etc/cipi/server.json
+
+    echo -e "${GREEN}✓ No database server on this machine — client only (${MARIADB_SOURCE})${NC}"
+}
 
 install_mariadb() {
     step_msg "Installing MariaDB..."
 
-    local mariadb_label="Ubuntu archive"
-    _cipi_source_apt_helpers && cipi_sanitize_broken_apt_sources 2>/dev/null || _cipi_sanitize_known_broken_apt_sources
-    if _cipi_source_apt_helpers && mariadb_setup_apt_repo; then
-        mariadb_label="MariaDB.org 11.4"
-    else
-        rm -f /etc/apt/sources.list.d/mariadb.list
-    fi
-
+    _mariadb_apt_source
     _cipi_apt_update -qq
     _cipi_apt_install -y -qq mariadb-server mariadb-client
 
@@ -1240,7 +1357,7 @@ CNFEOF
     mv "$tmp" /etc/cipi/server.json
     chmod 600 /etc/cipi/server.json
 
-    echo -e "${GREEN}✓ MariaDB (${mariadb_label}, buffer_pool: ${BUFFER_POOL})${NC}"
+    echo -e "${GREEN}✓ MariaDB (${MARIADB_SOURCE}, buffer_pool: ${BUFFER_POOL})${NC}"
 }
 
 # ── VALKEY ──────────────────────────────────────────────────
@@ -2035,6 +2152,9 @@ final_summary() {
         echo -e "  ${DIM}If it is reached at another one — a load balancer, a NAT — say it: cipi server ip <address>${NC}"
     fi
     echo -e "  Server status:  ${CYAN}cipi status${NC}"
+    if [[ "$DATABASE" == "none" ]]; then
+        echo -e "  Database:       ${YELLOW}none on this server${NC} ${DIM}— write yours in the DB_* lines of each app's .env: cipi app env <app>${NC}"
+    fi
     echo -e "  Create an app:  ${CYAN}cipi app create${NC}"
     echo -e "  All commands:   ${CYAN}cipi help${NC}"
     echo -e "  ${DIM}Server sync key (cipi sync push): /home/cipi/.ssh/id_ed25519.pub${NC}"
@@ -2208,7 +2328,11 @@ _setup_optional_wizard() {
     echo -e "  ${CYAN}cipi server domain set '*.yourdomain.com'${NC}  webhooks without cipi/agent, api.<domain>, previews of a branch"
     echo -e "  ${CYAN}cipi api api.yourdomain.com${NC}      panel API — DNS check, install, HTTPS and a token in one go"
     echo -e "  ${CYAN}cipi gui panel.yourdomain.com${NC}    web GUI — DNS check, install and HTTPS in one go"
-    echo -e "  ${CYAN}cipi db install pgsql${NC}            PostgreSQL next to MariaDB"
+    if [[ "$DATABASE" == "none" ]]; then
+        echo -e "  ${CYAN}cipi db install mariadb${NC}          a database server here after all (or pgsql)"
+    else
+        echo -e "  ${CYAN}cipi db install pgsql${NC}            PostgreSQL next to MariaDB"
+    fi
     echo -e "  ${CYAN}cipi search install${NC}              Meilisearch for Laravel Scout"
     echo -e "  ${DIM}Docs: https://cipi.sh/docs · GUI: https://github.com/cipi-sh/gui${NC}"
     echo ""
@@ -2265,6 +2389,7 @@ main() {
     check_requirements
     collect_ssh_hardening
     collect_ssh_keys
+    collect_database
     confirm_plan
     install_basics
     setup_swap
@@ -2272,7 +2397,7 @@ main() {
     setup_ssh
     install_nginx
     install_firewall
-    install_mariadb
+    install_database
     install_php
     install_composer
     install_deployer

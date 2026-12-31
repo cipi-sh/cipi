@@ -995,6 +995,13 @@ BASH
             fi
         fi
         [[ -n "$redis_env" ]] || redis_env=$(_app_redis_env_block)
+        # The cache is in the app's database, beside its data — unless there is
+        # no database server on this machine: then each read of it would be a
+        # trip to another server, or a lock on the one SQLite file. Redis is
+        # here. With a prefix of the app's own: on the shared Valkey two apps
+        # with one APP_NAME (a preview has its app's) would read each other's.
+        local cache_env="CACHE_STORE=database"
+        [[ "$db_server" == true || -z "$redis_env" ]] || cache_env=$(app_db_cache_env "$app_user")
         cat > "${home}/shared/.env" <<ENV
 APP_NAME="${app_user}"
 APP_ENV=${env_label}
@@ -1008,7 +1015,7 @@ LOG_LEVEL=error
 ${db_env}
 
 BROADCAST_CONNECTION=log
-CACHE_STORE=database
+${cache_env}
 SESSION_DRIVER=database
 QUEUE_CONNECTION=database${redis_env}
 
@@ -7353,12 +7360,19 @@ _app_clone_env_copy() {
             # APP_ENV is the clone's own label (--env), already in its .env.
             APP_KEY|APP_ENV|APP_URL|DB_*|DATABASE_URL|CIPI_*|OCTANE_*|REVERB_*|VITE_REVERB_*) continue ;;
             MEILISEARCH_*|SCOUT_PREFIX) continue ;;
+            # The source's own keys in the cache: with them the clone would read
+            # and overwrite the source's, where the two share a Valkey. Below it
+            # gets its own.
+            CACHE_PREFIX) continue ;;
             # The clone has a Valkey of its own (or the shared one, as its
             # .env already says): the source's host, port and password would
             # put a staging copy on production's cache, sessions and queues.
             REDIS_HOST|REDIS_PORT|REDIS_PASSWORD|REDIS_USERNAME|REDIS_URL) continue ;;
         esac
         _env_set_or_add "$dst_env" "$key" "${line#*=}"
+        case "$line" in
+            CACHE_STORE=redis|CACHE_DRIVER=redis) _env_set_or_add "$dst_env" CACHE_PREFIX "$(basename "${dst_env%/shared/.env}")-cache-" ;;
+        esac
     done
 }
 

@@ -85,8 +85,14 @@ _preview_env_copy() {
             MEILISEARCH_*|SCOUT_PREFIX|REDIS_HOST|REDIS_PORT|REDIS_PASSWORD|REDIS_USERNAME|REDIS_URL) continue ;;
             WP_HOME|WP_SITEURL|WP_ENV|WP_ENVIRONMENT_TYPE|AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|*_SALT) continue ;;
             PORT|HOST|NODE_ENV) continue ;;
+            # The app's own keys in the cache: a preview is on the shared Valkey,
+            # and with them it would read and overwrite the app's, or another preview's.
+            CACHE_PREFIX) continue ;;
         esac
         _env_set_or_add "$dst_env" "$key" "${line#*=}"
+        case "$line" in
+            CACHE_STORE=redis|CACHE_DRIVER=redis) _env_set_or_add "$dst_env" CACHE_PREFIX "$(basename "${dst_env%/shared/.env}")-cache-" ;;
+        esac
     done
 }
 

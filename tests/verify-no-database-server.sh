@@ -129,6 +129,23 @@ out=$(create static --custom)
 out=$(create other '--symfony --db=named'); rc=$?
 [[ $rc -ne 0 && "$out" == *"No database server on this machine: 'named' cannot be made here."* ]] && pass "--db=NAME asks for one here: refused, with the ways out" || fail "--db: ${out}"
 
+echo "--- its cache"
+[[ "$(line shop CACHE_STORE)" == "CACHE_STORE=database" ]] && pass "no Valkey on the server: the cache stays in the database" || fail "cache none: $(line shop CACHE_STORE)"
+VK=$(jq -c '. + {valkey_password: "vkpw"}' <<< "$NODB"); reset "$VK"; out=$(create shop '')
+[[ "$(line shop CACHE_STORE)" == "CACHE_STORE=redis" && "$(line shop CACHE_PREFIX)" == "CACHE_PREFIX=shop-cache-" && "$(line shop REDIS_PASSWORD)" == "REDIS_PASSWORD=vkpw" && "$(line shop SESSION_DRIVER)" == "SESSION_DRIVER=database" && "$(line shop QUEUE_CONNECTION)" == "QUEUE_CONNECTION=database" ]] \
+    && pass "Laravel on SQLite: the cache on Redis, with keys of the app's own; sessions and queues as they were" || fail "cache sqlite: $(env_of shop)"
+create far '--db-host=db.example.com --db-password=pw' >/dev/null; [[ "$(line far CACHE_STORE)" == "CACHE_STORE=redis" && "$(line far CACHE_PREFIX)" == "CACHE_PREFIX=far-cache-" ]] && pass "…and with its database elsewhere" || fail "cache external: $(env_of far)"
+sed -i 's/^CACHE_PREFIX=.*/CACHE_PREFIX=mine-/;s/^APP_NAME=.*/APP_NAME="One Name"/' "${H}/shop/shared/.env"
+G 'source "$CIPI_LIB/deploy.sh"; app_clone shop --domain=twin.test --yes --no-deploy' >/dev/null
+[[ "$(line twintest CACHE_STORE)" == "CACHE_STORE=redis" && "$(line twintest CACHE_PREFIX)" == "CACHE_PREFIX=twintest-cache-" && "$(line twintest APP_NAME)" == "$(line shop APP_NAME)" ]] && pass "a clone: keys of its own, not its source's" || fail "cache clone: $(env_of twintest)"
+printf 'APP_NAME=Shop\nCACHE_STORE=database\n' > "${TMP}/pv.env"; mkdir -p "${H}/pvone/shared"; cp "${TMP}/pv.env" "${H}/pvone/shared/.env"
+printf 'APP_NAME=Shop\nCACHE_STORE=redis\nCACHE_PREFIX=mine-\n' > "${TMP}/pv.env"
+out=$(G 'source "$CIPI_LIB/preview.sh"; _preview_env_copy '"${H}/pvone/shared/.env < ${TMP}/pv.env")
+[[ "$(line pvone CACHE_STORE)" == "CACHE_STORE=redis" && "$(line pvone CACHE_PREFIX)" == "CACHE_PREFIX=pvone-cache-" ]] && pass "a preview of an app on Redis, on the shared Valkey: keys of its own" || fail "cache preview: ${out} $(env_of pvone)"
+reset "$(jq -c '. + {valkey_password: "vkpw"}' <<< "$WITHDB")"; create shop '' >/dev/null
+[[ "$(line shop CACHE_STORE)" == "CACHE_STORE=database" && -z "$(line shop CACHE_PREFIX)" ]] && pass "a server with a database server: the cache where it was" || fail "cache with db: $(env_of shop)"
+reset
+
 echo "--- a database elsewhere"
 reset
 P="p'a\"s \$x\\#%"
@@ -259,6 +276,9 @@ create api --symfony >/dev/null
 out=$(G "$S"'_sync_typed_overlay api '"${SY}/apps/api ${SY}"' symfony true')
 [[ "$(sqlite3 "${H}/api/shared/data/database.sqlite" 'SELECT a FROM t' 2>&1)" == 9 && "$(J .api.db_at)" == sqlite && "$(line api DATABASE_URL)" == *"sqlite:///${H}/api/shared/data/database.sqlite"* ]] && pass "a Symfony app on SQLite: the same" || fail "typed: $(line api DATABASE_URL) ${out}"
 
+echo '{"onrds":{"user":"onrds","engine":"mariadb","db_at":"external","aws":{"database":{"attached":true,"engine":"mariadb","name":"onrds"}}}}' > "${TMP}/cfg/apps.json"
+out=$(G 'source "$CIPI_LIB/sync.sh"; _sync_export_elsewhere onrds '"${SY}"' true'); [[ "$out" == *"on Amazon RDS, which only this server reaches"*"cipi db backup onrds"* && "$out" != *"goes with the .env"* ]] && pass "an app on RDS: said that its data does not travel, and how to take it" || fail "sync rds: ${out}"
+
 echo "--- migration 6.3.0"
 old_env() { mkdir -p "${H}/$1/shared"; printf 'APP_KEY=base64:x\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=%s\nDB_USERNAME=%s\nDB_PASSWORD=neverused\nCACHE_STORE=redis\n' "$1" "$1" > "${H}/$1/shared/.env"; }
 olds() {
@@ -289,6 +309,9 @@ olds; out=$(mig); rc=$?
 grep -qx 'Defaults:cipi env_keep += "SSH_USER_AUTH SSH_CLIENT SSH_CONNECTION EDITOR"' "$SUD" && [[ "$(stat -c %a "$SUD")" == 440 && "$(wc -l < "$SUD")" == 2 ]] && [[ "$(ls "${F}/etc/sudoers.d" | grep -c '^cipi-sudo')" == 1 ]] && pass "sudo keeps EDITOR, the file's mode is 440 and nothing is left beside it" || fail "sudoers: $(cat "$SUD")"
 grep -qF 'EDITOR:-nano' "$PRO" && [[ "$(EDITOR=vim bash -c ". '$PRO'; echo \$EDITOR")" == vim && "$(env -u EDITOR bash -c ". '$PRO'; echo \$EDITOR")" == nano ]] && pass "the login profile leaves an EDITOR that is set" || fail "profile: $(cat "$PRO")"
 a=$(state); out=$(mig); [[ "$(state)" == "$a" ]] && pass "run again: nothing changes" || fail "second run: ${out}"
+olds; for a in fresh live moved; do sed -i 's/^CACHE_STORE=.*/CACHE_STORE=database/' "${H}/${a}/shared/.env"; printf 'REDIS_HOST=127.0.0.1\nREDIS_PASSWORD=vkpw\nREDIS_PORT=6379\n' >> "${H}/${a}/shared/.env"; done; mig >/dev/null; a=$(state); mig >/dev/null
+[[ "$(line fresh CACHE_STORE)" == "CACHE_STORE=redis" && "$(line fresh CACHE_PREFIX)" == "CACHE_PREFIX=fresh-cache-" && "$(line live CACHE_STORE)" == "CACHE_STORE=database" && "$(line moved CACHE_STORE)" == "CACHE_STORE=database" && "$(state)" == "$a" ]] \
+    && pass "the cache of the one never deployed goes to Redis, as a new app's; the others keep theirs" || fail "migration cache: $(env_of fresh; env_of live; env_of moved)"
 olds; out=$(BUSY=3306 mig); [[ "$(line fresh DB_HOST)" == "DB_HOST=127.0.0.1" && "$out" == *"fresh: something that is not Cipi's listens on port 3306"* ]] && pass "a database server of the owner's on that port: no .env is changed" || fail "busy: ${out}"
 olds "$WITHDB"; a=$(state); out=$(mig); [[ "$(state)" == "$a" && "$out" == *"has a database server: nothing to do"* ]] && pass "a server with a database server: nothing changes" || fail "with db: ${out}"
 echo 'export EDITOR=joe' > "$PRO"; printf 'cipi ALL=(root) NOPASSWD: /usr/local/bin/cipi *\n' > "$SUD"; stub visudo 'exit 1'; a=$(cat "$SUD"); out=$(mig)

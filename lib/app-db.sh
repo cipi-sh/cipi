@@ -325,6 +325,11 @@ ENV
     [[ -z "$APPDB_CA" ]] || echo "MYSQL_ATTR_SSL_CA=${APPDB_CA}"
 }
 
+# The cache of a Laravel app on a server without a database server.
+app_db_cache_env() {   # <app>
+    printf 'CACHE_STORE=redis\nCACHE_PREFIX=%s-cache-\n' "$1"
+}
+
 # The DATABASE_URL of a Symfony, a Laravel Rust or a Laravel Go app.
 app_db_url() {   # <app>
     local scheme url q="" v
@@ -453,13 +458,18 @@ app_db_never_there() {   # <app>
     app_db_json "$1" | jq -e --arg a "$1" '.at == "local" and .host == "127.0.0.1" and .name == $a and (.port == "3306" or .port == "5432")' >/dev/null
 }
 
-# Its .env as a new app's on SQLite, and the file.
+# Its .env as a new app's on SQLite, and the file. The cache too, when it is
+# where Cipi put it and the app has a Redis to go to.
 app_db_to_sqlite() {   # <app>
-    local app="$1" env="/home/${1}/shared/.env" file text
+    local app="$1" env="/home/${1}/shared/.env" file text cache=""
     file=$(app_db_sqlite_path "$app" laravel)
     app_db_sqlite_make "$app" laravel || return 1
     text=$(app_read "$app" "$env" && printf x) || return 1
-    printf '%s' "${text%x}" | awk -v f="$file" '
+    if [[ -n "$(_app_db_env_get "$text" REDIS_HOST)" && -n "$(_app_db_env_get "$text" REDIS_PASSWORD)" && -z "$(_app_db_env_get "$text" CACHE_PREFIX)" ]]; then
+        cache=$(app_db_cache_env "$app")
+    fi
+    printf '%s' "${text%x}" | cache="$cache" awk -v f="$file" '
+        /^CACHE_STORE=database$/ && ENVIRON["cache"] != "" { print ENVIRON["cache"]; next }
         /^DB_CONNECTION=/ { print "DB_CONNECTION=sqlite"; next }
         /^DB_DATABASE=/   { print "DB_DATABASE=" f; next }
         /^DB_(HOST|PORT|USERNAME|PASSWORD)=/ { next }

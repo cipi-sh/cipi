@@ -7,6 +7,10 @@
 # timezone`); loaded on its own, this file still has a clock.
 declare -f notify_now >/dev/null 2>&1 || notify_now() { date "$@" '+%Y-%m-%d %H:%M:%S %Z'; }
 
+# Set by lib/marketplace.sh around app_create, and by nothing else: the entry
+# being installed, and the name of one that runs on MySQL or MariaDB alone.
+MP_ID="" MP_DB_ONLY=""
+
 # ── COMING SOON ───────────────────────────────────────────
 
 # The page a custom app with no repository answers with until its own files
@@ -352,7 +356,14 @@ app_create() {
             "custom|Plain PHP or static site — Git optional (SFTP only without it)" \
             "spa|Node, client-side app — Vite + React/Vue/Svelte, built and served by nginx" \
             "static|Node, pre-rendered site — Astro, Nuxt generate, Next export" \
-            "ssr|Node, server-rendered — Next, Nuxt, SvelteKit, Astro, Remix; blue/green deploys"
+            "ssr|Node, server-rendered — Next, Nuxt, SvelteKit, Astro, Remix; blue/green deploys" \
+            "marketplace|Marketplace — ready-made, installed and configured: WordPress, Matomo, Moodle, Kimai, Hackly… (26)"
+        if [[ "$kind" == "marketplace" ]]; then
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/marketplace.sh"
+            marketplace_wizard
+            return 0
+        fi
         case "$kind" in
             custom)            is_custom="true" ;;
             wordpress|symfony) php_fw="$kind" ;;
@@ -495,6 +506,8 @@ app_create() {
     case "$app_type" in
         laravel|wordpress|symfony) db_kind="$app_type" ;;
         node) if [[ "$is_rust" == true ]]; then db_kind="rust"; elif [[ "$is_go" == true ]]; then db_kind="go"; fi ;;
+        # A marketplace entry whose settings Cipi writes itself.
+        custom) [[ -z "$MP_DB_ONLY" ]] || db_kind="files" ;;
     esac
     app_db_flags "$db_kind" || exit 1
     db_ensure_engine_state
@@ -1511,7 +1524,10 @@ SUDO
         echo -e "              ${DIM}name and user: ${db_new} · host: 127.0.0.1 · port: $(db_engine_port "$db_new_engine") — the password is not shown again (cipi db password ${db_new} sets a new one)${NC}"
         echo ""
     fi
-    if [[ "$app_type" == "custom" ]]; then
+    if [[ -n "$MP_ID" ]]; then
+        # The marketplace goes on from here, and says what is next at its end.
+        [[ -z "$repository" ]] || _app_summary_git "$app_user" "$url_host" "$webhook_token" "$repository" "$deploy_key" "Secret"
+    elif [[ "$app_type" == "custom" ]]; then
         if [[ -n "$repository" ]]; then
             if [[ -n "$webhook_token" || "$git_public" == true ]]; then
                 _app_summary_git "$app_user" "$url_host" "$webhook_token" "$repository" "$deploy_key" "Secret"
@@ -1981,6 +1997,9 @@ app_show() {
         else
             echo -e "\n  ${BOLD}Webhook${NC}  ${CYAN}$(app_webhook_url "$app")${NC}  ${DIM}automatic deploys $(app_webhook_auto_on "$app" && echo on || echo off) — cipi app webhook show ${app}${NC}"
         fi
+    fi
+    if [[ -n "$(app_get "$app" marketplace)" ]]; then
+        echo -e "\n  ${BOLD}Marketplace${NC}  ${CYAN}$(app_get "$app" marketplace)${NC}  ${DIM}$([[ -z "$(app_get "$app" marketplace_login)" ]] || echo "administrator $(app_get "$app" marketplace_login): cipi marketplace password ${app} — ")updates: cipi marketplace update ${app}${NC}"
     fi
     if [[ -n "$(app_get "$app" preview_of)" ]]; then
         echo -e "\n  ${BOLD}Preview${NC}  of ${CYAN}$(app_get "$app" preview_of)${NC}, branch ${CYAN}${b}${NC}  ${DIM}— removed when the branch is deleted (cipi preview list)${NC}"
@@ -4959,10 +4978,20 @@ EOF
     # names comes first, and a regex location is the first that matches.
     local php_location='location ~ \.php$ {' php_others="" php_entry
     php_entry=$(app_php_entry "$app")
+    # path_info: an application whose addresses go on after the file — /api/http.php/tickets
+    # (osTicket), /static.php/skins/… (Roundcube). Set by cipi marketplace.
+    local php_end='$' php_split=""
+    if [[ "$vhost_type" == "custom" && "$(app_get "$app" path_info)" == "true" ]]; then
+        php_end='(?:/|$)'; php_location='location ~ [^/]\.php(?:/|$) {'
+        php_split='        fastcgi_split_path_info ^(.+?\.php)(/.*)$;
+        if (!-f $document_root$fastcgi_script_name) { return 404; }
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+'
+    fi
     if [[ -n "$php_entry" ]]; then
         php_location="# PHP runs from these files alone (cipi php entry ${app}): ${php_entry//,/, }
-    location ~ ^/($(php_entry_regex "$php_entry"))\$ {"
-        php_others='    location ~ \.php$ { return 404; }
+    location ~ ^/($(php_entry_regex "$php_entry"))${php_end} {"
+        php_others='    location ~ \.php'"${php_end}"' { return 404; }
 '
     fi
     # Custom: the files never served (#618) come before the location that runs
@@ -5071,7 +5100,7 @@ ${cache_header}${body_line}${reverb_block}${route_blocks}    location / {
 ${auth_block}        try_files \$uri \$uri/ /index.php?\$args;
     }
 ${sens_before}    ${php_location}
-${auth_block}        fastcgi_pass unix:/run/php/${app}.sock;
+${auth_block}${php_split}        fastcgi_pass unix:/run/php/${app}.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;

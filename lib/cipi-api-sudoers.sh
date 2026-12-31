@@ -5,6 +5,12 @@
 # sudo-rs (Ubuntu 25.10+) allows '*' only as the final argument token.
 # Use "db restore *" (not "db restore * *") for multi-arg commands.
 #
+# 6.3.0 adds `marketplace`: the catalogue (`list --json`, `show`), and what an
+# operator does with an entry of it (`install`, `password`, `update`). The set
+# is closed (lib/marketplace.sh): an id, never a URL or a package name. What an
+# installation adds to the server is what `app create`, `package install`,
+# `php install`, `cache` and `ssl install` already do from the panel.
+#
 # 6.1.0: the commands that give access to the server itself — an SSH key of
 # the cipi user, an app sent to another server, a mesh network joined, a
 # backup destination, the backup key (_cipi_access_commands, below) — are
@@ -572,6 +578,11 @@ www-data ALL=(root) NOPASSWD: /usr/local/bin/cipi app create *, \
                                /usr/local/bin/cipi docker logs *, \
                                /usr/local/bin/cipi docker pull *, \
                                /usr/local/bin/cipi docker remove *, \
+                               /usr/local/bin/cipi marketplace list --json, \
+                               /usr/local/bin/cipi marketplace show *, \
+                               /usr/local/bin/cipi marketplace install *, \
+                               /usr/local/bin/cipi marketplace password *, \
+                               /usr/local/bin/cipi marketplace update *, \
                                /usr/local/bin/cipi wp, \
                                /usr/local/bin/cipi wp *, \
                                /usr/local/bin/cipi logs forward, \

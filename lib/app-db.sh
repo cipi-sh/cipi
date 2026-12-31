@@ -33,10 +33,13 @@ app_db_elsewhere() {   # <app>
 
 # --sqlite and --db-host=…: APPDB_AT is sqlite, external, or empty when none
 # was given. Called for every type: the ones Cipi writes no .env for refuse them.
-app_db_flags() {   # <laravel|wordpress|symfony|rust|go, or empty>
+app_db_flags() {   # <laravel|wordpress|symfony|rust|go|files, or empty>
     local kind="$1" v given=""
     APPDB_KIND="$kind" APPDB_AT="" APPDB_ENGINE="" APPDB_HOST="" APPDB_PORT="" APPDB_NAME="" APPDB_USER="" APPDB_PASS="" APPDB_CA=""
     APPDB_HAS_PASS=false APPDB_CHECK=true APPDB_SERVER="" APPDB_TABLES=""
+    # What runs on MySQL and MariaDB alone, by name: WordPress, and the entries
+    # of the marketplace that say so.
+    APPDB_MYSQL="${MP_DB_ONLY:-}"; [[ "$kind" != "wordpress" ]] || APPDB_MYSQL="WordPress"
     for v in db_port db_name db_user db_password db_password_stdin db_ssl_ca db_no_check; do
         v="ARG_${v}"; [[ -n "${!v+x}" ]] && given="--${v#ARG_}"
     done
@@ -48,7 +51,7 @@ app_db_flags() {   # <laravel|wordpress|symfony|rust|go, or empty>
     fi
     if [[ "${ARG_sqlite:-}" == "true" ]]; then
         [[ -z "${ARG_db_host+x}" && -z "$given" ]] || { error "--sqlite and --db-host exclude each other"; return 1; }
-        [[ "$kind" != "wordpress" ]] || { error "WordPress runs on MySQL or MariaDB, not on SQLite: --db-host= for one elsewhere"; return 1; }
+        [[ -z "$APPDB_MYSQL" ]] || { error "${APPDB_MYSQL} runs on MySQL or MariaDB, not on SQLite: --db-host= for one elsewhere"; return 1; }
         APPDB_AT="sqlite"
     elif [[ -n "${ARG_db_host+x}" ]]; then
         APPDB_AT="external"
@@ -102,8 +105,8 @@ app_db_from_flags() {
 # no such way out, and is told what to give.
 app_db_ask() {
     if [[ ! -t 0 ]]; then
-        if [[ "$APPDB_KIND" == "wordpress" ]]; then
-            error "No database server on this machine, and WordPress needs MySQL or MariaDB."
+        if [[ -n "$APPDB_MYSQL" ]]; then
+            error "No database server on this machine, and ${APPDB_MYSQL} needs MySQL or MariaDB."
             echo "  One elsewhere: --db-host= --db-name= --db-user= --db-password=   ·   later, in its .env: --no-db   ·   one here: cipi db install mariadb"
             return 1
         fi
@@ -111,7 +114,7 @@ app_db_ask() {
         return 0
     fi
     local -a opts=("external|A database elsewhere: a managed one, RDS, another server — Cipi asks for its address and login")
-    [[ "$APPDB_KIND" == "wordpress" ]] || opts+=("sqlite|SQLite: a file of the app, in ~/shared, kept across deploys")
+    [[ -n "$APPDB_MYSQL" ]] || opts+=("sqlite|SQLite: a file of the app, in ~/shared, kept across deploys")
     [[ "$APPDB_KIND" == "laravel" ]]   || opts+=("none|None for now: you set it later (cipi app env)")
     echo -e "  There is no database server on this machine ${DIM}(one here: cipi db install mariadb|pgsql)${NC}"
     read_choice "Database" "external" APPDB_AT "${opts[@]}"
@@ -121,7 +124,7 @@ app_db_ask() {
 
 app_db_ask_login() {   # <app>
     local app="$1" port
-    if [[ "$APPDB_KIND" == "wordpress" ]]; then
+    if [[ -n "$APPDB_MYSQL" ]]; then
         APPDB_ENGINE="mariadb"
     elif [[ -z "$APPDB_ENGINE" || "${APPDB_ASKED:-false}" == true ]]; then
         local def="${APPDB_ENGINE:-mariadb}"
@@ -155,8 +158,8 @@ app_db_validate() {
     [[ "$APPDB_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_\$.-]{0,63}$ ]] || { error "Invalid database name '${APPDB_NAME}'"; return 1; }
     [[ ${#APPDB_USER} -le 128 && "$APPDB_USER" =~ ^[^[:space:][:cntrl:]\'\"\\\`\#]+$ ]] || { error "Invalid database user '${APPDB_USER}'"; return 1; }
     [[ ${#APPDB_PASS} -le 256 && ! "$APPDB_PASS" =~ [[:cntrl:]] ]] || { error "Invalid database password: 256 characters at most, on one line"; return 1; }
-    if [[ "$APPDB_KIND" == "wordpress" && "$APPDB_ENGINE" != "mariadb" ]]; then
-        error "WordPress runs on MySQL or MariaDB only — --engine=mariadb, or leave it out"; return 1
+    if [[ -n "$APPDB_MYSQL" && "$APPDB_ENGINE" != "mariadb" ]]; then
+        error "${APPDB_MYSQL} runs on MySQL or MariaDB only — --engine=mariadb, or leave it out"; return 1
     fi
     if [[ "$APPDB_KIND" == "wordpress" && "$APPDB_PASS" == *"'"* && "$APPDB_PASS" == *'"'* ]]; then
         error "A password with both ' and \" cannot be written in WordPress's .env: give the user another one"; return 1

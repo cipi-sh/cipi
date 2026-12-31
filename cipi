@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp docker mailer storage swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs marketplace wp docker mailer storage swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -455,6 +455,23 @@ show_help_topic() {
             _help_note "Every service: a memory, CPU and process limit, no-new-privileges; never privileged, never the host's network or Docker's socket, no folder of the host but its own data."
             _help_note "The apps stay as they are — PHP-FPM, Node, binaries, under nginx. Docker is for what runs beside them."
             _help_note "The panel adds presets; any other image is root's, at the shell."
+            echo ""
+            ;;
+
+        marketplace)
+            _help_topic_header "Marketplace: ready-made applications, installed and configured"
+            echo ""
+            _help_cmd "cipi marketplace [list]"               "What there is  ${DIM}[--json]${NC}"
+            _help_cmd "cipi marketplace show <id>"            "What it is for, its licence, what it installs on this server  ${DIM}[--json]${NC}"
+            _help_cmd "cipi marketplace install <id>"         "The app, its first deploy, its administrator  ${DIM}--domain= [--user=] [--admin-email=] [--admin-user=] [--ssl] [--yes]${NC}"
+            _help_cmd "cipi marketplace password <app>"       "A new password for the administrator, shown once  ${DIM}[--admin-password-stdin]${NC}"
+            _help_cmd "cipi marketplace update <app>"         "The current release, with its settings kept; for the ones that come from a repository, how they are updated"
+            echo ""
+            _help_note "The same menu is in cipi app create: App type → Marketplace."
+            _help_note "install says what it adds to the server — scanners, Node.js, a PHP version — and asks first; without a terminal it needs --yes."
+            _help_note "The password of the administrator is made by Cipi and printed once, or given: --admin-password-stdin reads it from the first line of standard input."
+            _help_note "Roundcube reads and sends the mail of a server you have: --imap-host= and --smtp-host= (host, or host:port)."
+            _help_note "Also: --php=, --engine=mariadb|pgsql, --sqlite, or a database elsewhere with --db-host= --db-name= --db-user= --db-password-stdin (its password is then the next line)."
             echo ""
             ;;
 
@@ -2145,6 +2162,7 @@ main() {
         analytics|stats) _maybe_cmd_help analytics "$@"; require_root; source "${CIPI_LIB}/analytics.sh"; analytics_command "$@" ;;
         secscan)    _maybe_cmd_help secscan "$@";    require_root; source "${CIPI_LIB}/secscan.sh";     secscan_command "$@" ;;
         logs)       _maybe_cmd_help logs "$@";       require_root; source "${CIPI_LIB}/logforward.sh";  logs_command "$@" ;;
+        marketplace) _maybe_cmd_help marketplace "$@"; require_root; source "${CIPI_LIB}/marketplace.sh"; marketplace_command "$@" ;;
         wp|wordpress) _maybe_cmd_help wp "$@";       require_root; source "${CIPI_LIB}/wp.sh";          wp_command "$@" ;;
         docker)     _maybe_cmd_help docker "$@";     require_root; source "${CIPI_LIB}/docker.sh";      docker_command "$@" ;;
         mailer)     _maybe_cmd_help mailer "$@";     require_root; source "${CIPI_LIB}/mailer.sh";      mailer_command "$@" ;;

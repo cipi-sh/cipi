@@ -55,8 +55,8 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf secscan optimizer balancer encryption traffic analytics logs wp docker mailer storage swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
-    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf secscan optimizer balancer encryption traffic analytics logs marketplace wp docker mailer storage swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion marketplace all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
     local start=1 j
@@ -586,6 +586,17 @@ _cipi_complete() {
             case $pos in
                 1) sub="status install presets add stage key list show start stop restart logs pull remove login logout registries --json" ;;
                 *) sub="--preset=mailpit --preset=gotenberg --preset=rabbitmq --preset=mongodb --tag= --image= --port= --volume= --git= --branch= --path= --compose= --compose=staged --env= --memory= --cpus= --app= --command= --lines= --service= --username= --secrets --purge --yes --json" ;;
+            esac ;;
+
+        marketplace)
+            case $pos in
+                1) sub="list show install password update --json" ;;
+                2) case "$prev" in
+                       show|install)    sub="boogle bookstack checkin flarum freescout grocy hackly indiestats jirafeau kanboard kimai matomo mediawiki moodle newsletter osticket phpservermon phpmyadmin phpmyfaq privatebin roundcube shlink snappymail snipeit tinyfilemanager wordpress" ;;
+                       password|update) sub="$(_cipi_apps)" ;;
+                       *)               sub="--json" ;;
+                   esac ;;
+                *) sub="--domain= --user= --admin-email= --admin-user= --admin-password-stdin --php= --engine= --sqlite --db-host= --db-name= --db-user= --db-password-stdin --imap-host= --smtp-host= --ssl --yes --json" ;;
             esac ;;
 
         wp)

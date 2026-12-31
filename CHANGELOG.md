@@ -6,6 +6,14 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cipi cache <app> object on` named a plugin Composer does not find, on a recent Bedrock or Radicle.** It said `composer require wpackagist-plugin/redis-cache`. Since March 2026 the two take their plugins from WP Packages, where Redis Object Cache is `wp-plugin/redis-cache`, and Composer answered *Could not find a matching version*. Cipi now reads the project's `composer.json` and prints the name its repository has; a project on WPackagist sees the same command as before. Only the text changes: an object cache that is on stays as it is.
+
+### Tests
+
+- `tests/verify-object-cache-bedrock.sh`: 6 more checks, the name for each repository, on Bedrock and Radicle.
+
 ## [6.3.0] — 2026-12-31
 
 ### Added

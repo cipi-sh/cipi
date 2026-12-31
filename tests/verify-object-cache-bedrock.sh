@@ -146,6 +146,26 @@ rc=0; out=$(oc radc off) || rc=$?
     && pass "object off with the plugin's drop-in still there (Radicle's content folder): the .env says WP_REDIS_DISABLED=true" || fail "radc off rc=${rc}: ${out} / $(cat "$CG/home/radc/htdocs/.env")"
 rm -f "$CG/home/radc/htdocs/public/content/object-cache.php"; out=$(oc radc off); grep -q "Cipi's lines removed" <<< "$out" && [[ "$(cat "$CG/home/radc/htdocs/.env")" == "WP_ENV=production" ]] && pass "the drop-in gone since: off takes that line back too" || fail "radc cleanup: $out"
 
+echo "--- the plugin, by the name the project's Composer repository gives it"
+WPPKG='{"repositories":[{"name":"wp-packages","type":"composer","url":"https://repo.wp-packages.org"}]}'
+WPACK='{"repositories":[{"type":"composer","url":"https:\/\/wpackagist.org","only":["wpackagist-plugin/*","wpackagist-theme/*"]}]}'
+BOTH='{"repositories":[{"type":"composer","url":"https://wpackagist.org"},{"type":"composer","url":"https://repo.wp-packages.org"}]}'
+oc bedc off >/dev/null 2>&1; oc radc off >/dev/null 2>&1
+for t in "bedc|WP Packages, Bedrock since March 2026|${WPPKG}|wp-plugin/redis-cache" "bedc|WPackagist, a Bedrock from before|${WPACK}|wpackagist-plugin/redis-cache" \
+         "bedc|both|${BOTH}|wp-plugin/redis-cache" "bedc|no composer.json to read||wp-plugin/redis-cache" \
+         "radc|WP Packages, Radicle|${WPPKG}|wp-plugin/redis-cache" "radc|WPackagist, Radicle|${WPACK}|wpackagist-plugin/redis-cache"; do
+    IFS='|' read -r a what json want <<< "$t"
+    if [[ "$a" == bedc ]]; then cfgf="$CG/home/$a/htdocs/config/application.php"; else cfgf="$CG/home/$a/htdocs/bedrock/application.php"; fi
+    rm -f "$CG/home/$a/htdocs/composer.json"; [[ -n "$json" ]] && printf '%s\n' "$json" > "$CG/home/$a/htdocs/composer.json"
+    printf '%s' "$APPCONF" > "$cfgf"
+    out=$(oc "$a" on)
+    printf "Config::define('WP_REDIS_HOST', env('WP_REDIS_HOST'));\n" >> "$cfgf"
+    oc "$a" off >/dev/null 2>&1; out2=$(oc "$a" on); oc "$a" off >/dev/null 2>&1
+    [[ "$(grep -o 'composer require [a-z/-]*' <<< "$out")" == "composer require ${want}" && "$(grep -o 'composer require [a-z/-]*' <<< "$out2")" == "composer require ${want}" ]] \
+        && pass "${what}: composer require ${want}, before the project reads the .env and after" || fail "${what}: '$(grep -o 'composer require [a-z/-]*' <<< "$out")' / '$(grep -o 'composer require [a-z/-]*' <<< "$out2")'"
+    printf '%s' "$APPCONF" > "$cfgf"; rm -f "$CG/home/$a/htdocs/composer.json"
+done
+
 echo "--- classic WordPress: as before"
 : > "$CG/valkey.log"
 rc=0; out=$(oc clas on) || rc=$?

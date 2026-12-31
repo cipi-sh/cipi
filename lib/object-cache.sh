@@ -379,12 +379,24 @@ _ocache_legacy_strip() {   # <app>
     return 0
 }
 
+# The plugin's name for Composer, as the project's repository has it: WP
+# Packages, Bedrock's and Radicle's since March 2026, calls it wp-plugin/…;
+# WPackagist, in the projects from before, wpackagist-plugin/….
+_ocache_plugin_package() {   # <app>
+    local f; f="$(_ocache_project "$1")/composer.json"
+    if app_as "$1" grep -qs 'wpackagist\.org' -- "$f" 2>/dev/null && ! app_as "$1" grep -qs 'wp-packages\.org' -- "$f" 2>/dev/null; then
+        echo "wpackagist-plugin/redis-cache"
+    else
+        echo "wp-plugin/redis-cache"
+    fi
+}
+
 _ocache_env_howto() {   # <app>
     local rel; rel=$(_ocache_app_config "$1"); rel="${rel#"$(_ocache_project "$1")/"}"
     echo -e "  ${BOLD}Once, in the repository${NC} — in ${rel}, with its other Config::define lines:"
     printf '%s\n' "      Config::define('WP_REDIS_HOST', env('WP_REDIS_HOST'));" "      Config::define('WP_REDIS_PORT', env('WP_REDIS_PORT'));" \
         "      Config::define('WP_REDIS_PASSWORD', env('WP_REDIS_PASSWORD'));" "      Config::define('WP_REDIS_DISABLED', env('WP_REDIS_DISABLED') ?? false);"
-    echo -e "  ${DIM}and the plugin: composer require wpackagist-plugin/redis-cache — commit, deploy, activate it, then Settings → Redis → Enable Object Cache.${NC}"
+    echo -e "  ${DIM}and the plugin: composer require $(_ocache_plugin_package "$1") — commit, deploy, activate it, then Settings → Redis → Enable Object Cache.${NC}"
 }
 
 _ocache_on_dotenv() {   # <app> [--memory=64mb]
@@ -459,7 +471,7 @@ _ocache_on_dotenv() {   # <app> [--memory=64mb]
     if _ocache_wired "$app"; then
         case "$(_ocache_dropin "$app")" in
             redis-cache) echo -e "  ${DIM}The project reads them, and the Redis Object Cache drop-in is there: WordPress uses it from the next request.${NC}" ;;
-            none) echo -e "  ${BOLD}One step in WordPress:${NC} the plugin ${BOLD}Redis Object Cache${NC} (composer require wpackagist-plugin/redis-cache), activated; then Settings → Redis → ${BOLD}Enable Object Cache${NC}" ;;
+            none) echo -e "  ${BOLD}One step in WordPress:${NC} the plugin ${BOLD}Redis Object Cache${NC} (composer require $(_ocache_plugin_package "$app")), activated; then Settings → Redis → ${BOLD}Enable Object Cache${NC}" ;;
             *) warn "The object-cache.php in the content folder is another plugin's: it does not read WP_REDIS_* — replace it with Redis Object Cache's" ;;
         esac
     else

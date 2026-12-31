@@ -272,7 +272,7 @@ _mp_list() {
     if [[ "${ARG_json:-}" == "true" ]]; then _mp_json; return 0; fi
     echo -e "\n  ${BOLD}Marketplace${NC}  ${DIM}ready-made applications, installed and configured${NC}\n"
     while IFS='|' read -r id app _ _ _ _ _ _ _ _ _ _ _ _ _ tagline; do
-        printf "    ${CYAN}%-12s${NC} %-12s ${DIM}%s${NC}\n" "$id" "$app" "$tagline"
+        printf "    ${CYAN}%-15s${NC} %-18s ${DIM}%s${NC}\n" "$id" "$app" "$tagline"
     done < <(_mp_catalog)
     echo -e "\n  ${DIM}What one does and what it installs: ${NC}cipi marketplace show <id>${DIM} — then: ${NC}cipi marketplace install <id>\n"
 }

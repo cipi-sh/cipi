@@ -50,7 +50,7 @@ _use_app_position() {
         proxy)     case "$sub" in add|remove|rm|list|status|ls) echo 2 ;; esac ;;
         auth)      case "$sub" in create|edit|show) echo 2 ;; esac ;;
         basicauth) case "$sub" in enable|disable|status) echo 2 ;; esac ;;
-        worker)    case "$sub" in add|list|ls|remove|stop|restart|edit) echo 2 ;; horizon) echo 3 ;; esac ;;
+        worker)    case "$sub" in add|list|ls|remove|stop|restart|edit) echo 2 ;; horizon|redis) echo 3 ;; esac ;;
         schedule)  case "$sub" in status|on|off) echo 2 ;; esac ;;
         health)    case "$sub" in set|unset|check|postdeploy) echo 2 ;; esac ;;
         search)    case "$sub" in enable|disable) echo 2 ;; esac ;;

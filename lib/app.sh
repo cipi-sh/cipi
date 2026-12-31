@@ -1926,7 +1926,8 @@ app_show() {
     if [[ "$is_custom" != "true" ]]; then
         local sch; sch=$(app_get "$app" schedule); [[ -z "$sch" ]] && sch="on"
         printf "  %-14s ${CYAN}%s${NC}\n" "Schedule" "$sch"
-        [[ "$(app_get "$app" horizon)" == "true" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "Queue" "Horizon"
+        if [[ "$(app_get "$app" horizon)" == "true" ]]; then printf "  %-14s ${CYAN}%s${NC}\n" "Queue" "Horizon"
+        elif [[ "$(app_get "$app" queue_redis)" == "true" ]]; then printf "  %-14s ${CYAN}%s${NC}\n" "Queue" "Redis"; fi
         local rev; rev=$(app_get "$app" reverb)
         [[ -n "$rev" ]] && printf "  %-14s ${CYAN}%s${NC} ${DIM}(127.0.0.1:%s)${NC}\n" "Reverb" "enabled" "$(app_get "$app" reverb_port)"
         local nb; nb=$(app_get "$app" node_build)
@@ -7368,6 +7369,10 @@ _app_clone_env_copy() {
             # .env already says): the source's host, port and password would
             # put a staging copy on production's cache, sessions and queues.
             REDIS_HOST|REDIS_PORT|REDIS_PASSWORD|REDIS_USERNAME|REDIS_URL) continue ;;
+            # The clone's worker reads the database, as a new app's does:
+            # with the source's redis here its jobs waited where nothing read
+            # them. cipi worker redis enable <clone> moves both.
+            QUEUE_CONNECTION) case "${line#*=}" in redis*|\"redis\"*|\'redis\'*) continue ;; esac ;;
         esac
         _env_set_or_add "$dst_env" "$key" "${line#*=}"
         case "$line" in

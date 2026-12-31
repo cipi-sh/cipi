@@ -1110,17 +1110,19 @@ _awsd_q_ensure() {   # <app> <queue>
 }
 
 # Laravel's workers (Supervisor, queue:work) read the queue they serve from
-# SQS when it is there, from the database otherwise.
+# SQS when it is there; otherwise from Redis when the app's queues are on it
+# (cipi worker redis), from the database when they are not.
 _awsd_workers_sync() {   # <app>
-    local app="$1" conf names
+    local app="$1" conf names base=database
     [[ "$(_awsd_kind "$app")" == laravel ]] || return 0
     conf="${AWSD_SUPERVISOR}/${app}.conf"
     [[ -f "$conf" ]] || return 0
     names=$(_awsd_q_names "$(_aws_state "$app")")
-    AWSD_APP="$app" AWSD_Q=",${names}," perl -0777 -i -pe '
-        my $app = $ENV{AWSD_APP}; my $q = $ENV{AWSD_Q};
-        s{(\[program:\Q$app\E-worker-([^\]\n]+)\][^\[]*?artisan queue:work )(database|sqs)\b}{
-            $1 . (index($q, ",$2,") >= 0 ? "sqs" : "database")
+    [[ "$(app_get "$app" queue_redis)" == true ]] && base=redis
+    AWSD_APP="$app" AWSD_Q=",${names}," AWSD_BASE="$base" perl -0777 -i -pe '
+        my $app = $ENV{AWSD_APP}; my $q = $ENV{AWSD_Q}; my $base = $ENV{AWSD_BASE};
+        s{(\[program:\Q$app\E-worker-([^\]\n]+)\][^\[]*?artisan queue:work )(database|sqs|redis)\b}{
+            $1 . (index($q, ",$2,") >= 0 ? "sqs" : $base)
         }ge' "$conf" || return 1
     if command -v supervisorctl >/dev/null 2>&1; then reload_supervisor >/dev/null 2>&1 || warn "Supervisor did not reload: cipi worker restart ${app}"; fi
     return 0

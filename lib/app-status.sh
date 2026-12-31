@@ -221,8 +221,14 @@ _as_checks() {   # <app> <kind> <env text> <processes> <valkey> <scheduler>
             _as_check warn "queue" "QUEUE_CONNECTION=${q} and no worker or Horizon runs: queued jobs wait for good — cipi worker add ${app}"
         fi
         if [[ "$kind" == "laravel" ]]; then
-            if app_as "$app" test -f "/home/${app}/current/vendor/laravel/horizon/composer.json" 2>/dev/null && [[ "$horizon_on" != "true" ]] && [[ "$q" == "redis" ]]; then
+            if app_as "$app" test -f "/home/${app}/current/vendor/laravel/horizon/composer.json" 2>/dev/null && [[ "$horizon_on" != "true" ]] && [[ "$q" == "redis" ]] && [[ "$(app_get "$app" queue_redis 2>/dev/null || true)" != "true" ]]; then
                 _as_check warn "horizon" "laravel/horizon is installed and Horizon does not run the queues: cipi worker horizon enable ${app}"
+            fi
+            # The workers name their connection on the command line, which wins
+            # over the .env: changed in one place only, the jobs wait for good.
+            if [[ "$horizon_on" != "true" && "$workers" -gt 0 && "$q" =~ ^(redis|database)$ ]]; then
+                v=$(sed -nE "s/^command=.*artisan queue:work (redis|database|sqs)( .*)?$/\1/p" "/etc/supervisor/conf.d/${app}.conf" 2>/dev/null | sort -u | paste -sd' ' - || true)
+                [[ -n "$v" && " ${v} " != *" ${q} "* ]] && _as_check warn "queue" "QUEUE_CONNECTION=${q} and the workers read ${v}: queued jobs wait for good — cipi worker redis $([[ "$q" == redis ]] && echo enable || echo disable) ${app}"
             fi
             [[ "$horizon_on" == "true" && -n "$q" && "$q" != "redis" ]] && _as_check warn "horizon" "Horizon is on and QUEUE_CONNECTION=${q}: Horizon works Redis queues only"
             [[ "$horizon_on" == "true" && "$horizon_run" -eq 0 ]] && _as_check crit "horizon" "Horizon is on and not running: supervisorctl status ${app}-horizon"

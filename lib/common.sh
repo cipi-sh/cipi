@@ -1994,7 +1994,7 @@ _update_apps_public() {
         with_entries(.value |= {
             domain, aliases, php, branch, env: (.env // "production"), repository, user, created_at, suspended,
             basic_auth, www_redirect, redirect, redirects, proxies, force_https, custom, docroot, engine,
-            octane, octane_port, reverb, reverb_port, horizon, schedule, node_build,
+            octane, octane_port, reverb, reverb_port, horizon, queue_redis, schedule, node_build,
             cloned_from, predeploy_snapshot, limits, ini, health_url, health_expect,
             ssl_dns_provider, backup_profiles, search, databases, db_at, page_cache,
             runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports, node_shared_dirs, shared_dirs, node_switch,
@@ -4110,17 +4110,25 @@ _supervisor_log_ready() {   # <app> <log file name>
 }
 
 # The connection a Laravel worker reads its queue from: sqs when the queue is
-# on SQS (cipi aws queues), database otherwise.
+# on SQS (cipi aws queues), redis when the app's queues are on Redis (cipi
+# worker redis, queue_redis in apps.json), database otherwise.
 _worker_queue_connection() {   # <app> <queue>
     vault_read apps.json 2>/dev/null | jq -r --arg a "$1" --arg q "$2" '
         if ((.[$a].aws.queues.attached // false) and ((.[$a].aws.queues.names // []) | index($q)) != null)
-        then "sqs" else "database" end' 2>/dev/null || echo database
+        then "sqs"
+        elif (.[$a].queue_redis // false | tostring) == "true" then "redis"
+        else "database" end' 2>/dev/null || echo database
 }
 
 _create_supervisor_worker() {
     local app="$1" v="$2" queue="${3:-default}" procs="${4:-}" tries="${5:-3}" timeout="${6:-3600}" conn
     [[ -z "$procs" ]] && procs=$(_app_limit "$app" worker_procs 1 20)
-    conn=$(_worker_queue_connection "$app" "$queue"); [[ "$conn" == sqs ]] || conn=database
+    # The connection is on the command line, so it wins over QUEUE_CONNECTION:
+    # an app put on Redis by its .env alone had workers that went on reading
+    # the database, and a worker edited by hand was back on it at the next
+    # `cipi app limits`. It is asked of apps.json every time one is written.
+    conn=$(_worker_queue_connection "$app" "$queue")
+    case "$conn" in sqs|redis) ;; *) conn=database ;; esac
     _supervisor_log_ready "$app" "worker-${queue}.log"
     cat >> "/etc/supervisor/conf.d/${app}.conf" <<EOF
 [program:${app}-worker-${queue}]

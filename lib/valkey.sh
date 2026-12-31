@@ -469,6 +469,51 @@ _valkey_config_cached() {
     (cd / && sudo -u "$1" /bin/bash -c '[[ -f "$1/current/bootstrap/cache/config.php" ]]' _ "/home/$1") 2>/dev/null < /dev/null
 }
 
+# An app's .env as it is, before a command that may have to give up on the way,
+# and that .env put back: byte for byte, REDIS_* that were added included.
+valkey_env_keep() {   # <app>
+    VALKEY_ENV_KEPT=$(app_read "$1" "/home/${1}/shared/.env" && printf x) || { error "Could not read /home/${1}/shared/.env"; return 1; }
+}
+valkey_env_back() {   # <app>
+    printf '%s' "${VALKEY_ENV_KEPT%x}" | app_write "$1" "/home/${1}/shared/.env"
+}
+
+# After a change to the .env: the cached config made again, where there is one.
+# 1 when it could not be, and the site goes on with the old one.
+valkey_config_again() {   # <app>
+    _valkey_config_cached "$1" || return 0
+    _valkey_artisan "$1" config:cache || return 1
+    # OPcache may hold the config file that was there.
+    systemctl reload "php$(app_get "$1" php)-fpm" >/dev/null 2>&1 || true
+    return 0
+}
+
+# The Redis of the app's .env, before something is moved to it: it answers, and
+# an .env that names none has the server's. 1, with the reason printed, when
+# there is none to use. VALKEY_APP_TARGET is own, shared or external;
+# VALKEY_APP_PORT and VALKEY_APP_PASS are empty for one elsewhere.
+# shellcheck disable=SC2034  # read by cache-store.sh and worker.sh
+valkey_app_ready() {   # <app> <env text>
+    local app="$1" target
+    target=$(_valkey_app_target "$app" "$2")
+    VALKEY_APP_TARGET="$target"; VALKEY_APP_PORT=""; VALKEY_APP_PASS=""
+    case "$target" in
+        own) VALKEY_APP_PORT=$(valkey_instance_port "$app"); VALKEY_APP_PASS=$(valkey_instance_pass "$app") ;;
+        shared|none)
+            VALKEY_APP_TARGET=shared; VALKEY_APP_PORT="${VALKEY_SHARED_PORT}"; VALKEY_APP_PASS=$(valkey_shared_pass)
+            [[ -n "$VALKEY_APP_PASS" ]] || { error "'${app}' has no Redis: its .env names none (REDIS_HOST, REDIS_PASSWORD) and this server has no Valkey of Cipi's"; return 1; } ;;
+    esac
+    if [[ -n "$VALKEY_APP_PORT" && "$(_valkey_cli "$VALKEY_APP_PORT" "$VALKEY_APP_PASS" PING 2>/dev/null || true)" != "PONG" ]]; then
+        error "The Valkey of '${app}' does not answer on 127.0.0.1:${VALKEY_APP_PORT}: nothing was changed"
+        return 1
+    fi
+    if [[ "$target" == none ]]; then
+        _env_apply_group "/home/${app}/shared/.env" false "Valkey (Redis)" "REDIS_HOST=127.0.0.1" "REDIS_PORT=${VALKEY_APP_PORT}" "REDIS_PASSWORD=${VALKEY_APP_PASS}" \
+            || { error "Could not write /home/${app}/shared/.env"; return 1; }
+    fi
+    return 0
+}
+
 # Every supervisor program of the app: queue workers, Horizon, Octane, Reverb
 # all hold a connection, and all read REDIS_* when they start.
 _valkey_workers() {   # <app> <stop|restart>

@@ -6,6 +6,14 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A page with an encoded address stayed in the page cache after a purge.** The address of a page in Cyrillic, Greek or Arabic, or with an accent, can be written two ways: `/%d0%bf…/`, as WordPress writes its links, and `/%D0%BF…/`, as a browser sends it when the letters are typed. They are one address, and nginx keeps two copies. A purge deleted the copy written as the purge named it, and visitors of the other went on seeing the old page until it expired. `cipi cache <app> purge` and `cipi-cache-clear`, which the WordPress plugin and the PHP package call, now delete both, for a page, a prefix (`/tag/…/*`) and a URL. Only the case of the codes is ignored: `/A/` is still not `/a/`, and `%2F` is not `/`. Nothing to do on update.
+
+### Tests
+
+- `tests/verify-cache-purge-encoded.sh` (18 checks, 16 without nginx): each way to write an address, purged by each other; a prefix, a URL, the helper WordPress calls; what is still another page; another app's cache left alone. With an nginx installed, its own two copies.
+
 ## [6.3.0] — 2026-12-31
 
 ### Added

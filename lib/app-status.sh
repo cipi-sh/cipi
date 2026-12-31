@@ -105,12 +105,24 @@ _as_db_size() {   # <engine> <name>
 
 _as_databases() {   # <app> <kind>
     local app="$1" kind="$2" list engine name bytes tables out=""
+    # SQLite, or a database elsewhere (lib/app-db.sh): what its .env says. The
+    # size of the file; of one elsewhere, nothing is asked.
+    if [[ -n "$(app_get "$app" db_at 2>/dev/null || true)" ]]; then
+        local j f b=null
+        declare -f app_db_json >/dev/null 2>&1 || source "${CIPI_LIB}/app-db.sh"
+        j=$(app_db_json "$app")
+        if f=$(app_db_sqlite_file "$app"); then
+            b=$(app_as "$app" stat -L -c '%s' "$f" 2>/dev/null < /dev/null || true); [[ "$b" =~ ^[0-9]+$ ]] || b=null
+        fi
+        out=$(jq -c --argjson b "$b" --arg h "/home/${app}/" 'select(.at != "none")
+            | {name: (if .at == "sqlite" then (.file | ltrimstr($h)) else .name end), engine, bytes: $b, tables: null, at, host}' <<< "$j")$'\n'
+    fi
     list=$(vault_read apps.json | jq -r --arg a "$app" '
         .[$a] as $e
-        | ((if ($e.custom // false) != true and ($e.custom // "") != "true" and ($e.runtime // "") != "node" and ($e.framework // "") == ""
+        | ((if ($e.db_at // "") == "" and ($e.custom // false) != true and ($e.custom // "") != "true" and ($e.runtime // "") != "node" and ($e.framework // "") == ""
             then ["\($e.engine // "mariadb")\t\($a)"] else [] end)
            + [($e.databases // [])[] | "\(.engine // "mariadb")\t\(.name)"]) | unique | .[]' 2>/dev/null || true)
-    [[ -n "$list" ]] || { echo '[]'; return 0; }
+    [[ -n "$list" ]] || { printf '%s' "${out:-}" | jq -cs .; return 0; }
     declare -f _db_mariadb_exec >/dev/null 2>&1 || source "${CIPI_LIB}/db.sh"
     while IFS=$'\t' read -r engine name; do
         [[ -n "$name" ]] || continue
@@ -209,8 +221,14 @@ _as_checks() {   # <app> <kind> <env text> <processes> <valkey> <scheduler>
             _as_check warn "queue" "QUEUE_CONNECTION=${q} and no worker or Horizon runs: queued jobs wait for good — cipi worker add ${app}"
         fi
         if [[ "$kind" == "laravel" ]]; then
-            if app_as "$app" test -f "/home/${app}/current/vendor/laravel/horizon/composer.json" 2>/dev/null && [[ "$horizon_on" != "true" ]] && [[ "$q" == "redis" ]]; then
+            if app_as "$app" test -f "/home/${app}/current/vendor/laravel/horizon/composer.json" 2>/dev/null && [[ "$horizon_on" != "true" ]] && [[ "$q" == "redis" ]] && [[ "$(app_get "$app" queue_redis 2>/dev/null || true)" != "true" ]]; then
                 _as_check warn "horizon" "laravel/horizon is installed and Horizon does not run the queues: cipi worker horizon enable ${app}"
+            fi
+            # The workers name their connection on the command line, which wins
+            # over the .env: changed in one place only, the jobs wait for good.
+            if [[ "$horizon_on" != "true" && "$workers" -gt 0 && "$q" =~ ^(redis|database)$ ]]; then
+                v=$(sed -nE "s/^command=.*artisan queue:work (redis|database|sqs)( .*)?$/\1/p" "/etc/supervisor/conf.d/${app}.conf" 2>/dev/null | sort -u | paste -sd' ' - || true)
+                [[ -n "$v" && " ${v} " != *" ${q} "* ]] && _as_check warn "queue" "QUEUE_CONNECTION=${q} and the workers read ${v}: queued jobs wait for good — cipi worker redis $([[ "$q" == redis ]] && echo enable || echo disable) ${app}"
             fi
             [[ "$horizon_on" == "true" && -n "$q" && "$q" != "redis" ]] && _as_check warn "horizon" "Horizon is on and QUEUE_CONNECTION=${q}: Horizon works Redis queues only"
             [[ "$horizon_on" == "true" && "$horizon_run" -eq 0 ]] && _as_check crit "horizon" "Horizon is on and not running: supervisorctl status ${app}-horizon"
@@ -347,7 +365,11 @@ app_status_cmd() {
     local n e b t
     while IFS=$'\t' read -r n e b t; do
         printf "  %-11s %-28s %s ${DIM}%s tables${NC}\n" "Database" "${n} (${e})" "$(_as_bytes "$b")" "$t"
-    done < <(jq -r '.databases[] | "\(.name)\t\(.engine)\t\(.bytes // "")\t\(.tables // "—")"' <<< "$j")
+    done < <(jq -r '.databases[] | select((.at // "") == "") | "\(.name)\t\(.engine)\t\(.bytes // "")\t\(.tables // "—")"' <<< "$j")
+    while IFS=$'\t' read -r n e b t; do
+        if [[ "$e" == "sqlite" ]]; then printf "  %-11s %-28s %s ${DIM}~/%s${NC}\n" "Database" "SQLite" "$(_as_bytes "$b")" "$n"
+        else printf "  %-11s %-28s ${DIM}on %s, not on this server${NC}\n" "Database" "${n} (${e})" "${t:-?}"; fi
+    done < <(jq -r '.databases[] | select((.at // "") != "") | "\(.name // "—")\t\(.engine)\t\(.bytes // "-")\t\(.host // "")"' <<< "$j")
     case "$(jq -r .valkey.target <<< "$j")" in
         own|shared) printf "  %-11s %-28s %s ${DIM}%s keys%s${NC}\n" "Valkey" "$(jq -r '.valkey.target + " :" + (.valkey.port | tostring)' <<< "$j")" \
                         "$(_as_bytes "$(jq -r '.valkey.used_memory // ""' <<< "$j")")" "$(jq -r '.valkey.keys // "—"' <<< "$j")" \

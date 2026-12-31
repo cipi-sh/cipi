@@ -1994,12 +1994,12 @@ _update_apps_public() {
         with_entries(.value |= {
             domain, aliases, php, branch, env: (.env // "production"), repository, user, created_at, suspended,
             basic_auth, www_redirect, redirect, redirects, proxies, force_https, custom, docroot, engine,
-            octane, octane_port, reverb, reverb_port, horizon, schedule, node_build,
+            octane, octane_port, reverb, reverb_port, horizon, queue_redis, schedule, node_build,
             cloned_from, predeploy_snapshot, limits, ini, health_url, health_expect,
-            ssl_dns_provider, backup_profiles, search, databases, page_cache,
+            ssl_dns_provider, backup_profiles, search, databases, db_at, page_cache,
             runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports, node_shared_dirs, shared_dirs, node_switch,
             framework,
-            preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on"),
+            marketplace, marketplace_login, preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on"),
             aws: ((.aws // null) | if . == null then null else {user, key_id, mail, storage,
                     database: ((.database // null) | if . == null then null else del(.password) end),
                     cache: ((.cache // null) | if . == null then null else del(.password) end),
@@ -3322,6 +3322,25 @@ app_mkdir() {   # <app> <dir> [mode]
     _app_file_op "$1" "$2" 'umask 022; mkdir -p "$1" || exit 1; if [[ -n "$2" ]]; then chmod "$2" "$1" || exit 1; fi; exit 0' "${3:-}" < /dev/null
 }
 
+# The editor of whoever typed the command: $EDITOR, or nano when it is not set
+# or is not on this server. In CIPI_EDITOR, word by word: it may carry options
+# ("vim -n"). sudo drops the variable, so until 6.3.0 it was always nano: it
+# keeps it for the cipi user now (/etc/sudoers.d/cipi-sudo), and for nobody
+# else — not for the panel, nor for an app. Whatever it names runs as the user
+# whose file it edits, or as the one who typed the command.
+# shellcheck disable=SC2034
+cipi_editor_pick() {
+    local -a words=()
+    read -ra words <<< "${EDITOR:-}" || true
+    CIPI_EDITOR=(nano)
+    [[ ${#words[@]} -gt 0 ]] || return 0
+    if type -P -- "${words[0]}" >/dev/null 2>&1; then
+        CIPI_EDITOR=("${words[@]}")
+    else
+        warn "EDITOR is '${words[0]}', which is not on this server: opening nano"
+    fi
+}
+
 # The directory, and deploy.log in it — the one log both root (`cipi deploy`)
 # and the app user (the webhook deploy) append to: the app user owns the file
 # and cannot replace it. The first time, it starts from the last lines of the
@@ -4091,17 +4110,25 @@ _supervisor_log_ready() {   # <app> <log file name>
 }
 
 # The connection a Laravel worker reads its queue from: sqs when the queue is
-# on SQS (cipi aws queues), database otherwise.
+# on SQS (cipi aws queues), redis when the app's queues are on Redis (cipi
+# worker redis, queue_redis in apps.json), database otherwise.
 _worker_queue_connection() {   # <app> <queue>
     vault_read apps.json 2>/dev/null | jq -r --arg a "$1" --arg q "$2" '
         if ((.[$a].aws.queues.attached // false) and ((.[$a].aws.queues.names // []) | index($q)) != null)
-        then "sqs" else "database" end' 2>/dev/null || echo database
+        then "sqs"
+        elif (.[$a].queue_redis // false | tostring) == "true" then "redis"
+        else "database" end' 2>/dev/null || echo database
 }
 
 _create_supervisor_worker() {
     local app="$1" v="$2" queue="${3:-default}" procs="${4:-}" tries="${5:-3}" timeout="${6:-3600}" conn
     [[ -z "$procs" ]] && procs=$(_app_limit "$app" worker_procs 1 20)
-    conn=$(_worker_queue_connection "$app" "$queue"); [[ "$conn" == sqs ]] || conn=database
+    # The connection is on the command line, so it wins over QUEUE_CONNECTION:
+    # an app put on Redis by its .env alone had workers that went on reading
+    # the database, and a worker edited by hand was back on it at the next
+    # `cipi app limits`. It is asked of apps.json every time one is written.
+    conn=$(_worker_queue_connection "$app" "$queue")
+    case "$conn" in sqs|redis) ;; *) conn=database ;; esac
     _supervisor_log_ready "$app" "worker-${queue}.log"
     cat >> "/etc/supervisor/conf.d/${app}.conf" <<EOF
 [program:${app}-worker-${queue}]

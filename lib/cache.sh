@@ -1567,6 +1567,9 @@ _cache_storage_cmd() {   # <app> [memory|disk]
         return 0
     fi
     want=$(_cache_storage_word "$arg")
+    case "$arg" in
+        redis|file|database) error "nginx keeps its pages in memory or on disk. The app's own cache: cipi cache ${app} store ${arg}"; exit 1 ;;
+    esac
     [[ -n "$want" ]] || { error "Use: cipi cache ${app} storage memory|disk"; exit 1; }
     _cache_need_supported "$app"
     if [[ "$want" == "$now" ]] && { [[ "$want" == disk ]] || ! cache_enabled "$app" || _cache_is_mount "$dir"; }; then
@@ -2087,6 +2090,10 @@ cache_command() {
             # shellcheck source=/dev/null
             declare -f ocache_command >/dev/null 2>&1 || source "${CIPI_LIB}/object-cache.sh"
             ocache_command "$app" "$@" ;;
-        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | storage memory|disk | clear | purge <path|url>… | exclude [add|remove|set <path>…] | cookies [add|remove|set <name>…] | object [on|off|memory|flush|status] | status [--json]"; exit 1 ;;
+        store)
+            # shellcheck source=/dev/null
+            declare -f cstore_command >/dev/null 2>&1 || source "${CIPI_LIB}/cache-store.sh"
+            cstore_command "$app" "$@" ;;
+        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | storage memory|disk | clear | purge <path|url>… | exclude [add|remove|set <path>…] | cookies [add|remove|set <name>…] | object [on|off|memory|flush|status] | store [redis|file|database] | status [--json]"; exit 1 ;;
     esac
 }

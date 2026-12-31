@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs wp docker mailer storage swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs marketplace wp docker mailer storage swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -458,6 +458,23 @@ show_help_topic() {
             echo ""
             ;;
 
+        marketplace)
+            _help_topic_header "Marketplace: ready-made applications, installed and configured"
+            echo ""
+            _help_cmd "cipi marketplace [list]"               "What there is  ${DIM}[--json]${NC}"
+            _help_cmd "cipi marketplace show <id>"            "What it is for, its licence, what it installs on this server  ${DIM}[--json]${NC}"
+            _help_cmd "cipi marketplace install <id>"         "The app, its first deploy, its administrator  ${DIM}--domain= [--user=] [--admin-email=] [--admin-user=] [--ssl] [--yes]${NC}"
+            _help_cmd "cipi marketplace password <app>"       "A new password for the administrator, shown once  ${DIM}[--admin-password-stdin]${NC}"
+            _help_cmd "cipi marketplace update <app>"         "The current release, with its settings kept; for the ones that come from a repository, how they are updated"
+            echo ""
+            _help_note "The same menu is in cipi app create: App type → Marketplace."
+            _help_note "install says what it adds to the server — scanners, Node.js, a PHP version — and asks first; without a terminal it needs --yes."
+            _help_note "The password of the administrator is made by Cipi and printed once, or given: --admin-password-stdin reads it from the first line of standard input."
+            _help_note "Roundcube reads and sends the mail of a server you have: --imap-host= and --smtp-host= (host, or host:port)."
+            _help_note "Also: --php=, --engine=mariadb|pgsql, --sqlite, or a database elsewhere with --db-host= --db-name= --db-user= --db-password-stdin (its password is then the next line)."
+            echo ""
+            ;;
+
         wp)
             _help_topic_header "WordPress: what is installed, its updates with a way back, a door into wp-admin"
             echo ""
@@ -654,6 +671,8 @@ show_help_topic() {
             _help_cmd "cipi cache <app> object off|flush"    "Turn it off (its Valkey goes), or empty it"
             _help_cmd "cipi cache <app> object memory <size>" "How much RAM it may take  ${DIM}64mb · 256mb · 1gb${NC}"
             _help_cmd "cipi cache <app> object [--json]"     "On or off, keys, memory, reads found, what WordPress still needs"
+            _help_cmd "cipi cache <app> store redis"         "Laravel: the app's own cache on Redis  ${DIM}redis · file · database${NC}"
+            _help_cmd "cipi cache <app> store [--json]"      "Laravel: where its cache is, and whether its Valkey answers"
             _help_note "Not OPcache, which is on already and keeps PHP's compiled code: with this one nginx"
             _help_note "answers with the page itself and PHP does not run. Made for WordPress and sites whose"
             _help_note "pages are the same for every visitor; PHP-FPM (fastcgi_cache) and Octane (proxy_cache)."
@@ -664,6 +683,9 @@ show_help_topic() {
             _help_note "In memory: for a slow or shared disk. With the WordPress object caches, at most a quarter of the RAM."
             _help_note "The object cache: Cipi writes WP_REDIS_* in wp-config.php; in WordPress, install Redis Object Cache"
             _help_note "and press Settings → Redis → Enable Object Cache."
+            _help_note "The store is what a Laravel app writes with Cache::remember(), not the pages above. The app tries the new"
+            _help_note "one first; then CACHE_STORE in the .env, the cached config, and the workers and Octane restarted."
+            _help_note "It starts empty. Its queues: cipi worker redis enable <app>."
             _help_note "A path of your own to keep out — a page per visitor that says so with no cookie, a feed:"
             _help_note "cipi cache <app> exclude add '/cart*' '/feed'   (* is anything; without it, the path itself)"
             _help_note "A cookie that changes the page — a currency or a language chosen through one — makes a page of its own:"
@@ -726,6 +748,14 @@ show_help_topic() {
             _help_note "--db=NAME (custom and Node apps): a new database made with the app and shown as its own, on"
             _help_note "--engine= or the server's default; --db alone names it like the app. Without the flag a"
             _help_note "terminal asks (--no-db: no question). A Laravel app is created with its own, as before."
+            _help_cmd "cipi app create --db-host=HOST" "An app whose database is elsewhere  ${DIM}[--db-port=] [--db-name=] [--db-user=] [--db-password=|--db-password-stdin] [--engine=]${NC}"
+            _help_note "Laravel, WordPress, Symfony, Laravel Rust, Laravel Go: a managed database, RDS, another server."
+            _help_note "Cipi connects before it makes anything (--db-no-check: it does not) and writes the .env; nothing is made"
+            _help_note "on this server. Name and user are the app's name unless given. --db-ssl-ca=<file>: Laravel on a"
+            _help_note "MySQL that wants TLS. On a server without a database server a terminal asks for all of it."
+            _help_cmd "cipi app create --sqlite"       "An app on SQLite: a file in ~/shared, kept across deploys"
+            _help_note "Laravel, Symfony, Laravel Rust, Laravel Go. What an app gets on a server without a database"
+            _help_note "server, when nobody is asked (the panel, a script). Later: cipi app env <app>."
             _help_cmd "cipi app create --wordpress"    "WordPress from Git, zero-downtime releases  ${DIM}[--docroot=web (Bedrock) | public (Radicle)] [--db=|--no-db] [--node-build=CMD]${NC}"
             _help_note "A database named after the app (MySQL/MariaDB), salts, WP_HOME: ~/shared/.env, which"
             _help_note "Cipi's wp-config.php reads (Bedrock and Radicle read it themselves). Uploads in ~/shared, kept across"
@@ -768,7 +798,7 @@ show_help_topic() {
             _help_cmd "cipi app suspend <app>"         "Take offline (503)"
             _help_cmd "cipi app unsuspend <app>"       "Bring back online"
             _help_h "Runtime"
-            _help_cmd "cipi app env <app>"             "Edit .env (nano)  ${DIM}[--show|--get=K|--set=K=V|--unset=K|--order=K1,K2,…] [--json]${NC}"
+            _help_cmd "cipi app env <app>"             "Edit .env (\$EDITOR, or nano)  ${DIM}[--show|--get=K|--set=K=V|--unset=K|--order=K1,K2,…] [--json]${NC}"
             _help_cmd "cipi app env <app> --raw"       "The .env as it is  ${DIM}(comments, blank lines, spaces) [--json]${NC}"
             _help_cmd "cipi app env <app> --stdin"     "Replace the .env with standard input, as it is  ${DIM}[--json]${NC}"
             _help_cmd "cipi app logs <app> [--type=T]" "Tail logs  ${DIM}all|app|nginx|php|worker|deploy — app is the app's own: laravel, symfony, wordpress, node, rust, go${NC}"
@@ -953,12 +983,18 @@ show_help_topic() {
             _help_cmd "cipi worker list <app>"         "List workers"
             _help_cmd "cipi worker remove <app> <queue>" "Remove worker"
             _help_cmd "cipi worker restart <app>"      "Restart workers"
+            _help_cmd "cipi worker redis …"            "The queues on Redis  ${DIM}enable|disable|status <app>${NC}"
             _help_cmd "cipi worker horizon …"          "Horizon  ${DIM}enable|disable|status <app>${NC}"
             echo ""
             _help_note "A deploy that finds laravel/horizon installed, QUEUE_CONNECTION=redis in the"
             _help_note ".env and no queue worker of its own turns Horizon on by itself. With workers"
             _help_note "already there, or another queue connection, it says what to do and changes"
             _help_note "nothing: the .env is never edited. cipi worker horizon disable keeps it off."
+            echo ""
+            _help_note "cipi worker redis enable moves the queues of a Laravel app from the database"
+            _help_note "to its Valkey and keeps its workers (queue:work), with no package to install:"
+            _help_note "QUEUE_CONNECTION in the .env, the cached config and every worker, now and each"
+            _help_note "time Cipi writes one again. disable goes back to the database."
             echo ""
             ;;
 
@@ -1076,7 +1112,8 @@ show_help_topic() {
             _help_cmd "cipi db pitr points <name>"     "From when it can be brought back, and its bases  ${DIM}· base [<name>]: take one now${NC}"
             _help_note "pitr never touches the database in use: the copy has a user of its own, and the replay runs as a user that can write the copy alone."
             _help_note "MariaDB is native (3306). Optional: cipi db install pgsql (5432)"
-            _help_note "A server installed with DATABASE=none has no database server: its apps read theirs elsewhere."
+            _help_note "A server installed with DATABASE=none has no database server: its apps keep their data in SQLite"
+            _help_note "or in a database elsewhere (cipi app create --sqlite, --db-host=). A new Laravel app has its cache on Redis there."
             _help_note "One here later: cipi db install mariadb (or mysql, after cipi db switch mysql; or pgsql)"
             _help_note "app create: --engine=mariadb|pgsql (default from cipi db default)"
             echo ""
@@ -1873,8 +1910,8 @@ show_help_topic() {
             _help_cmd "cipi aws storage <app> off"         "Back to the local disk; the bucket and its files stay"
             _help_cmd "cipi aws storage <app> sync --from=<dir>" "Copy a folder of ~/shared to the bucket  ${DIM}[--to=<prefix>]${NC}"
             _help_cmd "cipi aws storage <app> destroy --confirm=<app>" "Delete the bucket, only when it is empty"
-            _help_cmd "cipi aws database <app> on"         "Copy the app's database to RDS and use it there  ${DIM}[--dedicated] [--class=db.t4g.micro] [--storage=20] [--no-copy|--replace] [--force] [--no-wait]${NC}"
-            _help_cmd "cipi aws database <app> off --yes"  "Back to the database on this server; the one on RDS stays"
+            _help_cmd "cipi aws database <app> on"         "Copy the app's database to RDS and use it there  ${DIM}[--dedicated] [--class=db.t4g.micro] [--storage=20] [--engine=mariadb|pgsql] [--no-copy|--replace] [--force] [--no-wait]${NC}"
+            _help_cmd "cipi aws database <app> off --yes"  "Back to the database it had before; the one on RDS stays"
             _help_cmd "cipi aws database <app> destroy --confirm=<app>" "Delete it on RDS, after a last dump (a dedicated instance: a final snapshot)"
             _help_cmd "cipi aws cache <app> on"            "Cache (and sessions) on ElastiCache Valkey  ${DIM}[--dedicated] [--class=cache.t4g.micro] [--sessions|--no-sessions] [--no-wait]${NC}"
             _help_cmd "cipi aws cache <app> off"           "Back to Valkey on this server"
@@ -1890,6 +1927,7 @@ show_help_topic() {
             _help_note "(cipi-<app>) limited to its identity, its bucket and its queues; the instance role answers root only."
             _help_note "RDS and ElastiCache: one instance per server, shared by the apps (a database, a user of their own),"
             _help_note "or --dedicated; the engine and version are the server's. They cost by the hour: sudo cipi aws instances."
+            _help_note "A server without a database server: the app starts with an empty database on RDS (MariaDB, or --engine=pgsql)."
             _help_note "ElastiCache and SQS: Laravel and Symfony. RDS: WordPress too."
             _help_note "From cipi.yml too: aws.mail, aws.storage, aws.database, aws.cache, aws.queues — sudo cipi yml plan <app>."
             _help_note "From the panel too, except destroy and uninstall: deleting stays at the server's shell."
@@ -2124,6 +2162,7 @@ main() {
         analytics|stats) _maybe_cmd_help analytics "$@"; require_root; source "${CIPI_LIB}/analytics.sh"; analytics_command "$@" ;;
         secscan)    _maybe_cmd_help secscan "$@";    require_root; source "${CIPI_LIB}/secscan.sh";     secscan_command "$@" ;;
         logs)       _maybe_cmd_help logs "$@";       require_root; source "${CIPI_LIB}/logforward.sh";  logs_command "$@" ;;
+        marketplace) _maybe_cmd_help marketplace "$@"; require_root; source "${CIPI_LIB}/marketplace.sh"; marketplace_command "$@" ;;
         wp|wordpress) _maybe_cmd_help wp "$@";       require_root; source "${CIPI_LIB}/wp.sh";          wp_command "$@" ;;
         docker)     _maybe_cmd_help docker "$@";     require_root; source "${CIPI_LIB}/docker.sh";      docker_command "$@" ;;
         mailer)     _maybe_cmd_help mailer "$@";     require_root; source "${CIPI_LIB}/mailer.sh";      mailer_command "$@" ;;

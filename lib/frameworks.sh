@@ -130,9 +130,11 @@ fw_make_shared_dirs() {   # <app> <framework> <docroot>
 _fw_secret() { generate_password 64; }
 
 # shared/.env of a WordPress app.
-#   <app> <url host> <env label> <docroot> <db name> <db password> [db port] [php] [branch]
+#   <app> <url host> <env label> <docroot> <db name> <db password> [db port] [php] [branch] [db user] [db host]
 fw_wordpress_env() {
     local app="$1" host="$2" env_label="$3" docroot="$4" db="$5" pass="$6" port="${7:-3306}" php="${8:-}" branch="${9:-}"
+    # A database elsewhere (lib/app-db.sh) has a user and a host of its own.
+    local db_user="${10:-$db}" db_host="${11:-127.0.0.1}"
     [[ -n "$port" ]] || port=3306
     local wp_env="$env_label" siteurl="https://${host}" k
     # WordPress knows four environment types; anything else is production to it.
@@ -148,9 +150,9 @@ WP_HOME=https://${host}
 WP_SITEURL=${siteurl}
 
 DB_NAME=${db}
-DB_USER=${db}
+DB_USER=${db_user}
 DB_PASSWORD=${pass}
-DB_HOST=127.0.0.1:${port}
+DB_HOST=${db_host}:${port}
 DB_PREFIX=wp_
 
 ENV
@@ -207,12 +209,14 @@ fw_db_server_version() {   # <mariadb|pgsql>
 # shared/.env of a Symfony app (.env.local in each release): what a Laravel
 # app's first .env has, under the names Symfony's own recipes read.
 #   <app> <url host> <env label> <engine> <db name> <db password> [php] [branch]
-#   [valkey port] [valkey password] [database server version]
+#   [valkey port] [valkey password] [database server version] [DATABASE_URL]
+# DATABASE_URL, given: SQLite or a database elsewhere (lib/app-db.sh).
 # Without a database (--no-db): no DATABASE_URL and no Messenger transport.
 # Without a Valkey on the server: no REDIS_* lines.
 fw_symfony_env() {
     local app="$1" host="$2" env_label="$3" engine="${4:-}" db="${5:-}" pass="${6:-}" php="${7:-}" branch="${8:-}"
-    local vport="${9:-}" vpass="${10:-}" sv="${11:-}" url="" q=""
+    local vport="${9:-}" vpass="${10:-}" sv="${11:-}" url="${12:-}" q="" made="The database made with the app"
+    [[ -z "$url" ]] || made="The app's database: $([[ "$url" == sqlite:* ]] && echo "SQLite, a file in ~/shared" || echo "not on this server")"
     [[ -n "$sv" ]] && q="serverVersion=${sv}&"
     if [[ -n "$db" ]]; then
         case "$engine" in
@@ -232,7 +236,7 @@ ENV
     if [[ -n "$url" ]]; then
         cat <<ENV
 
-# The database made with the app (doctrine/doctrine-bundle reads this).
+# ${made} (doctrine/doctrine-bundle reads this).
 DATABASE_URL="${url}"
 
 # Messenger: messages wait in that database — the doctrine transport, which

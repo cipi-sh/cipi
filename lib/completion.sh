@@ -55,8 +55,8 @@ _cipi_complete() {
         words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD
     fi
 
-    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf secscan optimizer balancer encryption traffic analytics logs wp docker mailer storage swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
-    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion all"
+    local commands="status server preview disk version self-update pending autoupdate reboot valkey service app use node rust go alias domains www redirect proxy auth basicauth deploy worker schedule health monitor metrics db search ssl php frankenphp package firewall ban crowdsec zt shield waf secscan optimizer balancer encryption traffic analytics logs marketplace wp docker mailer storage swap scan compliance audit backup ini yml nginx cache aws serverless api gui git sync ssh notification smtp reset credentials completion help"
+    local topics="app preview use node rust go domains www redirect proxy deploy worker schedule health monitor metrics db search service ssl php frankenphp package auth basicauth ssh firewall ban crowdsec zt shield scan compliance backup sync git ini yml nginx cache aws serverless api gui notification smtp reset credentials server updates valkey completion marketplace all"
 
     # skip a leading path/wrapper (e.g. `sudo cipi`, `/usr/local/bin/cipi`)
     local start=1 j
@@ -135,7 +135,7 @@ _cipi_complete() {
                 4) case "$w1" in
                        mail)    sub="--domain= --force --confirm=" ;;
                        storage) sub="--public= --force --from= --to= --confirm=" ;;
-                       database) sub="--dedicated --class= --storage= --no-copy --replace --force --no-wait --yes --confirm= --json" ;;
+                       database) sub="--dedicated --class= --storage= --engine= --no-copy --replace --force --no-wait --yes --confirm= --json" ;;
                        cache)   sub="--dedicated --class= --sessions --no-sessions --no-wait --confirm= --json" ;;
                        queues)  sub="--names= --confirm= --json" ;;
                    esac ;;
@@ -186,7 +186,7 @@ _cipi_complete() {
             case $pos in
                 1) sub="create list show status edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs sbom tinker artisan run deploy-config deploy-key reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
-                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --shared-dirs= --switch= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
+                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --sqlite --db-host= --db-port= --db-name= --db-user= --db-password= --db-password-stdin --db-ssl-ca= --db-no-check --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --shared-dirs= --switch= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
                        reverb) sub="enable disable status" ;;
                        webhook) sub="show auto rotate recreate" ;;
                        run)    sub="--commands $(_cipi_apps)" ;;
@@ -285,9 +285,9 @@ _cipi_complete() {
 
         worker)
             case $pos in
-                1) sub="add list remove restart horizon" ;;
-                2) case "$w1" in horizon) sub="enable disable status" ;; *) sub="$(_cipi_apps)" ;; esac ;;
-                3) case "$w1" in horizon) sub="$(_cipi_apps)" ;; esac ;;
+                1) sub="add list remove restart horizon redis" ;;
+                2) case "$w1" in horizon|redis) sub="enable disable status" ;; *) sub="$(_cipi_apps)" ;; esac ;;
+                3) case "$w1" in horizon|redis) sub="$(_cipi_apps)" ;; esac ;;
             esac ;;
 
         schedule)
@@ -588,6 +588,17 @@ _cipi_complete() {
                 *) sub="--preset=mailpit --preset=gotenberg --preset=rabbitmq --preset=mongodb --tag= --image= --port= --volume= --git= --branch= --path= --compose= --compose=staged --env= --memory= --cpus= --app= --command= --lines= --service= --username= --secrets --purge --yes --json" ;;
             esac ;;
 
+        marketplace)
+            case $pos in
+                1) sub="list show install password update --json" ;;
+                2) case "$prev" in
+                       show|install)    sub="boogle bookstack checkin flarum freescout grocy hackly indiestats jirafeau kanboard kimai matomo mediawiki moodle newsletter osticket phpservermon phpmyadmin phpmyfaq privatebin roundcube shlink snappymail snipeit tinyfilemanager wordpress" ;;
+                       password|update) sub="$(_cipi_apps)" ;;
+                       *)               sub="--json" ;;
+                   esac ;;
+                *) sub="--domain= --user= --admin-email= --admin-user= --admin-password-stdin --php= --engine= --sqlite --db-host= --db-name= --db-user= --db-password-stdin --imap-host= --smtp-host= --ssl --yes --json" ;;
+            esac ;;
+
         wp)
             case $pos in
                 1) sub="list $(_cipi_apps) --json" ;;
@@ -683,7 +694,7 @@ _cipi_complete() {
         cache)
             case $pos in
                 1) sub="list $(_cipi_apps) --json" ;;
-                2) sub="on off ttl size storage clear purge exclude cookies params warm object status --json" ;;
+                2) sub="on off ttl size storage clear purge exclude cookies params warm object store status --json" ;;
                 3) case "$w2" in
                        on)      sub="--ttl= --size= --storage= --exclude= --no-deploy-clear --deploy-clear" ;;
                        ttl)     sub="30s 5m 10m 1h 1d" ;;
@@ -693,6 +704,7 @@ _cipi_complete() {
                        cookies|params) sub="add remove set --json" ;;
                        warm) sub="on off now --max= --json" ;;
                        object)  sub="on off memory flush status --json" ;;
+                       store)   sub="redis file database status --json" ;;
                        status)  sub="--json" ;;
                    esac ;;
                 *) case "$w2" in

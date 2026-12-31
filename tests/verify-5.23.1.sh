@@ -329,7 +329,7 @@ ENG() {   # <pgsql installed: yes|no> <server default> <is_rust> [--engine value
 [[ "$(PG=yes DEF=mariadb RUST=true ENGINE=mariadb ENG)" == "mariadb" ]] && pass "--engine=mariadb is what it says" || fail "rust, --engine=mariadb"
 [[ "$(PG=yes DEF=mariadb RUST=false ENGINE= ENG)" == "mariadb" ]] && pass "an app of another type keeps the server's default" || fail "other type default"
 [[ "$(PG=no DEF=mariadb RUST=true ENGINE=pgsql ENG)" == *"PostgreSQL is not installed. Run: cipi db install pgsql"* ]] && pass "--engine=pgsql without PostgreSQL: refused, with the command that installs it" || fail "rust, pgsql missing: $(PG=no DEF=mariadb RUST=true ENGINE=pgsql ENG)"
-grep -q 'the database is $(db_engine_label "$db_new_engine"): the binary needs the ${NC}${CYAN}${rust_feat}${NC}${DIM} feature of laravel-rust' "${LIB}/app.sh" && grep -q "Laravel's skeleton names the PostgreSQL driver only" "${LIB}/app.sh" \
+grep -qF 'the database is $([[ "$APPDB_AT" == sqlite ]] && echo SQLite || db_engine_label "${db_new_engine:-$APPDB_ENGINE}"): the binary needs the ${NC}${CYAN}${rust_feat}${NC}${DIM} feature of laravel-rust' "${LIB}/app.sh" && grep -q "Laravel's skeleton names the PostgreSQL driver only" "${LIB}/app.sh" \
     && pass "the create summary on MariaDB: the feature the binary needs, and that the skeleton does not name it (what happens then: verify-5.23.3.sh)" || fail "create summary"
 
 echo "--- a deploy the Git host refused"

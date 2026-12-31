@@ -10,8 +10,8 @@
 #    client packages kept; apt simulated first; the default engine moves to
 #    the one that is left, or to none.
 #  - afterwards: `cipi db engines --json` says local:false, the service list
-#    (the monitor's) has no mariadb, a Laravel app is created without a
-#    database, `cipi db install` brings one back.
+#    (the monitor's) has no mariadb, a Laravel app is created on SQLite or on a
+#    database elsewhere, `cipi db install` brings one back.
 # apt, dpkg, systemctl and the database clients are stubs that keep state.
 # Run from repo root: bash tests/verify-db-uninstall.sh
 set -uo pipefail
@@ -293,8 +293,8 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 
 echo "--- a Laravel app on a server with no database server"
-grep -q 'db_local=false' "${LIB}/app.sh" && grep -q "is created without a database here" "${LIB}/app.sh" && ! grep -q 'error "No database engine installed"' "${LIB}/app.sh" \
-    && pass "cipi app create: no longer refused — created without one, DB_* in .env to point elsewhere" || fail "app create"
+grep -q 'app_db_ask || exit 1' "${LIB}/app.sh" && ! grep -q 'error "No database engine installed"' "${LIB}/app.sh" \
+    && pass "cipi app create: no longer refused — SQLite, or a database elsewhere (verify-no-database-server.sh)" || fail "app create"
 grep -q "No database server on this machine: '\${name}' cannot be made here" "${LIB}/app.sh" && pass "--db on such a server: said, with --no-db" || fail "app --db"
 
 echo ""; echo "=== ${PASS} passed, ${FAIL} failed ==="

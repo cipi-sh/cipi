@@ -279,9 +279,11 @@ if OLD=$(git -C "$ROOT" show f3027fe:setup.sh 2>/dev/null) && [[ -n "$OLD" ]]; t
     # Since 9322134 (cipi ssh port, 2026-12-18) systemd reads its units again
     # before the restart, for the socket's port: the one command added.
     diff <(sed "s#${RO}#R#g" "$RO/calls") <(sed "s#${RH}#R#g; /^systemctl daemon-reload$/d" "$RH/calls") >/dev/null && pass "…with the same commands in the same order (users, groups, passwords, sshd -t, the restart)" || fail "high calls differ: $(diff <(sed "s#${RO}#R#g" "$RO/calls") <(sed "s#${RH}#R#g; /^systemctl daemon-reload$/d" "$RH/calls") | head -6)"
-    cmp -s "$RO/etc/sudoers.d/cipi-sudo" "$RH/etc/sudoers.d/cipi-sudo" && cmp -s "$RO/home/cipi/.ssh/authorized_keys" "$RH/home/cipi/.ssh/authorized_keys" && cmp -s <(sed "s#${RO}##g" "$RO/usr/local/bin/cipi-ssh-keys") <(sed "s#${RH}##g" "$RH/usr/local/bin/cipi-ssh-keys") \
+    # Since 6.3.0 (cipi app env opens $EDITOR) sudo keeps EDITOR for cipi: the
+    # one word added to the file.
+    cmp -s "$RO/etc/sudoers.d/cipi-sudo" <(sed 's/^\(Defaults:cipi env_keep += "[A-Z_ ]*\) EDITOR"$/\1"/' "$RH/etc/sudoers.d/cipi-sudo") && cmp -s "$RO/home/cipi/.ssh/authorized_keys" "$RH/home/cipi/.ssh/authorized_keys" && cmp -s <(sed "s#${RO}##g" "$RO/usr/local/bin/cipi-ssh-keys") <(sed "s#${RH}##g" "$RH/usr/local/bin/cipi-ssh-keys") \
         && [[ "$(jq -c 'del(.root_password, .ssh_hardening)' "$RH/etc/cipi/server.json")" == "$(jq -c 'del(.root_password)' "$RO/etc/cipi/server.json")" ]] \
-        && pass "…the same sudoers file, keys and key helper; server.json the same but for the level now written in it" || fail "high files differ"
+        && pass "…the same sudoers file but for EDITOR, the same keys and key helper; server.json the same but for the level now written in it" || fail "high files differ"
     ssh_step "$OLD" "" "" "$K1"; RO="$R"; ssh_step "$NEW" "" "" "$K1"
     cmp -s "$RO/etc/ssh/sshd_config" "$R/etc/ssh/sshd_config" && [[ "$(jq -r .ssh_hardening "$R/etc/cipi/server.json")" == "high" ]] && pass "…and a level that was never set is high: the same file again" || fail "unset level differs"
 else

@@ -288,6 +288,11 @@ _ssl_installed() {
         declare -f _reverb_sync_env >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
         _reverb_sync_env "$app"
     fi
+    # A site of the marketplace that keeps its address in its own database.
+    if [[ -n "$(app_get "$app" marketplace)" && -f "${CIPI_LIB}/marketplace.sh" ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/marketplace.sh"; marketplace_https "$app" || true
+    fi
     log_action "SSL INSTALLED: $app ${how}"
     cipi_notify \
         "Cipi SSL installed${kind}: ${d} (${app}) on $(hostname)" \

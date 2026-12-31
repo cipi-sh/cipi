@@ -138,6 +138,53 @@ _sync_import_extra_shared() {   # <app> <archive dir of the app>
     return 0
 }
 
+# An app whose database is not one of the server's (lib/app-db.sh). SQLite: its
+# data goes with --with-db like any other database, as text — the file itself is
+# in shared/, which only --with-storage takes. Elsewhere: the address is in the
+# .env, and the data stays where it is.
+_sync_export_elsewhere() {   # <app> <archive dir of the app> <with db>
+    local app="$1" ad="$2" with_db="$3"
+    [[ "$with_db" == "true" ]] || return 0
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/app-db.sh"
+    if [[ "$(vault_read apps.json | jq -r --arg a "$app" '.[$a].aws.database.attached // false')" == "true" ]]; then
+        # Its security group lets in this server and no other.
+        warn "  Database: on Amazon RDS, which only this server reaches — it is not in the archive. Here: cipi db backup ${app}; there, once the app has a database: cipi db restore"
+        return 0
+    fi
+    if ! app_db_sqlite_file "$app" >/dev/null; then
+        info "  Database: not on this server ($(app_db_words "$app")) — its address goes with the .env"
+        return 0
+    fi
+    step "  Database dump (SQLite)..."
+    if app_db_sqlite_dump "$app" "${ad}/db.sqlite.gz"; then
+        success "  Database (SQLite, $(du -h "${ad}/db.sqlite.gz" | cut -f1))"
+    else
+        warn "  Database dump failed (skipping)"
+    fi
+}
+
+# The other end: the file the .env names, made new from the archive — or empty,
+# when there is none and the app has none yet.
+_sync_import_elsewhere() {   # <app> <archive dir of the app>
+    local app="$1" ad="$2" file
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/app-db.sh"
+    file=$(app_db_json "$app" | jq -r 'select(.at == "sqlite") | .file // empty')
+    if [[ -z "$file" ]]; then
+        info "Database: $(app_db_words "$app")"
+        return 0
+    fi
+    if [[ -f "${ad}/db.sqlite.gz" ]]; then
+        step "Restoring the SQLite database..."
+        if app_db_sqlite_restore "$app" "${ad}/db.sqlite.gz"; then success "Database data restored"; else warn "The SQLite database could not be restored: ${file}"; fi
+    elif ! app_db_sqlite_file "$app" >/dev/null && [[ "$file" == "/home/${app}/shared/"* && "$file" != *..* ]]; then
+        app_mkdir "$app" "$(dirname "$file")" || true
+        app_sh "$app" 'umask 027; : > "$1"' "$file" < /dev/null || true
+        warn "The archive has no data of its SQLite database (--with-db): '${app}' starts with an empty one"
+    fi
+}
+
 _sync_export_typed() {   # <app> <archive dir of the app> <kind> <with db> <with storage>
     local app="$1" ad="$2" kind="$3" with_db="$4" with_storage="$5" name eng d docroot sz
     name=$(vault_read apps.json | jq -r --arg a "$app" '.[$a].databases[0].name // empty')
@@ -227,9 +274,13 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
         step ".env..."
         # Read whole before it is written: the file that is read for this
         # server's lines is the one that is replaced.
-        local env_new=""
-        # shellcheck disable=SC2046
-        env_new=$(_sync_env_overlay "${ad}/env" "${home}/shared/.env" $(_sync_typed_env_keys "$kind"))
+        local env_new="" env_keys; env_keys=$(_sync_typed_env_keys "$kind")
+        # A new app whose database is not on the source server either: there is
+        # none here to put in its place, its .env has the right one.
+        [[ "$fresh" == "true" && -n "$(jq -r --arg a "$app" '.[$a].db_at // empty' "${dir}/config/apps.json")" ]] \
+            && env_keys=$(tr ' ' '\n' <<< "$env_keys" | { grep -vE '^(DB_|DATABASE_)' || true; })
+        # shellcheck disable=SC2086
+        env_new=$(_sync_env_overlay "${ad}/env" "${home}/shared/.env" $env_keys)
         if [[ -n "$env_new" ]] && printf '%s\n' "$env_new" | app_write "$app" "${home}/shared/.env" 640; then
             success ".env (from source, this server's database kept)"
         else
@@ -280,9 +331,11 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
     # this server. Reverb is turned on again by hand (its port is a local one).
     src=$(jq -c --arg a "$app" '.[$a]' "${dir}/config/apps.json")
     cur=$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')
-    merged=$(jq -n --argjson src "$src" --argjson cur "$cur" '
+    merged=$(jq -n --argjson src "$src" --argjson cur "$cur" --arg fresh "$fresh" '
         ["node_ports", "go_ssr_port", "valkey_port", "databases", "php", "created_at", "git_provider", "git_deploy_key_id", "git_webhook_id"] as $own
         | ($src + ($cur | with_entries(select(.key as $k | $own | index($k)))))
+        # Where the database is: of a new app the source says it, of one that is here this server.
+        | if $fresh == "true" then . elif ($cur | has("db_at")) then .db_at = $cur.db_at else del(.db_at) end
         | del(.reverb, .reverb_port, .reverb_prev_broadcast, .serverless)
         | if ($cur | has("go_ssr_port")) then . else del(.go_ssr_port) end
         | if ($cur | has("valkey_port")) then . else del(.valkey_port) end
@@ -297,6 +350,8 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
         fi
     fi
     app_save "$app" "$merged"
+    # SQLite's data, once .env and the shared files are the ones it will run with.
+    if [[ -n "$(app_get "$app" db_at)" ]]; then _sync_import_elsewhere "$app" "$ad"; fi
     # A Laravel Go app's SSR server has a port of its own, and the one it had
     # was the source's: a port of this server, and its address in .env.
     if [[ "$kind" == "go" && "$(jq -r '.go_ssr // false' <<< "$merged")" == "true" ]]; then
@@ -636,7 +691,9 @@ _sync_export() {
         fi
 
         # Database dump
-        if [[ "$with_db" == "true" ]] && [[ "$(app_get "$app" custom)" != "true" ]]; then
+        if [[ -n "$(app_get "$app" db_at)" ]]; then
+            _sync_export_elsewhere "$app" "$ad" "$with_db"
+        elif [[ "$with_db" == "true" ]] && [[ "$(app_get "$app" custom)" != "true" ]]; then
             step "  Database dump..."
             local eng; eng=$(app_get "$app" engine); [[ -z "$eng" ]] && eng="mariadb"
             eng=$(db_normalize_engine "$eng" 2>/dev/null || echo "mariadb")
@@ -791,7 +848,7 @@ _sync_list() {
     while IFS=$'\t' read -r a d p; do
         [[ -n "$a" ]] || continue
         has_db="—"; has_st="—"
-        [[ -f "${dir}/apps/${a}/db.sql.gz" ]] && has_db="${GREEN}yes${NC}"
+        [[ -f "${dir}/apps/${a}/db.sql.gz" || -f "${dir}/apps/${a}/db.sqlite.gz" ]] && has_db="${GREEN}yes${NC}"
         [[ -f "${dir}/apps/${a}/storage.tar.gz" ]] && has_st="${GREEN}yes${NC}"
         tbl_row "$a" "$d" "$p" "$has_db" "$has_st"
     done < <(jq -r 'to_entries[]|"\(.key)\t\(.value.domain)\t\(.value.php)"' "${dir}/config/apps.json" 2>/dev/null)
@@ -1146,26 +1203,30 @@ BASH
     _sync_git_credentials "$app" "$ad"
 
     # 4. Database
-    local eng db_pass db_conn db_port
+    local eng db_pass db_conn db_port src_db_at
+    src_db_at=$(jq -r --arg a "$app" '.[$a].db_at // empty' "${dir}/config/apps.json" 2>/dev/null || true)
     eng=$(jq -r --arg a "$app" '.[$a].engine // "mariadb"' "${dir}/config/apps.json" 2>/dev/null)
     [[ -f "${ad}/db.engine" ]] && eng=$(cat "${ad}/db.engine")
     eng=$(db_normalize_engine "$eng" 2>/dev/null || echo "mariadb")
-    if ! db_engine_is_installed "$eng"; then
+    if [[ -n "$src_db_at" ]]; then
+        : # SQLite, or a database elsewhere (lib/app-db.sh): none is made here
+    elif ! db_engine_is_installed "$eng"; then
         error "App '${app}' requires ${eng} but it is not installed. Run: cipi db install ${eng}"
         return 1
-    fi
-    step "Database ($(db_engine_label "$eng"))..."
-    db_pass=$(generate_password 40)
-    db_create_database "$eng" "$app" "$app" "$db_pass" || { error "Database create failed"; return 1; }
-    success "Database (new credentials, ${eng})"
+    else
+        step "Database ($(db_engine_label "$eng"))..."
+        db_pass=$(generate_password 40)
+        db_create_database "$eng" "$app" "$app" "$db_pass" || { error "Database create failed"; return 1; }
+        success "Database (new credentials, ${eng})"
 
-    # 5. DB dump
-    if [[ -f "${ad}/db.sql.gz" ]]; then
-        step "Restoring database..."
-        if db_restore_database "$eng" "$app" "${ad}/db.sql.gz"; then
-            success "Database data restored"
-        else
-            warn "Database restore had issues"
+        # 5. DB dump
+        if [[ -f "${ad}/db.sql.gz" ]]; then
+            step "Restoring database..."
+            if db_restore_database "$eng" "$app" "${ad}/db.sql.gz"; then
+                success "Database data restored"
+            else
+                warn "Database restore had issues"
+            fi
         fi
     fi
 
@@ -1175,17 +1236,19 @@ BASH
     db_port=$(db_engine_port "$eng")
     if [[ -f "${ad}/env" ]]; then
         cp "${ad}/env" "${home}/shared/.env"
-        sed -i "s|^DB_CONNECTION=.*|DB_CONNECTION=${db_conn}|" "${home}/shared/.env"
-        sed -i "s|^DB_PASSWORD=.*|DB_PASSWORD=${db_pass}|" "${home}/shared/.env"
-        sed -i "s|^DB_USERNAME=.*|DB_USERNAME=${app}|" "${home}/shared/.env"
-        sed -i "s|^DB_DATABASE=.*|DB_DATABASE=${app}|" "${home}/shared/.env"
-        sed -i "s|^DB_HOST=.*|DB_HOST=127.0.0.1|" "${home}/shared/.env"
-        if grep -q '^DB_PORT=' "${home}/shared/.env"; then
-            sed -i "s|^DB_PORT=.*|DB_PORT=${db_port}|" "${home}/shared/.env"
-        else
-            sed -i "/^DB_HOST=/a DB_PORT=${db_port}" "${home}/shared/.env"
+        if [[ -z "$src_db_at" ]]; then
+            sed -i "s|^DB_CONNECTION=.*|DB_CONNECTION=${db_conn}|" "${home}/shared/.env"
+            sed -i "s|^DB_PASSWORD=.*|DB_PASSWORD=${db_pass}|" "${home}/shared/.env"
+            sed -i "s|^DB_USERNAME=.*|DB_USERNAME=${app}|" "${home}/shared/.env"
+            sed -i "s|^DB_DATABASE=.*|DB_DATABASE=${app}|" "${home}/shared/.env"
+            sed -i "s|^DB_HOST=.*|DB_HOST=127.0.0.1|" "${home}/shared/.env"
+            if grep -q '^DB_PORT=' "${home}/shared/.env"; then
+                sed -i "s|^DB_PORT=.*|DB_PORT=${db_port}|" "${home}/shared/.env"
+            else
+                sed -i "/^DB_HOST=/a DB_PORT=${db_port}" "${home}/shared/.env"
+            fi
         fi
-        success ".env (restored, DB credentials updated)"
+        success ".env (restored$([[ -z "$src_db_at" ]] && echo ", DB credentials updated"))"
     else
         warn "No .env in archive"
     fi
@@ -1215,6 +1278,7 @@ BASH
     local app_json
     app_json=$(jq --arg a "$app" --arg e "$eng" '.[$a] + {engine: (.[$a].engine // $e)}' "${dir}/config/apps.json")
     app_save "$app" "$app_json"
+    if [[ -n "$src_db_at" ]]; then _sync_import_elsewhere "$app" "$ad"; fi
     # The webhook of cipi/agent reads the deploy branch from .env (5.7.2).
     if [[ "$(app_get "$app" runtime)" != "node" ]]; then
         app_env_set_deploy_branch "$app" "$branch"
@@ -1396,7 +1460,7 @@ _sync_update_app() {
         # (app_as in common.sh). And the values kept from it are data, never
         # part of a sed script: root pasted them into one, where a "|e" in a
         # DB_PASSWORD line of the app's .env ran a command as root.
-        local local_db_pass local_db_user local_db_name local_db_host local_db_port local_db_conn env_cur=""
+        local local_db_pass local_db_user local_db_name local_db_host local_db_port local_db_conn local_db_ca env_cur=""
         local local_redis_host local_redis_port local_redis_pass
         env_cur=$(app_read "$app" "${home}/shared/.env") || env_cur=""
         # Valkey is this server's too (5.9.0): the app's own instance, or
@@ -1413,18 +1477,22 @@ _sync_update_app() {
         local_db_host=$(grep -m1 '^DB_HOST=' <<< "$env_cur" | cut -d= -f2- || true)
         local_db_port=$(grep -m1 '^DB_PORT=' <<< "$env_cur" | cut -d= -f2- || true)
         local_db_conn=$(grep -m1 '^DB_CONNECTION=' <<< "$env_cur" | cut -d= -f2- || true)
+        local_db_ca=$(grep -m1 '^MYSQL_ATTR_SSL_CA=' <<< "$env_cur" | cut -d= -f2- || true)
         # The source's .env with the local DB credentials put back, in one write.
+        # A DB_* line the source has not (its app is on SQLite) is added.
         CIPI_KEEP_DB_PASSWORD="$local_db_pass" CIPI_KEEP_DB_USERNAME="$local_db_user" \
         CIPI_KEEP_DB_DATABASE="$local_db_name" CIPI_KEEP_DB_HOST="$local_db_host" \
         CIPI_KEEP_DB_PORT="$local_db_port" CIPI_KEEP_DB_CONNECTION="$local_db_conn" \
+        CIPI_KEEP_MYSQL_ATTR_SSL_CA="$local_db_ca" \
         CIPI_KEEP_REDIS_HOST="$local_redis_host" CIPI_KEEP_REDIS_PORT="$local_redis_port" \
         CIPI_KEEP_REDIS_PASSWORD="$local_redis_pass" \
         awk 'BEGIN {
-                 n = split("DB_PASSWORD DB_USERNAME DB_DATABASE DB_HOST DB_PORT DB_CONNECTION REDIS_HOST REDIS_PORT REDIS_PASSWORD", k, " ")
+                 n = split("DB_CONNECTION DB_HOST DB_PORT DB_DATABASE DB_USERNAME DB_PASSWORD MYSQL_ATTR_SSL_CA REDIS_HOST REDIS_PORT REDIS_PASSWORD", k, " ")
                  for (i = 1; i <= n; i++) if (ENVIRON["CIPI_KEEP_" k[i]] != "") keep[k[i]] = ENVIRON["CIPI_KEEP_" k[i]]
              }
              { i = index($0, "="); key = (i > 1 ? substr($0, 1, i - 1) : "")
-               if (key in keep) print key "=" keep[key]; else print }' "${ad}/env" \
+               if (key in keep) { print key "=" keep[key]; seen[key] = 1 } else print }
+             END { for (i = 1; i <= 7; i++) if (k[i] in keep && !(k[i] in seen)) print k[i] "=" keep[k[i]] }' "${ad}/env" \
             | app_write "$app" "${home}/shared/.env" 640
         laravel_app_env_single_log "$app" || true
         success ".env (synced, local DB and Valkey credentials preserved)"
@@ -1437,7 +1505,10 @@ _sync_update_app() {
     fi
 
     # 3. DB dump — drop and reimport (same engine as local app)
-    if [[ -f "${ad}/db.sql.gz" ]]; then
+    if [[ -n "$(app_get "$app" db_at)" ]]; then
+        _sync_import_elsewhere "$app" "$ad"
+        [[ ! -f "${ad}/db.sql.gz" ]] || warn "The archive has a dump of a database server's, and '${app}' has none here — not restored"
+    elif [[ -f "${ad}/db.sql.gz" ]]; then
         step "Database sync..."
         local eng; eng=$(app_get "$app" engine); [[ -z "$eng" ]] && eng="mariadb"
         [[ -f "${ad}/db.engine" ]] && eng=$(cat "${ad}/db.engine")
@@ -1499,7 +1570,9 @@ _sync_update_app() {
     fi
 
     # 6. Update apps.json (aliases, branch, repository, etc.)
-    local app_json; app_json=$(jq --arg a "$app" '.[$a]' "${dir}/config/apps.json")
+    # Where the database is, is this server's to say (lib/app-db.sh).
+    local app_json; app_json=$(jq --arg a "$app" --arg at "$(app_get "$app" db_at)" \
+        '.[$a] | if $at == "" then del(.db_at) else .db_at = $at end' "${dir}/config/apps.json")
     app_save "$app" "$app_json"
     # valkey_port came with the entry: what counts is the instance here.
     if [[ -f "${CIPI_LIB}/valkey.sh" ]]; then

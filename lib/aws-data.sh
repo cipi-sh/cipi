@@ -3,8 +3,8 @@
 # Cipi — AWS: RDS (database), ElastiCache (Valkey) and SQS (queues) for an app
 #
 #   cipi aws database <app> on [--dedicated] [--class=db.t4g.micro] [--storage=20]
-#                              [--no-copy|--replace] [--force] [--no-wait]
-#   cipi aws database <app> off --yes          back to the database on this server
+#                              [--no-copy|--replace] [--force] [--no-wait] [--engine=mariadb|pgsql]
+#   cipi aws database <app> off --yes          back to the database it had
 #   cipi aws database <app> [status] [--json]
 #   cipi aws database <app> destroy --confirm=<app>
 #   cipi aws cache <app> on [--dedicated] [--class=cache.t4g.micro] [--sessions|--no-sessions] [--no-wait]
@@ -28,7 +28,10 @@
 #     --dedicated gives an app an instance of its own.
 #   - The engine is the server's: the app's MariaDB (or MySQL) goes to RDS for
 #     MariaDB (or MySQL), its PostgreSQL to RDS for PostgreSQL, the same major
-#     version, so the copy is a dump and a restore.
+#     version, so the copy is a dump and a restore. On a server without a
+#     database server (lib/app-db.sh) there is nothing to copy: the app starts
+#     with an empty database on RDS, MariaDB unless --engine= says otherwise,
+#     of the version of the client that is here, which makes its dumps.
 #   - Everything lives in the server's VPC, in two private subnets of its own
 #     (RDS and ElastiCache ask for two zones), with a route table that has no
 #     way out and a security group that lets in this server and its Lambda
@@ -85,6 +88,8 @@ _awsd_libs() {
     declare -f _sls_instance >/dev/null 2>&1 || source "${CIPI_LIB}/serverless.sh"
     # shellcheck source=/dev/null
     declare -f db_dump_database >/dev/null 2>&1 || source "${CIPI_LIB}/db.sh"
+    # shellcheck source=/dev/null
+    declare -f app_db_json >/dev/null 2>&1 || source "${CIPI_LIB}/app-db.sh"
 }
 
 # aws … — like _aws_run, with what to do when the role may not do it.
@@ -339,9 +344,9 @@ _awsd_wait() {   # <what> <seconds> <command that prints the status> — 0 when 
 
 # mariadb | mysql | postgres for the app's database on this server, and its
 # version: what RDS must run for a dump to restore as it is.
-_awsd_db_engine() {   # <app> → "<rds engine>\t<local engine>"
-    local app="$1" e
-    e=$(db_lookup_engine_for_name "$app" 2>/dev/null) || e=$(db_get_default_engine 2>/dev/null || echo mariadb)
+_awsd_db_engine() {   # <app> [engine asked for] → "<rds engine>\t<local engine>"
+    local app="$1" e="${2:-}"
+    [[ -n "$e" ]] || e=$(db_lookup_engine_for_name "$app" 2>/dev/null) || e=$(db_get_default_engine 2>/dev/null || echo mariadb)
     case "$e" in
         pgsql) printf 'postgres\tpgsql\n' ;;
         *) if [[ "$(db_mysql_flavor)" == mysql ]]; then printf 'mysql\tmariadb\n'; else printf 'mariadb\tmariadb\n'; fi ;;
@@ -360,11 +365,44 @@ _awsd_local_version() {   # <local engine> → 11.4 | 8.0 | 16
     esac
 }
 
+# The version of the client on this server, where there is no server to ask:
+# it creates the app's database on RDS and dumps it, and pg_dump refuses a
+# server newer than itself. "mariadb from 11.4.5-MariaDB, client 15.2",
+# "mysql  Ver 8.4.3 for Linux", "pg_dump (PostgreSQL) 16.10".
+_awsd_client_version() {   # <local engine> → 11.4 | 8.4 | 16
+    case "$1" in
+        mariadb) "$(db_mysql_client)" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 | cut -d. -f1,2 ;;
+        pgsql)   { command -v psql >/dev/null 2>&1 && pg_dump --version 2>/dev/null; } | grep -oE '[0-9]+' | head -n1 ;;
+    esac || true
+}
+
+# Where the data of the app is now, for `on`:
+#   here       in the database with its name on this server: it is copied
+#   sqlite     in its SQLite file, and there is something in it
+#   external   in a database on another server
+#   none       nowhere: a new app, or an .env that names a database which is not here
+_awsd_db_source() {   # <app> <local engine>
+    local app="$1" at f
+    at=$(app_db_json "$app" | jq -r .at)
+    if [[ -z "$(app_get "$app" db_at)" || "$at" == local ]] && db_engine_is_installed "$2" && db_database_exists "$2" "$app"; then
+        echo here
+    elif [[ "$at" == sqlite ]]; then
+        f=$(app_db_sqlite_file "$app") && app_as "$app" test -s "$f" < /dev/null && { echo sqlite; return 0; }
+        echo none
+    elif [[ "$at" == external ]]; then echo external
+    else echo none; fi
+}
+
 # The newest version RDS has of that major (and minor, for MariaDB/MySQL).
-_awsd_rds_version() {   # <rds engine> <local version>
+# "older": without one, the newest below it.
+_awsd_rds_version() {   # <rds engine> <local version> [older]
     _awsd_run "Read the versions RDS has" rds describe-db-engine-versions --engine "$1" \
-        | jq -r --arg m "$2" '[.DBEngineVersions[].EngineVersion | select(. == $m or startswith($m + "."))]
-              | sort_by(split(".") | map(tonumber? // 0)) | last // empty'
+        | jq -r --arg m "$2" --arg o "${3:-}" 'def nums: split(".") | map(tonumber? // 0);
+              ($m | nums) as $v
+              | [.DBEngineVersions[].EngineVersion] | sort_by(nums)
+              | (map(select(. == $m or startswith($m + "."))) | last)
+                // (if $o == "older" then map(select((nums)[0:($v | length)] < $v)) | last else null end)
+                // empty'
 }
 
 _awsd_ca_ensure() {
@@ -382,8 +420,8 @@ _awsd_db_status() { _aws rds describe-db-instances --db-instance-identifier "$1"
 
 # The instance exists — created if not. 2 when it is not available yet and
 # --no-wait (or the wait ran out).
-_awsd_db_instance_ensure() {   # <id> <rds engine> <local version> <class> <storage> <shared> <app> <nowait>
-    local id="$1" eng="$2" lv="$3" class="$4" storage="$5" shared="$6" app="$7" nowait="$8"
+_awsd_db_instance_ensure() {   # <id> <rds engine> <local version> <class> <storage> <shared> <app> <nowait> [older]
+    local id="$1" eng="$2" lv="$3" class="$4" storage="$5" shared="$6" app="$7" nowait="$8" older="${9:-}"
     local cur ver pw sgrp out rc
     cur=$(_awsd_inst "$id")
     if [[ -z "$cur" ]] || ! _aws rds describe-db-instances --db-instance-identifier "$id" >/dev/null 2>&1; then
@@ -391,8 +429,12 @@ _awsd_db_instance_ensure() {   # <id> <rds engine> <local version> <class> <stor
             error "The RDS instance ${id} is gone — sudo cipi aws instances"
             return 1
         fi
-        ver=$(_awsd_rds_version "$eng" "$lv") || return 1
-        [[ -n "$ver" ]] || { error "RDS has no ${eng} ${lv} in $(_aws_region) — the server runs ${lv}: the copy needs the same version"; return 1; }
+        ver=$(_awsd_rds_version "$eng" "$lv" "$older") || return 1
+        if [[ -z "$ver" ]]; then
+            if [[ "$older" == older ]]; then error "RDS has no ${eng} up to ${lv}, the version of the client on this server, in $(_aws_region)"
+            else error "RDS has no ${eng} ${lv} in $(_aws_region) — the server runs ${lv}: the copy needs the same version"; fi
+            return 1
+        fi
         _awsd_net_ensure || return 1
         sgrp="cipi-$(_awsd_sid)"
         if ! _aws rds describe-db-subnet-groups --db-subnet-group-name "$sgrp" >/dev/null 2>&1; then
@@ -577,13 +619,23 @@ _awsd_refresh() {   # <app>
     return 0
 }
 
-_awsd_db_on() {   # <app> [--dedicated] [--class=] [--storage=] [--no-copy|--replace] [--force] [--no-wait]
+# What `off` goes back to, in words.
+_awsd_db_before() {   # <here|sqlite|external|none|"">
+    case "$1" in
+        sqlite)   echo "its SQLite database" ;;
+        external) echo "the database it had on another server" ;;
+        none)     echo "the .env it had, without a database that works" ;;
+        *)        echo "the database on this server" ;;
+    esac
+}
+
+_awsd_db_on() {   # <app> [--dedicated] [--class=] [--storage=] [--no-copy|--replace] [--force] [--no-wait] [--engine=]
     local app="$1"; shift
-    unset ARG_dedicated ARG_class ARG_storage ARG_no_copy ARG_replace ARG_force ARG_no_wait 2>/dev/null || true
+    unset ARG_dedicated ARG_class ARG_storage ARG_no_copy ARG_replace ARG_force ARG_no_wait ARG_engine 2>/dev/null || true
     parse_args "$@"
     _aws_need_installed; _awsd_need_app "$app" database
     local st cur ded class storage nowait copy=true replace="${ARG_replace:-false}" force="${ARG_force:-false}"
-    local eng leng lv id kind n u pw rc tables tmp shared down=false
+    local eng leng lv id kind n u pw rc tables tmp shared down=false asked="" from older="" was_at
     st=$(_aws_state "$app"); cur=$(jq -c '.database // {}' <<< "$st")
     kind=$(_awsd_kind "$app")
     [[ "${ARG_no_copy:-false}" == true ]] && copy=false
@@ -593,9 +645,23 @@ _awsd_db_on() {   # <app> [--dedicated] [--class=] [--storage=] [--no-copy|--rep
         success "'${app}' already uses its database on RDS ($(jq -r .instance <<< "$cur"))"
         return 0
     fi
-    IFS=$'\t' read -r eng leng < <(_awsd_db_engine "$app")
+    if [[ -n "${ARG_engine:-}" ]]; then
+        asked=$(db_normalize_engine "$ARG_engine") || { error "Invalid engine. Use: mariadb or pgsql"; exit 1; }
+    fi
     id=$(jq -r '.instance // empty' <<< "$cur")
     if [[ -n "$id" ]]; then
+        # On RDS before: what it is there is what it stays.
+        [[ -n "$asked" ]] || asked=$([[ "$(jq -r '.engine // ""' <<< "$cur")" == postgres ]] && echo pgsql || echo mariadb)
+    fi
+    IFS=$'\t' read -r eng leng < <(_awsd_db_engine "$app" "$asked")
+    if [[ "$kind" == wordpress && "$leng" != mariadb ]]; then
+        error "WordPress runs on MySQL or MariaDB only"; exit 1
+    fi
+    if [[ -n "$id" ]]; then
+        if [[ "$(jq -r '.engine // ""' <<< "$cur")" != "$eng" ]]; then
+            error "'${app}' has a $(jq -r .engine <<< "$cur") database on ${id} — sudo cipi aws database ${app} destroy --confirm=${app} first to change it"
+            exit 1
+        fi
         ded=$([[ "$(_awsd_inst "$id" | jq -r 'if .shared == false then false else true end')" == false ]] && echo true || echo false)
         if [[ -n "${ARG_dedicated:-}" && "${ARG_dedicated}" != "$ded" ]]; then
             error "'${app}' has its database on ${id} — sudo cipi aws database ${app} destroy --confirm=${app} first to move it"
@@ -609,19 +675,43 @@ _awsd_db_on() {   # <app> [--dedicated] [--class=] [--storage=] [--no-copy|--rep
     _awsd_db_class_ok "$class" || { error "Invalid instance class '${class}' — like db.t4g.micro, db.t4g.small, db.m7g.large"; exit 1; }
     [[ "$storage" =~ ^[0-9]+$ ]] && (( storage >= 20 && storage <= 6000 )) || { error "--storage is in GB, 20 to 6000"; exit 1; }
 
-    # The data that moves: the app's database on this server.
+    # The data that moves: the app's database on this server. One in SQLite or
+    # on another server is not turned into a dump for RDS: said, never left
+    # behind in silence.
+    from=$(_awsd_db_source "$app" "$leng")
     if [[ "$copy" == true ]]; then
-        if ! db_database_exists "$leng" "$app"; then
-            error "'${app}' has no database named ${app} on this server ($(db_engine_label "$leng")) to copy — --no-copy starts with an empty one"
-            exit 1
-        fi
-        if [[ "$kind" != laravel && "$force" != true ]]; then
+        case "$from" in
+            sqlite)
+                error "'${app}' has its data in $(app_db_words "$app"), which is not copied to RDS: --no-copy starts with an empty database there, and the file stays as it is"
+                exit 1 ;;
+            external)
+                error "The data of '${app}' is not on this server: $(app_db_words "$app"). --no-copy starts with an empty database on RDS; the copy from there is yours to make (mysqldump, pg_dump)"
+                exit 1 ;;
+            none)
+                if db_engine_is_installed "$leng"; then
+                    error "'${app}' has no database named ${app} on this server ($(db_engine_label "$leng")) to copy — --no-copy starts with an empty one"
+                    exit 1
+                fi
+                info "'${app}' has no data yet, and this server no $(db_engine_label "$leng"): it starts with an empty database on RDS"
+                copy=false ;;
+        esac
+        if [[ "$copy" == true && "$kind" != laravel && "$force" != true ]]; then
             error "'${app}' is a ${kind} app: Cipi cannot put it in maintenance, so what it writes during the copy would stay behind — run it when the site is quiet, with --force (or --no-copy)"
             exit 1
         fi
     fi
-    lv=$(_awsd_local_version "$leng")
-    [[ -n "$lv" ]] || { error "Could not read the version of $(db_engine_label "$leng") on this server"; exit 1; }
+    if db_engine_is_installed "$leng"; then
+        # Its database here has another name (cipi db link): `off` goes back to it.
+        [[ "$from" != none ]] || from=here
+        lv=$(_awsd_local_version "$leng")
+        [[ -n "$lv" ]] || { error "Could not read the version of $(db_engine_label "$leng") on this server"; exit 1; }
+    else
+        older=older; lv=$(_awsd_client_version "$leng")
+        if [[ -z "$lv" ]]; then
+            error "The $(db_engine_label "$leng") client is not on this server, and Cipi makes the database on RDS with it: sudo apt-get install -y $([[ "$leng" == pgsql ]] && echo postgresql-client || echo mariadb-client)"
+            exit 1
+        fi
+    fi
     _awsd_ca_ensure || exit 1
 
     if [[ -z "$id" ]]; then
@@ -642,7 +732,7 @@ _awsd_db_on() {   # <app> [--dedicated] [--class=] [--storage=] [--no-copy|--rep
             attached: false, pending: true})' \
         --arg i "$id" --arg e "$eng" --arg n "$n" --arg u "$u" --arg p "$pw" || exit 1
 
-    rc=0; _awsd_db_instance_ensure "$id" "$eng" "$lv" "$class" "$storage" "$shared" "$app" "$nowait" || rc=$?
+    rc=0; _awsd_db_instance_ensure "$id" "$eng" "$lv" "$class" "$storage" "$shared" "$app" "$nowait" "$older" || rc=$?
     if (( rc == 2 )); then
         info "The RDS instance ${id} is being created — sudo cipi aws database ${app} on finishes the move once it is available"
         return 0
@@ -672,18 +762,32 @@ _awsd_db_on() {   # <app> [--dedicated] [--class=] [--storage=] [--no-copy|--rep
         fi
         rm -rf "$tmp"
     fi
-    _aws_state_update "$app" '.database.attached = true | .database.pending = false | .database.since = $t | .database.copied = ($c == "true")' \
-        --arg t "$(_awsd_now)" --arg c "$copy" || { [[ "$down" != true ]] || _awsd_up "$app"; exit 1; }
+    was_at=$(app_get "$app" db_at)
+    _aws_state_update "$app" '.database.attached = true | .database.pending = false | .database.since = $t | .database.copied = ($c == "true")
+            | .database.before = {from: $f, db_at: $w}' \
+        --arg t "$(_awsd_now)" --arg c "$copy" --arg f "$from" --arg w "$was_at" || { [[ "$down" != true ]] || _awsd_up "$app"; exit 1; }
     if ! _aws_wire "$app" true; then
         _aws_state_update "$app" '.database.attached = false' || true
         [[ "$down" != true ]] || _awsd_up "$app"
         exit 1
     fi
+    # Its data was not on this server, and is not now (lib/app-db.sh).
+    [[ "$from" == here ]] || app_set "$app" db_at external
     _awsd_refresh "$app"
     [[ "$down" != true ]] || _awsd_up "$app"
     log_action "AWS DATABASE ON: ${app} instance=${id} copy=${copy}"
     success "'${app}' uses its database on RDS: ${id} ($(_awsd_inst "$id" | jq -r .endpoint))"
-    echo -e "  ${DIM}The database on this server stays as it was; sudo cipi aws database ${app} off --yes goes back to it${NC}"
+    if [[ "$from" == here ]]; then
+        echo -e "  ${DIM}The database on this server stays as it was; sudo cipi aws database ${app} off --yes goes back to it${NC}"
+        return 0
+    fi
+    if [[ "$(_awsd_db_tables "$id" "$n" "$u" "$pw" 2>/dev/null || echo "?")" == 0 ]]; then
+        case "$kind" in
+            wordpress) echo -e "  It is empty: open the site to install WordPress, or import a dump: ${CYAN}sudo cipi db restore ${app} <file.sql.gz>${NC}" ;;
+            *)         echo -e "  It is empty: ${CYAN}sudo cipi deploy ${app}${NC} runs the migrations, or import a dump: ${CYAN}sudo cipi db restore ${app} <file.sql.gz>${NC}" ;;
+        esac
+    fi
+    [[ "$from" == none ]] || echo -e "  ${DIM}What it had stays as it was; sudo cipi aws database ${app} off --yes goes back to $(_awsd_db_before "$from")${NC}"
 }
 
 _awsd_db_off() {   # <app> --yes
@@ -701,15 +805,26 @@ _awsd_db_off() {   # <app> --yes
         fi
         return 0
     fi
+    local from was_at leng
+    from=$(jq -r '.database.before.from // "here"' <<< "$st"); was_at=$(jq -r '.database.before.db_at // ""' <<< "$st")
+    leng=$([[ "$(jq -r '.database.engine // ""' <<< "$st")" == postgres ]] && echo pgsql || echo mariadb)
+    # The server it was copied from may be gone since (cipi db uninstall).
+    if [[ "$from" == here ]] && ! db_engine_is_installed "$leng"; then
+        error "'${app}' has no database to go back to: there is no $(db_engine_label "$leng") on this server any more. One here: sudo cipi db install ${leng}; another one: sudo cipi app env ${app}"
+        exit 1
+    fi
     if [[ "${ARG_yes:-false}" != true ]]; then
-        error "'${app}' goes back to the database on this server, as it was on $(jq -r '.database.since // "?"' <<< "$st"): what it wrote on RDS since then stays on RDS only. Add --yes"
+        error "'${app}' goes back to $(_awsd_db_before "$from"), as it was on $(jq -r '.database.since // "?"' <<< "$st"): what it wrote on RDS since then stays on RDS only. Add --yes"
         exit 1
     fi
     _aws_state_update "$app" '.database.attached = false' || exit 1
     _aws_wire "$app" true || exit 1
+    if [[ "$from" != here ]]; then
+        if [[ -n "$was_at" ]]; then app_set "$app" db_at "$was_at"; else app_unset "$app" db_at; fi
+    fi
     _awsd_refresh "$app"
     log_action "AWS DATABASE OFF: ${app}"
-    success "'${app}' is back on the database of this server — its database on RDS ($(jq -r .database.instance <<< "$st")) is kept"
+    success "'${app}' is back on $(_awsd_db_before "$from") — its database on RDS ($(jq -r .database.instance <<< "$st")) is kept"
 }
 
 _awsd_db_show() {   # <app>
@@ -995,17 +1110,19 @@ _awsd_q_ensure() {   # <app> <queue>
 }
 
 # Laravel's workers (Supervisor, queue:work) read the queue they serve from
-# SQS when it is there, from the database otherwise.
+# SQS when it is there; otherwise from Redis when the app's queues are on it
+# (cipi worker redis), from the database when they are not.
 _awsd_workers_sync() {   # <app>
-    local app="$1" conf names
+    local app="$1" conf names base=database
     [[ "$(_awsd_kind "$app")" == laravel ]] || return 0
     conf="${AWSD_SUPERVISOR}/${app}.conf"
     [[ -f "$conf" ]] || return 0
     names=$(_awsd_q_names "$(_aws_state "$app")")
-    AWSD_APP="$app" AWSD_Q=",${names}," perl -0777 -i -pe '
-        my $app = $ENV{AWSD_APP}; my $q = $ENV{AWSD_Q};
-        s{(\[program:\Q$app\E-worker-([^\]\n]+)\][^\[]*?artisan queue:work )(database|sqs)\b}{
-            $1 . (index($q, ",$2,") >= 0 ? "sqs" : "database")
+    [[ "$(app_get "$app" queue_redis)" == true ]] && base=redis
+    AWSD_APP="$app" AWSD_Q=",${names}," AWSD_BASE="$base" perl -0777 -i -pe '
+        my $app = $ENV{AWSD_APP}; my $q = $ENV{AWSD_Q}; my $base = $ENV{AWSD_BASE};
+        s{(\[program:\Q$app\E-worker-([^\]\n]+)\][^\[]*?artisan queue:work )(database|sqs|redis)\b}{
+            $1 . (index($q, ",$2,") >= 0 ? "sqs" : $base)
         }ge' "$conf" || return 1
     if command -v supervisorctl >/dev/null 2>&1; then reload_supervisor >/dev/null 2>&1 || warn "Supervisor did not reload: cipi worker restart ${app}"; fi
     return 0
@@ -1146,7 +1263,9 @@ _awsd_env_lines() {   # <app> <target> <key id> <secret>
             laravel)
                 if [[ "$eng" == postgres ]]; then conn=pgsql; else
                     cur=$(_env_read_key "$file" DB_CONNECTION 2>/dev/null || true)
-                    case "$cur" in mysql|mariadb) conn="$cur" ;; *) conn=$([[ "$eng" == mariadb ]] && echo mariadb || echo mysql) ;; esac
+                    # From SQLite or PostgreSQL: mysql, as cipi app create writes it.
+                    # Laravel has a connection named mariadb only from 11 on.
+                    case "$cur" in mysql|mariadb) conn="$cur" ;; *) conn=mysql ;; esac
                 fi
                 printf '%s\n' "DB_CONNECTION=${conn}" "DB_HOST=${host}" "DB_PORT=${port}" "DB_DATABASE=${n}" "DB_USERNAME=${u}" "DB_PASSWORD=${pw}"
                 if [[ "$eng" == postgres ]]; then echo "DB_SSLMODE=require"; else echo "MYSQL_ATTR_SSL_CA=${AWSD_CA_FILE}"; fi
@@ -1283,7 +1402,7 @@ _awsd_instances_cmd() {   # [--json] | destroy <id> --confirm=<id>
 
 _awsd_db_cmd() {   # <app> [on|off|status|destroy] …
     local app="${1:-}" sub="${2:-status}"
-    [[ -n "$app" ]] || { error "Usage: sudo cipi aws database <app> on [--dedicated] [--class=] [--no-copy|--replace] | off --yes | status | destroy --confirm=<app>"; exit 1; }
+    [[ -n "$app" ]] || { error "Usage: sudo cipi aws database <app> on [--dedicated] [--class=] [--engine=] [--no-copy|--replace] | off --yes | status | destroy --confirm=<app>"; exit 1; }
     shift; [[ $# -gt 0 ]] && shift
     case "$sub" in
         on)      _awsd_db_on "$app" "$@" ;;
@@ -1355,7 +1474,7 @@ _awsd_cache_json() {   # <app>
 # Actions: "aws-database|on:<dedicated>,<class>|…", "aws-cache|on:<dedicated>,<class>,<sessions>|…",
 # "aws-cache|off:|…", "aws-queues|on:<a,b>|…", "aws-queues|off:|…".
 _awsd_yml_plan() {   # <app> <aws json> <auto: true|false>
-    local app="$1" want="$2" auto="$3" st kind w ded class sess cur names cn
+    local app="$1" want="$2" auto="$3" st kind w ded class sess cur names cn from="" leng=""
     st=$(_aws_state "$app")
     kind=$(_awsd_kind "$app" 2>/dev/null || echo "")
 
@@ -1365,10 +1484,15 @@ _awsd_yml_plan() {   # <app> <aws json> <auto: true|false>
             _YML_BLOCKERS+=("aws.database: '${app}' is a $(app_kind "$app") app — RDS is wired into Laravel, Symfony and WordPress apps")
         elif [[ "$(jq -r '.database.attached // false' <<< "$st")" != true ]]; then
             cur=$(jq -r '.database.instance // empty' <<< "$st")
+            IFS=$'\t' read -r _ leng < <(_awsd_db_engine "$app"); from=$(_awsd_db_source "$app" "$leng")
             if [[ -n "$cur" && "$(_awsd_inst "$cur" | jq -r 'if .shared == false then false else true end')" == "$ded" ]]; then
                 _YML_BLOCKERS+=("aws.database: '${app}' has its database on ${cur} ($([[ "$ded" == true ]] && echo shared || echo dedicated)) — sudo cipi aws database ${app} destroy --confirm=${app} first")
             elif [[ "$auto" == true ]]; then
                 _YML_BLOCKERS+=("aws.database: moving the database of '${app}' to RDS puts it in maintenance during the copy — run it yourself: sudo cipi yml apply ${app}, or sudo cipi aws database ${app} on")
+            elif [[ "$from" == sqlite || "$from" == external ]]; then
+                _YML_BLOCKERS+=("aws.database: the data of '${app}' is not in a database of this server, and is not copied to RDS — start with an empty one there yourself: sudo cipi aws database ${app} on --no-copy")
+            elif [[ "$from" == none ]] && ! db_engine_is_installed "$leng"; then
+                _YML_ACTIONS+=("aws-database|on:${ded},${class}|AWS RDS: an empty database for '${app}' on $([[ "$ded" == true ]] && echo "an instance of its own" || echo "the server's shared instance") — fixed monthly cost")
             elif [[ "$kind" != laravel && -z "$cur" ]]; then
                 _YML_BLOCKERS+=("aws.database: '${app}' is a ${kind} app and has no maintenance mode — move it yourself when the site is quiet: sudo cipi aws database ${app} on --force")
             else

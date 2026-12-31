@@ -11,6 +11,9 @@
 #    a second on refuses to copy over data without --replace; backups and
 #    restores of that database go to RDS;
 #  - PostgreSQL (its own shared instance) and WordPress (DB_HOST host:port);
+#  - a server without a database server: an empty database on RDS, data in
+#    SQLite or elsewhere never left behind without --no-copy, its backups and
+#    its snapshot from RDS, and off back to what the app had;
 #  - cache on (shared: a user that reaches its prefix only; dedicated: all),
 #    --no-wait then the same command again; sessions;
 #  - queues on: refused without the boundary statement; queues with their
@@ -20,7 +23,8 @@
 #  - destroy: refused while in use; last dump; instances destroy with a
 #    final snapshot; uninstall tears the network down.
 # Needs root, useradd, sudo, jq, perl, python3, openssl, curl — a throwaway
-# container: it creates five users (dlar dsym dwp dpg dcus) and removes them.
+# container: it creates eight users (dlar dsym dwp dpg dcus dlite dnew dfar)
+# and removes them.
 # Run from repo root: bash tests/verify-aws-data-flow.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,7 +36,7 @@ PASS=0; FAIL=0
 pass() { echo "  OK: $*"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $*" >&2; FAIL=$((FAIL + 1)); }
 TMP=$(cd "$(mktemp -d)" && pwd -P) && [[ -n "$TMP" && -d "$TMP" ]] || exit 1
-USERS=(dlar dsym dwp dpg dcus)
+USERS=(dlar dsym dwp dpg dcus dlite dnew dfar)
 CREATED=()   # only the users this run made are removed
 cleanup() {
     local u
@@ -59,6 +63,8 @@ cat > "${TMP}/bin/mariadb" <<'PY'
 import json, os, sys
 d = os.environ["DBSTUB"]
 args = sys.argv[1:]
+if "--version" in args:
+    print("mariadb from 11.4.7-MariaDB, client 15.2 for debian-linux-gnu (x86_64)"); sys.exit(0)
 conf = {}
 for a in args:
     if a.startswith("--defaults-extra-file="):
@@ -140,6 +146,7 @@ PY
 chmod 755 "${TMP}/bin/psql"
 cat > "${TMP}/bin/pg_dump" <<'SH'
 #!/bin/bash
+[[ "$1" != --version ]] || { echo "pg_dump (PostgreSQL) 17.2 (Ubuntu 17.2-1)"; exit 0; }
 echo "{\"prog\":\"pg_dump\",\"args\":\"$*\"}" >> "${DBSTUB}/calls.log"
 printf -- '-- pg dump of %s\nCREATE TABLE users (id int);\n' "${!#}"
 SH
@@ -161,7 +168,9 @@ openssl rand -hex 32 > "${CIPI_CONFIG}/.vault_key"; chmod 600 "${CIPI_CONFIG}/.v
 source "${CIPI_LIB}/aws.sh"
 _awsd_libs
 hostname() { echo testhost; }
-db_database_exists() { [[ "$2" != nodb ]]; }
+NOSERVER=false   # true: a server without a database server
+db_engine_is_installed() { [[ "$NOSERVER" == false ]]; }
+db_database_exists() { [[ "$NOSERVER" == false && "$2" != nodb ]]; }
 MAINT="${TMP}/maintenance.log"
 _awsd_down() { echo "down $1" >> "$MAINT"; }
 _awsd_up()   { echo "up $1" >> "$MAINT"; }
@@ -326,6 +335,47 @@ fake ".sgs[\"$SG\"].ingress | map(.[0].FromPort) | sort" | grep -q 5432 && pass 
 run _awsd_db_cmd dwp on --force && grep -qx "DB_HOST=${DB}.abc123.eu-south-1.rds.amazonaws.com:3306" /home/dwp/shared/.env \
     && grep -qx 'DB_NAME=dwp' /home/dwp/shared/.env && ! grep -q MYSQL_ATTR /home/dwp/shared/.env \
     && pass "WordPress: DB_HOST host:port on the shared instance" || fail "wp: $(cat "${TMP}/out"; cat /home/dwp/shared/.env)"
+
+echo "--- a server without a database server"
+NOSERVER=true
+vault_read apps.json | jq '. + {
+  dlite: {domain: "lite.example.com", php: "8.4", engine: "mariadb", user: "dlite", db_at: "sqlite"},
+  dnew:  {domain: "new.example.com",  php: "8.4", custom: "true", framework: "wordpress", docroot: "", user: "dnew"},
+  dfar:  {domain: "far.example.com",  php: "8.4", engine: "pgsql", user: "dfar", db_at: "external"}}' > "${TMP}/apps.new" && vault_write apps.json < "${TMP}/apps.new"
+mkdir -p /home/dlite/shared/storage; : > /home/dlite/shared/storage/database.sqlite; chown -R dlite:dlite /home/dlite/shared
+printf 'DB_CONNECTION=sqlite\nDB_DATABASE=/home/dlite/shared/storage/database.sqlite\nCACHE_STORE=redis\n' | put_env dlite
+printf 'WP_ENV=production\nDB_PREFIX=wp_\n' | put_env dnew
+printf 'DB_CONNECTION=pgsql\nDB_HOST=pg.example.com\nDB_PORT=5432\nDB_DATABASE=main\nDB_USERNAME=u\nDB_PASSWORD=hush1234\n' | put_env dfar
+LE=/home/dlite/shared/.env
+: > "$MAINT"; : > "${DBSTUB}/calls.log"
+run _awsd_db_cmd dlite on && grep -q "has no data yet, and this server no" "${TMP}/out" && grep -qx "DB_HOST=${DB}.abc123.eu-south-1.rds.amazonaws.com" "$LE" && grep -qx 'DB_CONNECTION=mysql' "$LE" && grep -qx 'DB_DATABASE=dlite' "$LE" \
+    && pass "a new app on SQLite: an empty database on RDS, in its .env" || fail "dlite on: $(cat "${TMP}/out" "$LE")"
+[[ ! -s "$MAINT" ]] && [[ -z "$(sqlog 'select(.prog == "mysqldump")')" ]] && grep -q "sudo cipi deploy dlite" "${TMP}/out" && pass "nothing copied, no maintenance; the next step is said" || fail "dlite copy: $(cat "${TMP}/out" "${DBSTUB}/calls.log")"
+[[ "$(st -r '.dlite.db_at')" == external && "$(st -r '.dlite.aws.database.before.from')" == none && "$(st -r '.dlite.aws.database.before.db_at')" == sqlite ]] && pass "its entry says the data is not here" || fail "dlite entry: $(st -c .dlite)"
+[[ "$(_db_rds_only | sort | tr '\t\n' '/ ')" == *"mariadb/dlite "* ]] && NOSERVER=false && [[ -z "$(_db_rds_only)" ]] && NOSERVER=true && pass "a backup takes it although no engine here lists it; with a database here of that name, once" || fail "rds only: $(_db_rds_only)"
+( source "${CIPI_LIB}/backup.sh"; _bk_profile_list_field() { [[ "$2" == databases ]] && echo '*'; return 0; }; _bk_select_databases all ) > "${TMP}/sel" 2>&1; grep -qx $'mariadb\tdlite' "${TMP}/sel" && ! grep -q $'sqlite\tdlite' "${TMP}/sel" && pass "a backup profile: from RDS, not the SQLite file it left" || fail "profile: $(cat "${TMP}/sel")"
+run _db_backup dlite && f=$(ls "${CIPI_LOG}"/backups/mariadb_dlite_*.sql.gz 2>/dev/null) && grep -q "from ${DB}" <<< "$(gzip -dc "$f")" && pass "cipi db backup: a dump from RDS" || fail "db backup: $(cat "${TMP}/out")"
+run _db_restore dlite "$f" --force && grep -q "CREATE TABLE" "${DBSTUB}/restored-${DB}-dlite.sql" && pass "cipi db restore: into RDS" || fail "db restore: $(cat "${TMP}/out")"
+( source "${CIPI_LIB}/deploy.sh"; ARG_snapshot=true; _deploy_predeploy_snapshot dlite && echo "snap=${CIPI_PREDEPLOY_SNAPSHOT}" ) > "${TMP}/out" 2>&1; f=$(sed -n 's/^snap=//p' "${TMP}/out")
+[[ "$f" == */mariadb_dlite_predeploy_*.sql.gz ]] && grep -q "from ${DB}" <<< "$(gzip -dc "$f")" && pass "the pre-deploy snapshot: from RDS" || fail "snapshot: $(cat "${TMP}/out")"
+run _awsd_db_cmd dlite off && fail "off without --yes" || { grep -q "goes back to the .env it had" "${TMP}/out" && pass "off says what it goes back to" || fail "dlite off: $(cat "${TMP}/out")"; }
+run _awsd_db_cmd dlite off --yes && cmp -s "$LE" "${TMP}/dlite.orig" && [[ "$(st -r '.dlite.db_at')" == sqlite ]] && pass "off: SQLite again, .env byte for byte, and its entry" || fail "dlite back: $(cat "${TMP}/out"; diff "${TMP}/dlite.orig" "$LE")"
+echo data > /home/dlite/shared/storage/database.sqlite; a=$(cat "$LE")
+run _awsd_db_cmd dlite on && fail "data in SQLite left behind" || { grep -q "has its data in SQLite" "${TMP}/out" && grep -q -- "--no-copy" "${TMP}/out" && [[ "$(cat "$LE")" == "$a" ]] && pass "data in SQLite: refused without --no-copy, nothing changed" || fail "sqlite data: $(cat "${TMP}/out")"; }
+run _awsd_db_cmd dlite on --no-copy && grep -q "goes back to its SQLite database" "${TMP}/out" && [[ "$(cat /home/dlite/shared/storage/database.sqlite)" == data ]] && pass "--no-copy: on RDS, the file as it was" || fail "sqlite no-copy: $(cat "${TMP}/out")"
+run _awsd_db_cmd dnew on && grep -qx "DB_HOST=${DB}.abc123.eu-south-1.rds.amazonaws.com:3306" /home/dnew/shared/.env && grep -q "install WordPress" "${TMP}/out" && pass "WordPress without a database: no --force to copy nothing" || fail "dnew: $(cat "${TMP}/out")"
+run _awsd_db_cmd dnew off --yes && cmp -s /home/dnew/shared/.env "${TMP}/dnew.orig" && [[ "$(st -r '.dnew.db_at // "none"')" == none ]] && pass "and back" || fail "dnew off: $(cat "${TMP}/out")"
+run _awsd_db_cmd dnew on --engine=pgsql && fail "WordPress on PostgreSQL" || { grep -q "MySQL or MariaDB only\|has a mariadb database" "${TMP}/out" && pass "WordPress: PostgreSQL refused" || fail "dnew pg: $(cat "${TMP}/out")"; }
+run _awsd_db_cmd dfar on && fail "a database elsewhere left behind" || { grep -q "main on pg.example.com:5432" "${TMP}/out" && ! grep -q hush1234 "${TMP}/out" && pass "a database elsewhere: refused without --no-copy, named without its password" || fail "dfar: $(cat "${TMP}/out")"; }
+run _awsd_db_cmd dfar on --no-copy --dedicated && grep -q '17.4' <<< "$(fake '.dbs[] | select(.tags["cipi:app"] == "dfar") | .version')" && grep -qx 'DB_CONNECTION=pgsql' /home/dfar/shared/.env && pass "PostgreSQL: the version of the client that is here" || fail "dfar no-copy: $(cat "${TMP}/out"; fake .dbs)"
+[[ "$(_awsd_rds_version postgres 18 older)" == 17.4 && "$(_awsd_rds_version mariadb 11.6 older)" == 11.4.5 && -z "$(_awsd_rds_version postgres 18)" && -z "$(_awsd_rds_version mariadb 9.1 older)" ]] && pass "no such version on RDS: the newest below it, only where nothing is copied" || fail "versions: $(_awsd_rds_version postgres 18 older) $(_awsd_rds_version mariadb 11.6 older)"
+( _awsd_client_version() { return 0; }; _awsd_db_cmd dnew on ) > "${TMP}/out" 2>&1 && fail "no client" || { grep -q "apt-get install -y mariadb-client" "${TMP}/out" && pass "no client here: said before anything is made" || fail "client: $(cat "${TMP}/out")"; }
+run _awsd_db_cmd dlar off --yes && fail "off to a database that is gone" || { grep -q "no database to go back to" "${TMP}/out" && grep -qx "DB_HOST=${DB}.abc123.eu-south-1.rds.amazonaws.com" "$L" && pass "copied from here, and the server uninstalled since: off is refused, the app stays on RDS" || fail "dlar off: $(cat "${TMP}/out")"; }
+yp() { _YML_ACTIONS=(); _YML_BLOCKERS=(); _awsd_yml_plan "$1" '{"database": {}}' false; printf 'A %s\n' "${_YML_ACTIONS[@]}"; printf 'B %s\n' "${_YML_BLOCKERS[@]}"; }
+run _awsd_db_cmd dfar off --yes; run _awsd_db_cmd dfar destroy --confirm=dfar
+grep -q '^A aws-database|on:false,db.t4g.micro|AWS RDS: an empty database' <<< "$(yp dnew)" && grep -q '^B aws.database: the data of .dfar. is not in a database of this server' <<< "$(yp dfar)" && pass "cipi.yml: an empty database is planned, data elsewhere blocks" || fail "yml: $(yp dnew; yp dfar)"
+for a in dlite dnew; do run _awsd_db_cmd "$a" off --yes; run _awsd_db_cmd "$a" destroy --confirm="$a" || fail "destroy ${a}: $(cat "${TMP}/out")"; done
+NOSERVER=false
 
 echo "--- cache on"
 run _awsd_cache_cmd dlar on --sessions && pass "cache on (shared, sessions)" || fail "cache on: $(cat "${TMP}/out")"

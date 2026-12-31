@@ -135,7 +135,7 @@ _cipi_complete() {
                 4) case "$w1" in
                        mail)    sub="--domain= --force --confirm=" ;;
                        storage) sub="--public= --force --from= --to= --confirm=" ;;
-                       database) sub="--dedicated --class= --storage= --no-copy --replace --force --no-wait --yes --confirm= --json" ;;
+                       database) sub="--dedicated --class= --storage= --engine= --no-copy --replace --force --no-wait --yes --confirm= --json" ;;
                        cache)   sub="--dedicated --class= --sessions --no-sessions --no-wait --confirm= --json" ;;
                        queues)  sub="--names= --confirm= --json" ;;
                    esac ;;
@@ -186,7 +186,7 @@ _cipi_complete() {
             case $pos in
                 1) sub="create list show status edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs sbom tinker artisan run deploy-config deploy-key reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
-                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --shared-dirs= --switch= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
+                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --sqlite --db-host= --db-port= --db-name= --db-user= --db-password= --db-password-stdin --db-ssl-ca= --db-no-check --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --shared-dirs= --switch= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
                        reverb) sub="enable disable status" ;;
                        webhook) sub="show auto rotate recreate" ;;
                        run)    sub="--commands $(_cipi_apps)" ;;

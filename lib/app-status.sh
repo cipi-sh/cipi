@@ -105,12 +105,24 @@ _as_db_size() {   # <engine> <name>
 
 _as_databases() {   # <app> <kind>
     local app="$1" kind="$2" list engine name bytes tables out=""
+    # SQLite, or a database elsewhere (lib/app-db.sh): what its .env says. The
+    # size of the file; of one elsewhere, nothing is asked.
+    if [[ -n "$(app_get "$app" db_at 2>/dev/null || true)" ]]; then
+        local j f b=null
+        declare -f app_db_json >/dev/null 2>&1 || source "${CIPI_LIB}/app-db.sh"
+        j=$(app_db_json "$app")
+        if f=$(app_db_sqlite_file "$app"); then
+            b=$(app_as "$app" stat -L -c '%s' "$f" 2>/dev/null < /dev/null || true); [[ "$b" =~ ^[0-9]+$ ]] || b=null
+        fi
+        out=$(jq -c --argjson b "$b" --arg h "/home/${app}/" 'select(.at != "none")
+            | {name: (if .at == "sqlite" then (.file | ltrimstr($h)) else .name end), engine, bytes: $b, tables: null, at, host}' <<< "$j")$'\n'
+    fi
     list=$(vault_read apps.json | jq -r --arg a "$app" '
         .[$a] as $e
-        | ((if ($e.custom // false) != true and ($e.custom // "") != "true" and ($e.runtime // "") != "node" and ($e.framework // "") == ""
+        | ((if ($e.db_at // "") == "" and ($e.custom // false) != true and ($e.custom // "") != "true" and ($e.runtime // "") != "node" and ($e.framework // "") == ""
             then ["\($e.engine // "mariadb")\t\($a)"] else [] end)
            + [($e.databases // [])[] | "\(.engine // "mariadb")\t\(.name)"]) | unique | .[]' 2>/dev/null || true)
-    [[ -n "$list" ]] || { echo '[]'; return 0; }
+    [[ -n "$list" ]] || { printf '%s' "${out:-}" | jq -cs .; return 0; }
     declare -f _db_mariadb_exec >/dev/null 2>&1 || source "${CIPI_LIB}/db.sh"
     while IFS=$'\t' read -r engine name; do
         [[ -n "$name" ]] || continue
@@ -347,7 +359,11 @@ app_status_cmd() {
     local n e b t
     while IFS=$'\t' read -r n e b t; do
         printf "  %-11s %-28s %s ${DIM}%s tables${NC}\n" "Database" "${n} (${e})" "$(_as_bytes "$b")" "$t"
-    done < <(jq -r '.databases[] | "\(.name)\t\(.engine)\t\(.bytes // "")\t\(.tables // "—")"' <<< "$j")
+    done < <(jq -r '.databases[] | select((.at // "") == "") | "\(.name)\t\(.engine)\t\(.bytes // "")\t\(.tables // "—")"' <<< "$j")
+    while IFS=$'\t' read -r n e b t; do
+        if [[ "$e" == "sqlite" ]]; then printf "  %-11s %-28s %s ${DIM}~/%s${NC}\n" "Database" "SQLite" "$(_as_bytes "$b")" "$n"
+        else printf "  %-11s %-28s ${DIM}on %s, not on this server${NC}\n" "Database" "${n} (${e})" "${t:-?}"; fi
+    done < <(jq -r '.databases[] | select((.at // "") != "") | "\(.name // "—")\t\(.engine)\t\(.bytes // "-")\t\(.host // "")"' <<< "$j")
     case "$(jq -r .valkey.target <<< "$j")" in
         own|shared) printf "  %-11s %-28s %s ${DIM}%s keys%s${NC}\n" "Valkey" "$(jq -r '.valkey.target + " :" + (.valkey.port | tostring)' <<< "$j")" \
                         "$(_as_bytes "$(jq -r '.valkey.used_memory // ""' <<< "$j")")" "$(jq -r '.valkey.keys // "—"' <<< "$j")" \

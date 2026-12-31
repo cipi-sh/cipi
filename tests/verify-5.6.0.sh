@@ -104,7 +104,8 @@ grep -q 'read_choice "Framework" "next" fw' "${LIB}/app.sh" && grep -q 'read_cho
 grep -q '\-t 0 && "$is_custom" != "true" && -z "${ARG_octane+x}" && -z "${ARG_node+x}" && -z "${ARG_framework:-}"' "${LIB}/app.sh" \
     && pass "menus only on a terminal and without a type flag" || fail "menu guard changed"
 menu=$(grep -n 'read_choice "App type"' "${LIB}/app.sh" | head -1 | cut -d: -f1)
-engine=$(grep -n 'read_choice "Database engine"' "${LIB}/app.sh" | head -1 | cut -d: -f1)
+# In app_create: the check of --db= above it has a menu of its own since 5.18.0.
+engine=$(awk '/^app_create\(\) \{/ { on = 1 } on && /read_choice "Database engine"/ { print NR; exit }' "${LIB}/app.sh")
 user=$(grep -n 'read_input "App username' "${LIB}/app.sh" | head -1 | cut -d: -f1)
 [[ -n "$menu" && -n "$engine" && -n "$user" && "$menu" -lt "$engine" && "$engine" -lt "$user" ]] \
     && pass "order: type, runtime, engine, then the details" || fail "prompt order: menu=${menu} engine=${engine} user=${user}"

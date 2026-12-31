@@ -54,6 +54,7 @@ All notable changes to Cipi are documented in this file.
 - `tests/verify-editor.sh` (16): the editor `$EDITOR` names, with its options, as the app's user; nano without it; the sudoers file.
 - `tests/verify-db-uninstall.sh`: a Laravel app on a server without a database server is no longer pointed at one.
 - `tests/verify-5.6.0.sh`: the order of the questions of `cipi app create` is looked for in `app_create`; its line leaves `tests/known-failures.txt`.
+- `tests/verify-5.25.0-server.sh`: `EDITOR` is the one word the installer adds to the sudoers file of 5.24.0. The check compares with a commit that a clone may not have, and is skipped there.
 - `tests/verify-worker-redis.sh` (44 checks): the workers, the `.env` and the cached config moved to Redis and back, a worker written later, the jobs left behind, nothing changed when Redis, the config cache or the jobs table do not work, every place a Redis can be, the apps it is not for, Horizon switched off, clones and previews.
 - `tests/verify-cache-store.sh` (36 checks): the cache of a Laravel app moved to Redis, file and database, on a real PHP; an app never deployed, one on Laravel 10, a Redis of its own and one elsewhere; nothing changed when the store, the Valkey, the cache table or the config cache do not work; the apps it is not for.
 - `tests/verify-panel-releases.sh` (27 checks): the other names are taken off before `cipi/api` goes in, nothing is taken off where there is only `cipi/api`, and every Composer command of the core for the API names `cipi/api`.

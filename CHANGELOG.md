@@ -6,12 +6,25 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`cipi worker redis enable <app>`: the queues of a Laravel app on Redis, in one command.** It was Horizon, which is a package the app has to require, or a recipe by hand. `QUEUE_CONNECTION=redis` in the `.env` was not enough: Cipi writes `queue:work database` on the workers' command line, and that wins, so the jobs went to Redis and no worker read them. Supervisor's file changed by hand was back on the database the next time Cipi wrote the worker (`cipi app limits`, `cipi.yml`). The command sets `QUEUE_CONNECTION`, makes the cached config again, moves every worker with its processes, tries and times, and remembers it: a worker added later is on Redis too.
+  - The app is asked first whether its Redis works. When it does not, the reason is printed and nothing is changed. The Redis is the one of the `.env`: the app's own Valkey, the server's, or one elsewhere. A `.env` that names none gets the server's.
+  - Jobs queued before stay where they were. The command counts them and prints the one that runs them.
+  - `cipi worker redis disable <app>` goes back to the database. `cipi worker redis status <app>` says what the `.env` and each worker read, and how many jobs wait.
+  - Not for an app with Horizon, which is on Redis already, nor with its queues on SQS. Two apps on the server's Valkey with the same key prefix would run each other's jobs: refused, with the way out (`cipi valkey isolate`).
+  - From the shell only. An app that was moved by hand: run `enable` once, and it stays.
+- `cipi app status` says when `QUEUE_CONNECTION` and the workers name different connections, and which command ends it.
+
 ### Fixed
 
+- **After `cipi worker horizon disable`, new jobs waited for good.** Horizon needs `QUEUE_CONNECTION=redis`, and the worker that took its place read the database. It reads Redis now when the `.env` says so. An app that is in that state today: `cipi worker redis enable <app>`.
+- **A clone or a preview of an app with its queues on Redis had jobs that nothing ran, or that the app itself ran.** `QUEUE_CONNECTION=redis` was copied with the `.env`, while the worker of the copy reads the database; on the server's shared Valkey a preview has the key prefix of its app. A new clone or preview keeps `database`. To have it on Redis: `cipi worker redis enable <name>`.
 - **A server's API could be installed twice, under two names, with one copy never updated.** The API is `cipi/api` on Packagist, and that is all Cipi asks for. Until December 2026 Packagist also had `cipi-sh/api`, made from the same repository. On a server where somebody had required that one by hand, or where `andreapollastri/cipi-api`, the name up to 4.2.5, was still there, Composer put `cipi/api` next to it: the same classes twice, one of them old. `cipi api update`, which runs every night, and `cipi api upgrade` now take the other name off first. A server that has only `cipi/api` sees no difference.
 
 ### Tests
 
+- `tests/verify-worker-redis.sh` (43 checks): the workers, the `.env` and the cached config moved to Redis and back, a worker written later, the jobs left behind, nothing changed when Redis, the config cache or the jobs table do not work, every place a Redis can be, the apps it is not for, Horizon switched off, clones and previews.
 - `tests/verify-panel-releases.sh` (27 checks): the other names are taken off before `cipi/api` goes in, nothing is taken off where there is only `cipi/api`, and every Composer command of the core for the API names `cipi/api`.
 
 ## [6.2.0] — 2026-12-28

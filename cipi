@@ -953,12 +953,18 @@ show_help_topic() {
             _help_cmd "cipi worker list <app>"         "List workers"
             _help_cmd "cipi worker remove <app> <queue>" "Remove worker"
             _help_cmd "cipi worker restart <app>"      "Restart workers"
+            _help_cmd "cipi worker redis …"            "The queues on Redis  ${DIM}enable|disable|status <app>${NC}"
             _help_cmd "cipi worker horizon …"          "Horizon  ${DIM}enable|disable|status <app>${NC}"
             echo ""
             _help_note "A deploy that finds laravel/horizon installed, QUEUE_CONNECTION=redis in the"
             _help_note ".env and no queue worker of its own turns Horizon on by itself. With workers"
             _help_note "already there, or another queue connection, it says what to do and changes"
             _help_note "nothing: the .env is never edited. cipi worker horizon disable keeps it off."
+            echo ""
+            _help_note "cipi worker redis enable moves the queues of a Laravel app from the database"
+            _help_note "to its Valkey and keeps its workers (queue:work), with no package to install:"
+            _help_note "QUEUE_CONNECTION in the .env, the cached config and every worker, now and each"
+            _help_note "time Cipi writes one again. disable goes back to the database."
             echo ""
             ;;
 

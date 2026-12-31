@@ -85,6 +85,11 @@ _preview_env_copy() {
             MEILISEARCH_*|SCOUT_PREFIX|REDIS_HOST|REDIS_PORT|REDIS_PASSWORD|REDIS_USERNAME|REDIS_URL) continue ;;
             WP_HOME|WP_SITEURL|WP_ENV|WP_ENVIRONMENT_TYPE|AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|*_SALT) continue ;;
             PORT|HOST|NODE_ENV) continue ;;
+            # The preview's worker reads the database. With the app's redis its
+            # jobs went to the shared Valkey under the app's own key prefix
+            # (the same APP_NAME): nothing of the preview's read them, and an
+            # app that is on the shared Valkey ran them as its own.
+            QUEUE_CONNECTION) case "${line#*=}" in redis*|\"redis\"*|\'redis\'*) continue ;; esac ;;
         esac
         _env_set_or_add "$dst_env" "$key" "${line#*=}"
     done

@@ -285,9 +285,9 @@ _cipi_complete() {
 
         worker)
             case $pos in
-                1) sub="add list remove restart horizon" ;;
-                2) case "$w1" in horizon) sub="enable disable status" ;; *) sub="$(_cipi_apps)" ;; esac ;;
-                3) case "$w1" in horizon) sub="$(_cipi_apps)" ;; esac ;;
+                1) sub="add list remove restart horizon redis" ;;
+                2) case "$w1" in horizon|redis) sub="enable disable status" ;; *) sub="$(_cipi_apps)" ;; esac ;;
+                3) case "$w1" in horizon|redis) sub="$(_cipi_apps)" ;; esac ;;
             esac ;;
 
         schedule)

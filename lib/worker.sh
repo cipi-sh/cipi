@@ -17,7 +17,8 @@ worker_command() {
         restart) _worker_restart "$@" ;;
         edit)    _worker_edit "$@" ;;
         horizon) _worker_horizon "$@" ;;
-        *) error "Use: add list remove stop restart edit horizon"; exit 1 ;;
+        redis)   _worker_redis "$@" ;;
+        *) error "Use: add list remove stop restart edit horizon redis"; exit 1 ;;
     esac
 }
 
@@ -111,6 +112,9 @@ _horizon_disable() {
     step "Disabling Horizon for '${app}'..."
     supervisorctl stop "${app}-horizon" 2>/dev/null || true
     _supervisor_remove_program "$app" "${app}-horizon"
+    # Horizon needs QUEUE_CONNECTION=redis, and the .env still says it: a
+    # worker on the database here left every new job waiting on Redis.
+    if _worker_env_is_redis "$app"; then app_set "$app" queue_redis "true"; else app_unset "$app" queue_redis; fi
     # Restore default queue:work worker
     if ! grep -q "\[program:${app}-worker-default\]" "/etc/supervisor/conf.d/${app}.conf" 2>/dev/null; then
         [[ -f "/etc/supervisor/conf.d/${app}.conf" ]] || echo "" > "/etc/supervisor/conf.d/${app}.conf"
@@ -125,6 +129,9 @@ _horizon_disable() {
     app_set "$app" horizon_auto "off"
     log_action "HORIZON DISABLE: $app"
     success "Horizon disabled — default queue worker restored"
+    if [[ "$(app_get "$app" queue_redis)" == "true" ]]; then
+        info "It reads Redis, as QUEUE_CONNECTION says. Back to the database: cipi worker redis disable ${app}"
+    fi
 }
 
 _horizon_status() {
@@ -155,6 +162,335 @@ _horizon_status() {
         warn "Horizon keeps crashing — check /home/${app}/logs/horizon.log"
         warn "Common causes: laravel/horizon not installed, no deploy yet, QUEUE_CONNECTION not redis."
     fi
+}
+
+# ── The queues on Redis, with queue:work ─────────────────────
+#
+# A Laravel app starts with its queues in the database. To have them on Redis
+# there was Horizon, which is a package the app has to require, or a recipe:
+# QUEUE_CONNECTION in the .env, `queue:work database` changed by hand in
+# Supervisor's file, config:cache, reread, update. With the .env alone nothing
+# read the jobs — the connection on a worker's command line wins — and what
+# was changed by hand was lost the next time Cipi wrote the worker (`cipi app
+# limits`, cipi.yml, a new queue).
+#
+# `cipi worker redis enable <app>` does the whole of it and remembers it
+# (queue_redis in apps.json, read by _worker_queue_connection in common.sh),
+# so every worker written from then on is on Redis too. The app is asked first
+# whether its Redis works; until then nothing is changed.
+
+_worker_redis() {
+    local action="${1:-}"; shift || true
+    case "$action" in
+        enable)  _worker_redis_enable "$@" ;;
+        disable) _worker_redis_disable "$@" ;;
+        status)  _worker_redis_status "$@" ;;
+        *) error "Usage: cipi worker redis enable|disable|status <app>"; exit 1 ;;
+    esac
+}
+
+_worker_redis_libs() {
+    declare -f _valkey_app_target >/dev/null 2>&1 || source "${CIPI_LIB}/valkey.sh"
+    declare -f _env_set_key >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
+}
+
+_worker_env_is_redis() {   # <app>
+    _worker_redis_libs
+    [[ "$(_valkey_env_get "$(_valkey_env_text "$1")" QUEUE_CONNECTION)" == "redis" ]]
+}
+
+# The queues the app's workers serve, less the ones on SQS: one per line.
+_worker_queues() {   # <app>
+    local app="$1" q
+    while IFS= read -r q; do
+        [[ -n "$q" && "$(_worker_queue_connection "$app" "$q")" != "sqs" ]] && echo "$q"
+    done < <(sed -n "s/^\[program:${app}-worker-\(.*\)\]$/\1/p" "/etc/supervisor/conf.d/${app}.conf" 2>/dev/null || true)
+    return 0
+}
+
+# "<queue> <connection>" of every worker whose command names one.
+_worker_connections() {   # <app>
+    awk -v a="[program:${1}-worker-" '
+        /^\[program:/ { q = ""; if (index($0, a) == 1) { q = substr($0, length(a) + 1); sub(/\]$/, "", q) } }
+        q != "" && /^command=.*artisan queue:work (database|redis|sqs)( |$)/ {
+            c = $0; sub(/.*artisan queue:work /, "", c); sub(/ .*/, "", c); print q, c }
+    ' "/etc/supervisor/conf.d/${1}.conf" 2>/dev/null || true
+}
+
+# Every worker of the file put on the connection its queue has now. Processes,
+# tries and times stay as they are; a command that names no connection reads
+# the .env and is left alone.
+_worker_connections_write() {   # <app>
+    local app="$1" conf="/etc/supervisor/conf.d/${1}.conf" q c want tmp list
+    list=$(_worker_connections "$app")
+    [[ -n "$list" ]] || return 0
+    tmp=$(mktemp) || return 1
+    while read -r q c; do
+        want=$(_worker_queue_connection "$app" "$q")
+        [[ "$c" != "$want" ]] || continue
+        awk -v p="[program:${app}-worker-${q}]" -v c="$want" '
+            /^\[program:/ { b = ($0 == p) }
+            b && /^command=/ { sub(/artisan queue:work (database|redis|sqs)/, "artisan queue:work " c) }
+            { print }' "$conf" > "$tmp" && [[ -s "$tmp" ]] || { rm -f "$tmp"; return 1; }
+        # Into the file, not over it: it keeps its owner and mode.
+        cat "$tmp" > "$conf"
+    done <<< "$list"
+    rm -f "$tmp"
+    return 0
+}
+
+# Asks the app, as it is deployed, how many jobs wait on a connection — which
+# is also whether that connection works: the client, the address, the
+# password, the table. Its cached config is not read (APP_CONFIG_CACHE), so
+# the answer is about the .env as it is now. Prints:
+#   ok <n>      it answered, with n jobs in those queues
+#   no <why>    it did not
+#   none        no release to ask
+_worker_queue_ask() {   # <app> <connection> <queue,queue>
+    local app="$1" php out code
+    php=$(app_get "$app" php)
+    [[ "$php" =~ ^[0-9]\.[0-9]$ ]] || { echo none; return 0; }
+    code='
+        try {
+            require "vendor/autoload.php";
+            $app = require "bootstrap/app.php";
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            $queue = $app->make("queue")->connection($argv[1]);
+            $n = 0;
+            foreach (explode(",", $argv[2]) as $name) { $n += (int) $queue->size($name); }
+            echo "\nCIPI_QUEUE=ok ", $n, "\n";
+        } catch (Throwable $e) {
+            echo "\nCIPI_QUEUE=no ", substr(preg_replace("/[^\x20-\x5b\x5d-\x7e]+/", " ", $e->getMessage()), 0, 240), "\n";
+        }'
+    out=$(app_sh "$app" '
+        cd "$1/current" 2>/dev/null && [[ -f artisan && -f vendor/autoload.php && -f bootstrap/app.php ]] || { echo "CIPI_QUEUE=none"; exit 0; }
+        APP_CONFIG_CACHE=/nonexistent/config.php exec timeout 60 "/usr/bin/php$2" -r "$3" -- "$4" "$5"' \
+        "/home/${app}" "$php" "$code" "$2" "$3" 2>/dev/null < /dev/null || true)
+    out=$(sed -n 's/^CIPI_QUEUE=//p' <<< "$out" | tail -n 1)
+    echo "${out:-no the app does not start: cipi app artisan ${app} about}"
+}
+
+# Both ways: what has to be true of the app.
+_worker_redis_check() {   # <app> <enable|disable|status>
+    local app="${1:-}"
+    [[ -n "$app" ]] || { error "Usage: cipi worker redis ${2} <app>"; exit 1; }
+    app_exists "$app" || { error "Not found"; exit 1; }
+    if [[ "$(app_kind "$app")" != "laravel" ]]; then
+        error "Only for Laravel apps on PHP: '${app}' has no queue:work workers of Cipi's"
+        exit 1
+    fi
+    _worker_redis_libs
+    [[ "$2" != "status" ]] || return 0
+    if [[ "$(app_get "$app" horizon)" == "true" ]]; then
+        error "'${app}' runs Horizon, which has its queues on Redis already. For queue:work workers: cipi worker horizon disable ${app}"
+        exit 1
+    fi
+    if [[ "$(vault_read apps.json | jq -r --arg a "$app" '.[$a].aws.queues.attached // false')" == "true" ]]; then
+        error "'${app}' has its queues on SQS. First: cipi aws queues ${app} off"
+        exit 1
+    fi
+    [[ -n "$(_valkey_env_text "$app")" ]] || { error "/home/${app}/shared/.env not found or empty"; exit 1; }
+}
+
+_worker_redis_prefix() {   # <env text>
+    local p; p=$(_valkey_env_get "$1" REDIS_PREFIX)
+    printf '%s' "${p:-name:$(_valkey_env_get "$1" APP_NAME)}"
+}
+
+# An app on the shared Valkey whose jobs this one would run, and the other way
+# round: Laravel keeps them under a prefix made of REDIS_PREFIX or APP_NAME,
+# and a preview has the APP_NAME of its app.
+_worker_redis_twin() {   # <app> <its .env>
+    local app="$1" other text mine
+    mine=$(_worker_redis_prefix "$2")
+    while IFS= read -r other; do
+        [[ -n "$other" && "$other" != "$app" ]] || continue
+        text=$(_valkey_env_text "$other")
+        [[ "$(_valkey_env_get "$text" QUEUE_CONNECTION)" == "redis" && "$(_worker_redis_prefix "$text")" == "$mine" ]] || continue
+        echo "$other"; return 0
+    done < <(valkey_shared_apps)
+    return 0
+}
+
+# QUEUE_CONNECTION, the config cached from it, and the workers. The .env goes
+# back to what it said when the config cannot be cached again: the app would
+# go on sending its jobs to one place and the workers would read the other.
+_worker_redis_move() {   # <app> <redis|database>
+    local app="$1" to="$2" env="/home/${1}/shared/.env" was="" had=true php prog
+    was=$(_env_read_key "$env" QUEUE_CONNECTION 2>/dev/null) || had=false
+    _env_set_key "$env" QUEUE_CONNECTION "$to" || { error "Could not write ${env}"; exit 1; }
+    app_as "$app" chmod 640 "$env" < /dev/null
+    if _valkey_config_cached "$app"; then
+        if ! _valkey_artisan "$app" config:cache; then
+            if [[ "$had" == true ]]; then _env_set_key "$env" QUEUE_CONNECTION "$was"; else _env_unset_key "$env" QUEUE_CONNECTION; fi
+            error "config:cache failed: the .env and the workers of '${app}' are as they were (cipi app artisan ${app} config:cache says why)"
+            exit 1
+        fi
+        # OPcache may hold the config file that was there.
+        php=$(app_get "$app" php)
+        systemctl reload "php${php}-fpm" >/dev/null 2>&1 || true
+    fi
+
+    if [[ "$to" == redis ]]; then app_set "$app" queue_redis "true"; else app_unset "$app" queue_redis; fi
+    _worker_connections_write "$app" || { error "Could not write the workers of '${app}' — run the command again"; exit 1; }
+    if [[ "$to" == redis && -z "$(_worker_queues "$app")" ]]; then
+        [[ -f "/etc/supervisor/conf.d/${app}.conf" ]] || echo "" > "/etc/supervisor/conf.d/${app}.conf"
+        _create_supervisor_worker "$app" "$(app_get "$app" php)" "default"
+    fi
+    # `update` restarts the workers whose command changed, each after the job
+    # it is on. Octane and Reverb keep the config they started with.
+    reload_supervisor >/dev/null || warn "supervisorctl reread/update reported a problem — check: supervisorctl status"
+    for prog in octane reverb; do
+        grep -qF "[program:${app}-${prog}]" "/etc/supervisor/conf.d/${app}.conf" 2>/dev/null || continue
+        supervisorctl restart "${app}-${prog}" >/dev/null 2>&1 || true
+    done
+    return 0
+}
+
+# Jobs that were waiting where no worker looks any more.
+_worker_redis_left() {   # <app> <connection> <queue,queue>
+    local app="$1" conn="$2" queues="$3" said n where
+    said=$(_worker_queue_ask "$app" "$conn" "$queues")
+    [[ "$said" =~ ^ok\ ([0-9]+)$ ]] || return 0
+    n="${BASH_REMATCH[1]}"
+    (( n > 0 )) || return 0
+    where=$([[ "$conn" == redis ]] && echo "on Redis" || echo "in the database")
+    warn "${n} job(s) queued before are still ${where}, and no worker reads them there now. To run them:"
+    echo -e "    ${CYAN}cipi app artisan ${app} queue:work ${conn} --queue=${queues} --stop-when-empty${NC}"
+    echo -e "    ${DIM}A delayed job waits for its time: run it again after that.${NC}"
+}
+
+_worker_redis_enable() {
+    local app="${1:-}" env text target port="" pass="" twin said queues policy
+    _worker_redis_check "$app" enable
+    env="/home/${app}/shared/.env"
+    text=$(_valkey_env_text "$app")
+    if [[ "$(app_get "$app" queue_redis)" == "true" && "$(_valkey_env_get "$text" QUEUE_CONNECTION)" == "redis" \
+          && -n "$(_worker_queues "$app")" && -z "$(_worker_connections "$app" | awk '$2 == "database"')" ]]; then
+        info "The queues of '${app}' are on Redis already"
+        _worker_redis_status "$app"
+        return 0
+    fi
+
+    target=$(_valkey_app_target "$app" "$text")
+    case "$target" in
+        own)      port=$(valkey_instance_port "$app"); pass=$(valkey_instance_pass "$app") ;;
+        shared|none)
+            port="${VALKEY_SHARED_PORT}"; pass=$(valkey_shared_pass)
+            [[ -n "$pass" ]] || { error "'${app}' has no Redis: its .env names none (REDIS_HOST, REDIS_PASSWORD) and this server has no Valkey of Cipi's"; exit 1; }
+            twin=$(_worker_redis_twin "$app" "$text")
+            if [[ -n "$twin" ]]; then
+                error "'${app}' and '${twin}' are on the server's shared Valkey with the same key prefix (APP_NAME, REDIS_PREFIX): each would run the other's jobs"
+                echo -e "  A Valkey of its own first: ${CYAN}cipi valkey isolate ${app} --no-copy${NC}"
+                exit 1
+            fi ;;
+    esac
+    if [[ -n "$port" && "$(_valkey_cli "$port" "$pass" PING 2>/dev/null || true)" != "PONG" ]]; then
+        error "The Valkey of '${app}' does not answer on 127.0.0.1:${port}: nothing was changed"
+        exit 1
+    fi
+    if [[ "$target" == none ]]; then
+        _env_apply_group "$env" false "Valkey (Redis)" "REDIS_HOST=127.0.0.1" "REDIS_PORT=${port}" "REDIS_PASSWORD=${pass}" \
+            || { error "Could not write ${env}"; exit 1; }
+    fi
+
+    queues=$(_worker_queues "$app" | paste -sd, -); queues="${queues:-default}"
+    step "Trying Redis from '${app}'..."
+    said=$(_worker_queue_ask "$app" redis "$queues")
+    if [[ "$said" == no\ * ]]; then
+        error "'${app}' cannot use Redis: ${said#no }"
+        echo -e "  Its queues and workers are as they were."
+        exit 1
+    fi
+
+    step "Moving the queues of '${app}' to Redis (each worker finishes the job it is on)..."
+    _worker_redis_move "$app" redis
+    log_action "WORKER REDIS ENABLE: $app queues=${queues}"
+    success "The queues of '${app}' are on Redis — workers: ${queues//,/, }"
+    [[ "$said" != none ]] || info "The workers start with the first deploy: cipi deploy ${app}"
+    _worker_redis_left "$app" database "$queues"
+
+    # A cache may be thrown away when the memory is full; a job may not.
+    if [[ -n "$port" ]]; then
+        policy=$(_valkey_cli "$port" "$pass" CONFIG GET maxmemory-policy 2>/dev/null | tail -n 1 | tr -d '\r' || true)
+        if [[ "$policy" == allkeys-* && "$(_valkey_cli "$port" "$pass" CONFIG GET maxmemory 2>/dev/null | tail -n 1 | tr -d '\r' || true)" != 0 ]]; then
+            warn "This Valkey drops keys when its memory is full (maxmemory-policy ${policy}): queued jobs too. For queues: noeviction, or a volatile-* policy"
+        fi
+    fi
+    return 0
+}
+
+_worker_redis_disable() {
+    local app="${1:-}" said queues
+    _worker_redis_check "$app" disable
+    if [[ "$(app_get "$app" queue_redis)" != "true" ]] && ! _worker_env_is_redis "$app" \
+       && [[ -z "$(_worker_connections "$app" | awk '$2 == "redis"')" ]]; then
+        info "The queues of '${app}' are not on Redis"
+        return 0
+    fi
+    queues=$(_worker_queues "$app" | paste -sd, -); queues="${queues:-default}"
+    said=$(_worker_queue_ask "$app" database "$queues")
+    if [[ "$said" == no\ * ]]; then
+        error "'${app}' cannot keep its queues in the database: ${said#no }"
+        echo -e "  Its queues stay on Redis. No jobs table: php artisan make:queue-table (queue:table before Laravel 11), then deploy."
+        exit 1
+    fi
+    step "Moving the queues of '${app}' to the database (each worker finishes the job it is on)..."
+    _worker_redis_move "$app" database
+    log_action "WORKER REDIS DISABLE: $app queues=${queues}"
+    success "The queues of '${app}' are in the database — workers: ${queues//,/, }"
+    _worker_redis_left "$app" redis "$queues"
+    return 0
+}
+
+_worker_redis_status() {
+    local app="${1:-}" text on env_says q c st target port="" pass="" said queues drift=false
+    _worker_redis_check "$app" status
+    text=$(_valkey_env_text "$app"); on=$(app_get "$app" queue_redis)
+    env_says=$(_valkey_env_get "$text" QUEUE_CONNECTION)
+    if [[ "$(app_get "$app" horizon)" == "true" ]]; then
+        echo -e "  Queues: ${GREEN}Horizon${NC}, on Redis ${DIM}(cipi worker horizon status ${app})${NC}"
+        return 0
+    fi
+    if [[ "$on" == "true" ]]; then echo -e "  Queues on Redis: ${GREEN}enabled${NC}"
+    else echo -e "  Queues on Redis: ${DIM}disabled${NC}"; fi
+    echo -e "  .env: ${CYAN}QUEUE_CONNECTION=${env_says:-(not set)}${NC}"
+    while read -r q c; do
+        [[ -n "$q" ]] || continue
+        st=$(supervisorctl status "${app}-worker-${q}:*" 2>/dev/null | awk 'NR == 1 { print $2 }' || true)
+        echo -e "  Worker ${q}: ${CYAN}${c}${NC}, ${st:-UNKNOWN}"
+        [[ "$c" == sqs || "$c" == "$env_says" ]] || drift=true
+    done < <(_worker_connections "$app")
+
+    if [[ "$on" == "true" || "$env_says" == "redis" ]]; then
+        target=$(_valkey_app_target "$app" "$text")
+        case "$target" in
+            own)    port=$(valkey_instance_port "$app"); pass=$(valkey_instance_pass "$app") ;;
+            shared) port="${VALKEY_SHARED_PORT}"; pass=$(valkey_shared_pass) ;;
+        esac
+        if [[ -z "$port" ]]; then
+            echo -e "  Valkey: ${CYAN}$([[ "$target" == external ]] && echo "elsewhere ($(_valkey_env_get "$text" REDIS_HOST))" || echo "none in the .env")${NC}"
+        elif [[ "$(_valkey_cli "$port" "$pass" PING 2>/dev/null || true)" == "PONG" ]]; then
+            echo -e "  Valkey: ${CYAN}${target}, 127.0.0.1:${port}${NC}"
+        else
+            warn "The Valkey of '${app}' (${target}) does not answer on 127.0.0.1:${port}"
+        fi
+        queues=$(_worker_queues "$app" | paste -sd, -)
+        said=$(_worker_queue_ask "$app" redis "${queues:-default}")
+        case "$said" in
+            ok\ *) echo -e "  Waiting on Redis: ${CYAN}${said#ok }${NC} job(s)" ;;
+            no\ *) warn "'${app}' cannot use Redis: ${said#no }" ;;
+        esac
+    fi
+
+    if [[ "$on" == "true" && ( "$env_says" != "redis" || "$drift" == true ) && "$env_says" != "sqs" ]]; then
+        warn "The .env and the workers do not say the same. Repair: cipi worker redis enable ${app}"
+    elif [[ "$on" != "true" && "$env_says" == "redis" ]]; then
+        warn "The .env sends the jobs to Redis and Cipi writes the workers for the database. Repair: cipi worker redis enable ${app}"
+    elif [[ "$drift" == true ]]; then
+        warn "The .env and the workers do not say the same. Repair: cipi worker redis disable ${app}"
+    fi
+    return 0
 }
 
 _worker_add() {
@@ -246,6 +582,8 @@ _worker_list() {
     echo -e "\n${BOLD}Workers for '${app}'${NC}"
     if [[ "$(app_get "$app" horizon)" == "true" ]]; then
         echo -e "  ${CYAN}Mode: Horizon${NC}"
+    elif [[ "$(app_get "$app" queue_redis)" == "true" ]]; then
+        echo -e "  ${CYAN}Queues on Redis${NC}"
     fi
     tbl_start
     tbl_head "PROGRAM" "QUEUE" "PROCS" "STATUS"

@@ -180,7 +180,28 @@ for t in "bedc:Bedrock, a custom app:htdocs/config" "radc:Radicle, a custom app:
         && pass "… and the status says the same" || fail "${what}: status: ${st} / ${st2}"
 done
 
+echo "--- off: the command that takes the drop-in away, then off once more"
+for t in "bedc:Bedrock, a custom app:htdocs/web/app:htdocs/.env" "radc:Radicle, a custom app:htdocs/public/content:htdocs/.env" "bedw:Bedrock, made with --wordpress:current/web/app:shared/.env"; do
+    IFS=: read -r a what dir envf <<< "$t"; d="$CG/home/$a/$dir/object-cache.php"; mkdir -p "$CG/home/$a/$dir"
+    oc "$a" off >/dev/null 2>&1; oc "$a" on >/dev/null 2>&1; printf '<?php\n/* Plugin Name: Redis Object Cache Drop-In */\n' > "$d"
+    # In this order: the command first, the second off after it.
+    want="sudo cipi app run ${a} wp redis disable.*, then: sudo cipi cache ${a} object off"
+    out=$(oc "$a" off); st=$(oc "$a")
+    grep -q "$want" <<< "$out" && ! grep -q 'Disable Object Cache' <<< "$out" \
+        && pass "${what}: object off ends with wp redis disable, then off once more" || fail "${what}: object off: ${out}"
+    grep -q "$want" <<< "$st" && ! grep -q 'Disable Object Cache\|wp-config.php' <<< "$st" \
+        && pass "… and the status says the same, and names the .env" || fail "${what}: status off: ${st}"
+    rm -f "$d"; st=$(oc "$a"); out=$(oc "$a" off)
+    ! grep -q 'wp redis disable' <<< "$st" && grep -q "the drop-in is gone.*sudo cipi cache ${a} object off" <<< "$st" && grep -q "Cipi's lines removed" <<< "$out" && ! grep -q 'WP_REDIS_' "$CG/home/$a/$envf" \
+        && pass "… the drop-in gone, the status asks only for off, which takes the line away" || fail "${what}: gone: ${st} / ${out}"
+done
+
 echo "--- classic WordPress: as before"
+D="$CG/home/clas/htdocs/wp-content/object-cache.php"; mkdir -p "${D%/*}"; oc clas on >/dev/null 2>&1; printf '<?php\n/* Plugin Name: Redis Object Cache Drop-In */\n' > "$D"
+out=$(oc clas off); st=$(oc clas); rm -f "$D"; oc clas off >/dev/null 2>&1
+grep -qxF '  The drop-in of Redis Object Cache is still in wp-content: wp-config.php says WP_REDIS_DISABLED, so it stays quiet. In WordPress: Settings → Redis → Disable Object Cache, then: sudo cipi cache clas object off' <<< "$out" \
+    && grep -qxF "  wp-config.php says WP_REDIS_DISABLED (Cipi's lines) while the drop-in is there: remove it in WordPress (Settings → Redis → Disable Object Cache), then: sudo cipi cache clas object off" <<< "$st" \
+    && pass "off with the drop-in there: the same words, from off and from the status" || fail "clas off: ${out} / ${st}"
 : > "$CG/valkey.log"
 rc=0; out=$(oc clas on) || rc=$?
 grep -qF 'One step in WordPress: Plugins → Add New → Redis Object Cache → Install, Activate; then Settings → Redis → Enable Object Cache' <<< "$out" \

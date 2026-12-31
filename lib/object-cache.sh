@@ -395,6 +395,13 @@ _ocache_plugin_package() {   # <app>
 # DISALLOW_FILE_MODS (outside development), so wp-admin shows Settings → Redis
 # → Enable Object Cache disabled; WP-CLI has no such check.
 _ocache_enable_cmd() { printf 'sudo cipi app run %s wp redis enable\n' "$1"; }   # <app>
+# And what takes it away: there is no Disable Object Cache there either. After
+# Cipi's off it still works (WP_REDIS_DISABLED turns off the cache, not the
+# plugin's commands), and it comes before the second off, which removes that
+# line only once the drop-in is gone. A committed one is back at the next deploy.
+_ocache_disable_howto() {   # <app>
+    printf 'sudo cipi app run %s wp redis disable (and delete object-cache.php from the repository, if it is there: a deploy would bring it back), then: sudo cipi cache %s object off\n' "$1" "$1"
+}
 
 _ocache_env_howto() {   # <app>
     local rel; rel=$(_ocache_app_config "$1"); rel="${rel#"$(_ocache_project "$1")/"}"
@@ -528,7 +535,7 @@ _ocache_off_dotenv() {   # <app>
         "The WordPress object cache on Valkey was turned off.\n\nServer: $(hostname)\nApp: ${app}\nDomain: $(app_get "$app" domain)\nTime: $(notify_now)" \
         app_cache
     success "Object cache off for '${app}' — its Valkey and its memory are gone, WordPress asks MariaDB again"
-    [[ "$disabled" == true ]] && echo -e "  ${DIM}The drop-in of Redis Object Cache is still in the content folder: the .env says WP_REDIS_DISABLED=true, so it stays quiet (if the project reads it — sudo cipi cache ${app} object). In WordPress: Settings → Redis → Disable Object Cache.${NC}"
+    [[ "$disabled" == true ]] && echo -e "  ${DIM}The drop-in of Redis Object Cache is still in the content folder: the .env says WP_REDIS_DISABLED=true, so it stays quiet (if the project reads it — sudo cipi cache ${app} object). Remove it: $(_ocache_disable_howto "$app")${NC}"
     return 0
 }
 
@@ -672,7 +679,15 @@ _ocache_status() {   # <app> [--json]
     fi
     if [[ "$(jq -r .enabled <<< "$j")" != true ]]; then
         echo -e "  ${YELLOW}off${NC}  ${DIM}— WordPress asks MariaDB again at every request. Turn it on: ${CYAN}sudo cipi cache ${app} object on${NC}"
-        [[ "$(jq -r .config.state <<< "$j")" == disabled ]] && echo -e "  ${DIM}wp-config.php says WP_REDIS_DISABLED (Cipi's lines) while the drop-in is there: remove it in WordPress (Settings → Redis → Disable Object Cache), then: sudo cipi cache ${app} object off${NC}"
+        if [[ "$(jq -r .config.state <<< "$j")" == disabled ]]; then
+            if [[ "$(jq -r .config.target <<< "$j")" != ".env" ]]; then
+                echo -e "  ${DIM}wp-config.php says WP_REDIS_DISABLED (Cipi's lines) while the drop-in is there: remove it in WordPress (Settings → Redis → Disable Object Cache), then: sudo cipi cache ${app} object off${NC}"
+            elif [[ "$(jq -r .dropin <<< "$j")" == none ]]; then
+                echo -e "  ${DIM}The .env still says WP_REDIS_DISABLED (Cipi's lines), and the drop-in is gone: sudo cipi cache ${app} object off${NC}"
+            else
+                echo -e "  ${DIM}The .env says WP_REDIS_DISABLED (Cipi's lines) while the drop-in is there. Remove it: $(_ocache_disable_howto "$app")${NC}"
+            fi
+        fi
         echo
         return 0
     fi

@@ -147,6 +147,11 @@ _sync_export_elsewhere() {   # <app> <archive dir of the app> <with db>
     [[ "$with_db" == "true" ]] || return 0
     # shellcheck source=/dev/null
     source "${CIPI_LIB}/app-db.sh"
+    if [[ "$(vault_read apps.json | jq -r --arg a "$app" '.[$a].aws.database.attached // false')" == "true" ]]; then
+        # Its security group lets in this server and no other.
+        warn "  Database: on Amazon RDS, which only this server reaches — it is not in the archive. Here: cipi db backup ${app}; there, once the app has a database: cipi db restore"
+        return 0
+    fi
     if ! app_db_sqlite_file "$app" >/dev/null; then
         info "  Database: not on this server ($(app_db_words "$app")) — its address goes with the .env"
         return 0

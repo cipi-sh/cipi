@@ -1251,6 +1251,13 @@ _bk_select_databases() {
             printf '%s\t%s\n' "$eng" "$db"
         done < <(db_list_databases "$eng" 2>/dev/null || true)
     done
+    # On RDS (cipi aws database), of apps with no database here: dumped from there.
+    while IFS=$'\t' read -r eng db; do
+        [[ -n "$db" ]] || continue
+        _bk_glob_match "$db" "$inc" || continue
+        _bk_glob_match "$db" "$exc" && continue
+        printf '%s\t%s\n' "$eng" "$db"
+    done < <(_db_rds_only)
     # The apps on SQLite (lib/app-db.sh), by the app's name. The file is in
     # shared/ too, but copied while the app writes it may not open again.
     while IFS= read -r db; do
@@ -2143,6 +2150,9 @@ _bk_status_json() {
             [[ -n "$db" ]] && all_dbs+="${eng}"$'\t'"${db}"$'\n'
         done < <(db_list_databases "$eng" 2>/dev/null || true)
     done
+    while IFS=$'\t' read -r eng db; do
+        [[ -n "$db" ]] && all_dbs+="${eng}"$'\t'"${db}"$'\n'
+    done < <(_db_rds_only)
     while IFS= read -r db; do
         [[ -n "$db" ]] && all_dbs+="sqlite"$'\t'"${db}"$'\n'
     done < <(_bk_sqlite_apps)

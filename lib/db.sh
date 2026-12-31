@@ -482,6 +482,27 @@ _db_on_rds() {   # <engine> <name>
     printf '%s' "$a"
 }
 
+# The databases of the apps that use RDS and have none of that name on this
+# server — one without a database server, among others: "<engine>\t<name>", one
+# per line. A list made from this server's engines does not have them.
+_db_rds_only() {
+    [[ -f "${CIPI_CONFIG}/apps.json" ]] || return 0
+    local e n
+    while IFS=$'\t' read -r e n; do
+        [[ -n "$n" ]] || continue
+        if db_engine_is_installed "$e" 2>/dev/null && db_database_exists "$e" "$n"; then continue; fi
+        printf '%s\t%s\n' "$e" "$n"
+    done < <(vault_read apps.json 2>/dev/null | jq -r '
+        to_entries[] | .value.aws.database // empty | select((.attached // false) and (.name // "") != "")
+        | [(if .engine == "postgres" then "pgsql" else "mariadb" end), .name] | @tsv' 2>/dev/null || true)
+    return 0
+}
+
+# The engine of one of them; nothing for any other database.
+_db_rds_only_engine() {   # <name>
+    _db_rds_only | awk -F'\t' -v n="$1" '$2 == n && !f { print $1; f = 1 }'
+}
+
 _db_dump_rds() {   # <app> <out> [excludes]
     # shellcheck source=/dev/null
     declare -f _awsd_db_dump >/dev/null 2>&1 || source "${CIPI_LIB}/aws.sh"
@@ -2120,7 +2141,8 @@ _db_backup() {
         return 0
     fi
     local RESOLVED_ENGINE=""
-    _db_resolve_name_engine "$name" || exit 1
+    RESOLVED_ENGINE=$(_db_rds_only_engine "$name")
+    [[ -n "$RESOLVED_ENGINE" ]] || _db_resolve_name_engine "$name" || exit 1
     local engine="$RESOLVED_ENGINE"
     local dir="${CIPI_LOG}/backups"; mkdir -p "$dir"
     local f="${dir}/${engine}_${name}_$(date +%Y%m%d_%H%M%S).sql.gz"
@@ -2172,7 +2194,8 @@ _db_restore() {
         return 0
     fi
     local RESOLVED_ENGINE=""
-    _db_resolve_name_engine "$name" || exit 1
+    RESOLVED_ENGINE=$(_db_rds_only_engine "$name")
+    [[ -n "$RESOLVED_ENGINE" ]] || _db_resolve_name_engine "$name" || exit 1
     local engine="$RESOLVED_ENGINE"
     step "Restoring '${name}' ($(_db_engine_shown "$engine"))..."
     db_restore_database "$engine" "$name" "$file" || { error "Restore failed"; exit 1; }

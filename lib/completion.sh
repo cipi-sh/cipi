@@ -135,7 +135,7 @@ _cipi_complete() {
                 4) case "$w1" in
                        mail)    sub="--domain= --force --confirm=" ;;
                        storage) sub="--public= --force --from= --to= --confirm=" ;;
-                       database) sub="--dedicated --class= --storage= --no-copy --replace --force --no-wait --yes --confirm= --json" ;;
+                       database) sub="--dedicated --class= --storage= --engine= --no-copy --replace --force --no-wait --yes --confirm= --json" ;;
                        cache)   sub="--dedicated --class= --sessions --no-sessions --no-wait --confirm= --json" ;;
                        queues)  sub="--names= --confirm= --json" ;;
                    esac ;;

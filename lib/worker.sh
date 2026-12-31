@@ -315,20 +315,14 @@ _worker_redis_twin() {   # <app> <its .env>
 # QUEUE_CONNECTION, the config cached from it, and the workers. The .env goes
 # back to what it said when the config cannot be cached again: the app would
 # go on sending its jobs to one place and the workers would read the other.
-_worker_redis_move() {   # <app> <redis|database>
-    local app="$1" to="$2" env="/home/${1}/shared/.env" was="" had=true php prog
-    was=$(_env_read_key "$env" QUEUE_CONNECTION 2>/dev/null) || had=false
+_worker_redis_move() {   # <app> <redis|database> — after valkey_env_keep
+    local app="$1" to="$2" env="/home/${1}/shared/.env" prog
     _env_set_key "$env" QUEUE_CONNECTION "$to" || { error "Could not write ${env}"; exit 1; }
     app_as "$app" chmod 640 "$env" < /dev/null
-    if _valkey_config_cached "$app"; then
-        if ! _valkey_artisan "$app" config:cache; then
-            if [[ "$had" == true ]]; then _env_set_key "$env" QUEUE_CONNECTION "$was"; else _env_unset_key "$env" QUEUE_CONNECTION; fi
-            error "config:cache failed: the .env and the workers of '${app}' are as they were (cipi app artisan ${app} config:cache says why)"
-            exit 1
-        fi
-        # OPcache may hold the config file that was there.
-        php=$(app_get "$app" php)
-        systemctl reload "php${php}-fpm" >/dev/null 2>&1 || true
+    if ! valkey_config_again "$app"; then
+        valkey_env_back "$app"
+        error "config:cache failed: the .env and the workers of '${app}' are as they were (cipi app artisan ${app} config:cache says why)"
+        exit 1
     fi
 
     if [[ "$to" == redis ]]; then app_set "$app" queue_redis "true"; else app_unset "$app" queue_redis; fi
@@ -361,9 +355,8 @@ _worker_redis_left() {   # <app> <connection> <queue,queue>
 }
 
 _worker_redis_enable() {
-    local app="${1:-}" env text target port="" pass="" twin said queues policy
+    local app="${1:-}" text port pass twin said queues policy
     _worker_redis_check "$app" enable
-    env="/home/${app}/shared/.env"
     text=$(_valkey_env_text "$app")
     if [[ "$(app_get "$app" queue_redis)" == "true" && "$(_valkey_env_get "$text" QUEUE_CONNECTION)" == "redis" \
           && -n "$(_worker_queues "$app")" && -z "$(_worker_connections "$app" | awk '$2 == "database"')" ]]; then
@@ -372,12 +365,8 @@ _worker_redis_enable() {
         return 0
     fi
 
-    target=$(_valkey_app_target "$app" "$text")
-    case "$target" in
-        own)      port=$(valkey_instance_port "$app"); pass=$(valkey_instance_pass "$app") ;;
+    case "$(_valkey_app_target "$app" "$text")" in
         shared|none)
-            port="${VALKEY_SHARED_PORT}"; pass=$(valkey_shared_pass)
-            [[ -n "$pass" ]] || { error "'${app}' has no Redis: its .env names none (REDIS_HOST, REDIS_PASSWORD) and this server has no Valkey of Cipi's"; exit 1; }
             twin=$(_worker_redis_twin "$app" "$text")
             if [[ -n "$twin" ]]; then
                 error "'${app}' and '${twin}' are on the server's shared Valkey with the same key prefix (APP_NAME, REDIS_PREFIX): each would run the other's jobs"
@@ -385,19 +374,15 @@ _worker_redis_enable() {
                 exit 1
             fi ;;
     esac
-    if [[ -n "$port" && "$(_valkey_cli "$port" "$pass" PING 2>/dev/null || true)" != "PONG" ]]; then
-        error "The Valkey of '${app}' does not answer on 127.0.0.1:${port}: nothing was changed"
-        exit 1
-    fi
-    if [[ "$target" == none ]]; then
-        _env_apply_group "$env" false "Valkey (Redis)" "REDIS_HOST=127.0.0.1" "REDIS_PORT=${port}" "REDIS_PASSWORD=${pass}" \
-            || { error "Could not write ${env}"; exit 1; }
-    fi
+    valkey_env_keep "$app" || exit 1
+    valkey_app_ready "$app" "$text" || exit 1
+    port="$VALKEY_APP_PORT"; pass="$VALKEY_APP_PASS"
 
     queues=$(_worker_queues "$app" | paste -sd, -); queues="${queues:-default}"
     step "Trying Redis from '${app}'..."
     said=$(_worker_queue_ask "$app" redis "$queues")
     if [[ "$said" == no\ * ]]; then
+        valkey_env_back "$app"
         error "'${app}' cannot use Redis: ${said#no }"
         echo -e "  Its queues and workers are as they were."
         exit 1
@@ -435,6 +420,7 @@ _worker_redis_disable() {
         echo -e "  Its queues stay on Redis. No jobs table: php artisan make:queue-table (queue:table before Laravel 11), then deploy."
         exit 1
     fi
+    valkey_env_keep "$app" || exit 1
     step "Moving the queues of '${app}' to the database (each worker finishes the job it is on)..."
     _worker_redis_move "$app" database
     log_action "WORKER REDIS DISABLE: $app queues=${queues}"

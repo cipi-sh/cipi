@@ -14,6 +14,11 @@ All notable changes to Cipi are documented in this file.
   - `cipi worker redis disable <app>` goes back to the database. `cipi worker redis status <app>` says what the `.env` and each worker read, and how many jobs wait.
   - Not for an app with Horizon, which is on Redis already, nor with its queues on SQS. Two apps on the server's Valkey with the same key prefix would run each other's jobs: refused, with the way out (`cipi valkey isolate`).
   - From the shell only. An app that was moved by hand: run `enable` once, and it stays.
+- **`cipi cache <app> store redis|file|database`: where a Laravel app keeps its own cache, in one command.** What it writes with `Cache::remember()`, not the pages of nginx. It was `CACHE_STORE` by hand in the `.env`, then `config:cache`, then the workers and Octane: with one of the three forgotten, the site wrote to one cache and the workers read another. The command does all of it, and `cipi cache <app> store` says where the cache is (`--json`).
+  - The app is asked first: which variable its config reads (`CACHE_STORE`, or `CACHE_DRIVER` before Laravel 11), and whether something put in the new store comes back. When it does not, the reason is printed and nothing is changed: a Valkey that is down, a password that is wrong, a cache table that is not there.
+  - On the server's Valkey the keys get a prefix of the app's own, `CACHE_PREFIX=<app>-cache-`, unless the `.env` has one. A `.env` that names no Redis gets the server's.
+  - An app keeps its cache where it is until you run the command. It starts empty in its new place. The one on file or in the database stays where it was: the command prints how to delete it.
+  - Refused for WordPress, which has `cipi cache <app> object`, and for an app with its cache on ElastiCache (`cipi aws cache <app> off` first).
 - `cipi app status` says when `QUEUE_CONNECTION` and the workers name different connections, and which command ends it.
 
 ### Fixed
@@ -24,7 +29,8 @@ All notable changes to Cipi are documented in this file.
 
 ### Tests
 
-- `tests/verify-worker-redis.sh` (43 checks): the workers, the `.env` and the cached config moved to Redis and back, a worker written later, the jobs left behind, nothing changed when Redis, the config cache or the jobs table do not work, every place a Redis can be, the apps it is not for, Horizon switched off, clones and previews.
+- `tests/verify-worker-redis.sh` (44 checks): the workers, the `.env` and the cached config moved to Redis and back, a worker written later, the jobs left behind, nothing changed when Redis, the config cache or the jobs table do not work, every place a Redis can be, the apps it is not for, Horizon switched off, clones and previews.
+- `tests/verify-cache-store.sh` (36 checks): the cache of a Laravel app moved to Redis, file and database, on a real PHP; an app never deployed, one on Laravel 10, a Redis of its own and one elsewhere; nothing changed when the store, the Valkey, the cache table or the config cache do not work; the apps it is not for.
 - `tests/verify-panel-releases.sh` (27 checks): the other names are taken off before `cipi/api` goes in, nothing is taken off where there is only `cipi/api`, and every Composer command of the core for the API names `cipi/api`.
 
 ## [6.2.0] — 2026-12-28

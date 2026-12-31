@@ -42,6 +42,7 @@ ensure_apps_json_api_access() { :; }; log_action() { echo "log \$*" >> "$T/calls
 id() { return 0; }
 app_of_path() { return 1; }; _app_own_check() { :; }
 app_as() { shift; ( cd /; "\$@" ); }
+app_write() { cat > "\$2"; }
 sudo() { shift 2; "\$@"; }
 _supervisor_log_ready() { :; }; _app_limit() { echo "\$3"; }
 _valkey_cli() {
@@ -148,6 +149,8 @@ app fresh; rm -rf "${T:?}/home/fresh/current"; redis enable fresh
 [[ $RC == 0 && "$(conns fresh)" == "default:redis" ]] && has "cipi deploy fresh" && pass "never deployed, without a worker: it gets one, on Redis" || fail "fresh: $OUT"
 app old; sed -i '/^REDIS_/d' "$T/home/old/shared/.env"; worker old 8.4 default; redis enable old
 [[ $RC == 0 && "$(envof old REDIS_PASSWORD)" == sharedpw && "$(envof old REDIS_PORT)" == 6379 ]] && pass "a .env without REDIS_* gets the server's Valkey" || fail "old: $OUT"
+app bare; sed -i '/^REDIS_/d' "$T/home/bare/shared/.env"; worker bare 8.4 default; keep bare; touch "$T/home/bare/q/redis.down"; redis enable bare
+[[ $RC == 1 ]] && has "redis refused" && same bare off && pass "and is as it was when the app cannot use it" || fail "bare: $OUT"
 app own; printf 'port 6390\nrequirepass ownpw\n' > "$T/valkey/own.conf"; sed -i 's/6379/6390/' "$T/home/own/shared/.env"; worker own 8.4 default
 echo allkeys-lru > "$T/policy"; redis enable own; rm "$T/policy"
 [[ $RC == 0 ]] && called "valkey 6390 PING" && has "drops keys when its memory is full" && pass "a Valkey of its own is the one tried; one that evicts any key is named" || fail "own: $OUT"

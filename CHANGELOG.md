@@ -6,6 +6,8 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+## [6.3.0] — 2026-12-31
+
 ### Added
 
 - **An app whose database is elsewhere, from `cipi app create`.** On a managed database, Amazon RDS or another server: `--db-host=`, with `--db-port=`, `--db-name=`, `--db-user=`, `--db-password=` (or `--db-password-stdin`, which no local user can read in the process list) and `--engine=mariadb|pgsql`. For Laravel, WordPress, Symfony, Laravel Rust and Laravel Go, on any server. Cipi connects with that login before it makes anything: a wrong password, a firewall or a database that is not there is said then, with the address to let in, and nothing is created (`--db-no-check` goes on all the same). The `.env` is written for it. `--db-ssl-ca=` is for a Laravel app on a MySQL that wants TLS.

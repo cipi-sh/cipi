@@ -197,7 +197,7 @@ out=$(mp update pma); [[ $? -ne 0 && "$out" == *"Not updated: pma is at 9.9.1"* 
 mkdir -p "${TMP}/rel/kb-1.2.9/plugins"; echo new > "${TMP}/rel/kb-1.2.9/index.php"; echo "Version 1.2.9 (2026-12-01)" > "${TMP}/rel/kb-1.2.9/ChangeLog"; echo v1.2.9 > "${TMP}/cfg/web/tag"; tar -czf "${TMP}/cfg/web/v1.2.9.tar.gz" -C "${TMP}/rel" kb-1.2.9
 echo '{"pma":{"domain":"pma.test","php":"8.6","custom":true,"marketplace":"phpmyadmin","marketplace_login":"admin"},"kb":{"domain":"kb.test","php":"8.6","custom":true,"marketplace":"kanboard","marketplace_login":"admin"}}' > "${TMP}/cfg/apps.json"
 mkdir -p "$H/kb/htdocs/plugins/Mine" "$H/kb/shared"; echo old > "$H/kb/htdocs/index.php"; echo "Version 1.2.8 (2026-11-01)" > "$H/kb/htdocs/ChangeLog"; echo mine > "$H/kb/htdocs/config.php"; echo x > "$H/kb/htdocs/plugins/Mine/Plugin.php"; : > "${TMP}/cfg/calls"
-out=$(mp update kb); [[ $? -eq 0 && "$out" == *"1.2.8 → 1.2.9"* && "$(cat "$H/kb/htdocs/index.php" "$H/kb/htdocs/config.php" "$H/kb/htdocs/plugins/Mine/Plugin.php" | paste -sd' ')" == "new mine x" ]] && calls | grep -q '^RUN .* cli db:migrate' && pass "Kanboard, from its tag: settings and added plugins kept, tables migrated" || fail "kanboard: ${out} $(calls)"
+out=$(mp update kb); [[ $? -eq 0 && "$out" == *"1.2.8 → 1.2.9"* && "$(cat "$H/kb/htdocs/index.php" "$H/kb/htdocs/config.php" "$H/kb/htdocs/plugins/Mine/Plugin.php" | paste -sd' ')" == "new mine x" ]] && grep -q '^RUN .* cli db:migrate' "${TMP}/cfg/calls" && pass "Kanboard, from its tag: settings and added plugins kept, tables migrated" || fail "kanboard: ${out} $(calls)"
 
 echo "--- password, update"
 out=$(mp password pma); P=$(sed -n 's/^  Password: *\([^ ]*\).*/\1/p' <<< "$out"); [[ ${#P} -eq 20 && "$P" == "$(cat "${TMP}/cfg/pass")" && "$out" == *"Username:   admin"* ]] && pass "password: a new one, shown once" || fail "password: ${out}"
@@ -215,7 +215,7 @@ echo "--- what nginx refuses"
 echo '{"kb":{"domain":"kb.test","php":"8.6","custom":true},"wiki":{"domain":"w.test","php":"8.6","custom":true}}' > "${TMP}/cfg/apps.json"
 G '_mp_vhost kanboard kb; _mp_vhost mediawiki wiki' >/dev/null
 [[ "$(J .kb.php_entry)" == "index.php,jsonrpc.php" && "$(J .kb.nginx_custom | base64 -d)" == *"|data|"*"return 404"* && "$(J .wiki.path_info)" == true && "$(J '.kb.path_info // "no"')" == no ]] && pass "only the PHP files that are a way in run, the data folder answers 404" || fail "vhost: $(J .)"
-bad=""; for id in $(cut -d'|' -f1,3 <<< "$CAT" | sed -n 's/|files$//p'); do case "$id" in wordpress|phpmyadmin|snappymail) continue ;; esac; sed -n '/^_mp_vhost()/,/^}$/p' "${ROOT}/lib/marketplace-files.sh" | grep -qE "^        ([a-z|]+\\|)?${id}(\\|[a-z|]+)?\\)" || bad+=" $id"; done
+rules=$(sed -n '/^_mp_vhost()/,/^}$/p' "${ROOT}/lib/marketplace-files.sh"); bad=""; for id in $(cut -d'|' -f1,3 <<< "$CAT" | sed -n 's/|files$//p'); do case "$id" in wordpress|phpmyadmin|snappymail) continue ;; esac; grep -qE "^        ([a-z|]+\\|)?${id}(\\|[a-z|]+)?\\)" <<< "$rules" || bad+=" $id"; done
 [[ -z "$bad" ]] && pass "each release of files has its own rules" || fail "no rules:${bad}"
 
 echo "--- the first certificate"
@@ -230,7 +230,8 @@ grep -q 'marketplace_https "$app"' "${ROOT}/lib/ssl.sh" && pass "cipi ssl instal
 
 echo "--- the command"
 grep -qE '^ {8}marketplace\) .*require_root; source "\$\{CIPI_LIB\}/marketplace.sh"; marketplace_command "\$@" ;;$' "${ROOT}/cipi" && pass "dispatched" || fail "dispatch"
-out=$(CIPI_LIB="${ROOT}/lib" bash "${ROOT}/cipi" help marketplace 2>&1 | sed 's/\x1b\[[0-9;]*m//g'); [[ "$out" == *"cipi marketplace install <id>"* ]] && pass "help" || fail "help: ${out:0:300}"
+sed "s|^readonly CIPI_LIB=.*|readonly CIPI_LIB=\"${ROOT}/lib\"|; s|^readonly CIPI_CONFIG=.*|readonly CIPI_CONFIG=\"${TMP}/cfg\"|" "${ROOT}/cipi" > "${TMP}/cipi"
+out=$(bash "${TMP}/cipi" help marketplace 2>&1 | sed 's/\x1b\[[0-9;]*m//g'); [[ "$out" == *"cipi marketplace install <id>"* ]] && pass "help" || fail "help: ${out:0:300}"
 for c in 'list --json' 'show \*' 'install \*' 'password \*' 'update \*'; do grep -qE "^ +/usr/local/bin/cipi marketplace ${c}, \\\\$" "${ROOT}/lib/cipi-api-sudoers.sh" || fail "sudoers ${c}"; done; pass "the panel's sudoers"
 bad=$(comm -3 <(sort <<< "$IDS") <(sed -n '/^        marketplace)/,/^            esac/p' "${ROOT}/lib/completion.sh" | sed -n 's/.*show|install) *sub="\([^"]*\)".*/\1/p' | tr ' ' '\n' | sort)); [[ -z "$bad" ]] && pass "completion has the same entries" || fail "completion: ${bad}"
 grep -q '"marketplace|Marketplace' "${ROOT}/lib/app.sh" && pass "in the wizard of cipi app create" || fail "wizard"

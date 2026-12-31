@@ -391,12 +391,17 @@ _ocache_plugin_package() {   # <app>
     fi
 }
 
+# What installs the plugin's drop-in on Bedrock and Radicle. They set
+# DISALLOW_FILE_MODS (outside development), so wp-admin shows Settings → Redis
+# → Enable Object Cache disabled; WP-CLI has no such check.
+_ocache_enable_cmd() { printf 'sudo cipi app run %s wp redis enable\n' "$1"; }   # <app>
+
 _ocache_env_howto() {   # <app>
     local rel; rel=$(_ocache_app_config "$1"); rel="${rel#"$(_ocache_project "$1")/"}"
     echo -e "  ${BOLD}Once, in the repository${NC} — in ${rel}, with its other Config::define lines:"
     printf '%s\n' "      Config::define('WP_REDIS_HOST', env('WP_REDIS_HOST'));" "      Config::define('WP_REDIS_PORT', env('WP_REDIS_PORT'));" \
         "      Config::define('WP_REDIS_PASSWORD', env('WP_REDIS_PASSWORD'));" "      Config::define('WP_REDIS_DISABLED', env('WP_REDIS_DISABLED') ?? false);"
-    echo -e "  ${DIM}and the plugin: composer require $(_ocache_plugin_package "$1") — commit, deploy, activate it, then Settings → Redis → Enable Object Cache.${NC}"
+    echo -e "  ${DIM}and the plugin: composer require $(_ocache_plugin_package "$1") — commit, deploy, activate it, then: $(_ocache_enable_cmd "$1")${NC}"
 }
 
 _ocache_on_dotenv() {   # <app> [--memory=64mb]
@@ -471,7 +476,7 @@ _ocache_on_dotenv() {   # <app> [--memory=64mb]
     if _ocache_wired "$app"; then
         case "$(_ocache_dropin "$app")" in
             redis-cache) echo -e "  ${DIM}The project reads them, and the Redis Object Cache drop-in is there: WordPress uses it from the next request.${NC}" ;;
-            none) echo -e "  ${BOLD}One step in WordPress:${NC} the plugin ${BOLD}Redis Object Cache${NC} (composer require $(_ocache_plugin_package "$app")), activated; then Settings → Redis → ${BOLD}Enable Object Cache${NC}" ;;
+            none) echo -e "  ${BOLD}One step in WordPress:${NC} the plugin ${BOLD}Redis Object Cache${NC} (composer require $(_ocache_plugin_package "$app")), activated; then: ${BOLD}$(_ocache_enable_cmd "$app")${NC}" ;;
             *) warn "The object-cache.php in the content folder is another plugin's: it does not read WP_REDIS_* — replace it with Redis Object Cache's" ;;
         esac
     else
@@ -692,7 +697,12 @@ _ocache_status() {   # <app> [--json]
     fi
     case "$(jq -r .dropin <<< "$j")" in
         redis-cache) echo -e "  WordPress: ${GREEN}the Redis Object Cache drop-in is installed${NC}" ;;
-        none) echo -e "  WordPress: ${YELLOW}one step left${NC} — install and activate the plugin ${BOLD}Redis Object Cache${NC}, then Settings → Redis → ${BOLD}Enable Object Cache${NC}" ;;
+        none)
+            if [[ "$(jq -r .config.target <<< "$j")" == ".env" ]]; then
+                echo -e "  WordPress: ${YELLOW}one step left${NC} — install and activate the plugin ${BOLD}Redis Object Cache${NC}, then: ${BOLD}$(_ocache_enable_cmd "$app")${NC}"
+            else
+                echo -e "  WordPress: ${YELLOW}one step left${NC} — install and activate the plugin ${BOLD}Redis Object Cache${NC}, then Settings → Redis → ${BOLD}Enable Object Cache${NC}"
+            fi ;;
         *) warn "wp-content/object-cache.php is another plugin's ($(jq -r .dropin <<< "$j")): it does not read the WP_REDIS_* lines — replace it with Redis Object Cache's" ;;
     esac
     echo -e "  ${DIM}Empty it: ${CYAN}sudo cipi cache ${app} object flush${NC}${DIM} — more memory: sudo cipi cache ${app} object memory 128mb${NC}\n"

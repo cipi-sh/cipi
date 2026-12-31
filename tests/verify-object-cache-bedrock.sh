@@ -166,9 +166,26 @@ for t in "bedc|WP Packages, Bedrock since March 2026|${WPPKG}|wp-plugin/redis-ca
     printf '%s' "$APPCONF" > "$cfgf"; rm -f "$CG/home/$a/htdocs/composer.json"
 done
 
+echo "--- the drop-in: the command, not a button wp-admin has off"
+# Bedrock and Radicle set DISALLOW_FILE_MODS: Redis Object Cache shows Enable Object Cache disabled, and wp redis enable works.
+for t in "bedc:Bedrock, a custom app:htdocs/config" "radc:Radicle, a custom app:htdocs/bedrock" "bedw:Bedrock, made with --wordpress:current/config"; do
+    IFS=: read -r a what dir <<< "$t"; cfgf="$CG/home/$a/$dir/application.php"; cmd="sudo cipi app run ${a} wp redis enable"
+    oc "$a" off >/dev/null 2>&1; printf '%s' "$APPCONF" > "$cfgf"
+    out=$(oc "$a" on); st=$(oc "$a")
+    printf "Config::define('WP_REDIS_HOST', env('WP_REDIS_HOST'));\n" >> "$cfgf"
+    oc "$a" off >/dev/null 2>&1; out2=$(oc "$a" on); st2=$(oc "$a"); oc "$a" off >/dev/null 2>&1; printf '%s' "$APPCONF" > "$cfgf"
+    grep -qF "$cmd" <<< "$out" && grep -qF "$cmd" <<< "$out2" && ! grep -q 'Enable Object Cache' <<< "${out}${out2}" \
+        && pass "${what}: object on ends with ${cmd}, before the project reads the .env and after" || fail "${what}: object on: ${out} / ${out2}"
+    [[ "$(grep -cF "$cmd" <<< "$st")" == 2 ]] && grep -qF "$cmd" <<< "$st2" && ! grep -q 'Enable Object Cache' <<< "${st}${st2}" \
+        && pass "… and the status says the same" || fail "${what}: status: ${st} / ${st2}"
+done
+
 echo "--- classic WordPress: as before"
 : > "$CG/valkey.log"
 rc=0; out=$(oc clas on) || rc=$?
+grep -qF 'One step in WordPress: Plugins → Add New → Redis Object Cache → Install, Activate; then Settings → Redis → Enable Object Cache' <<< "$out" \
+    && grep -qF 'WordPress: one step left — install and activate the plugin Redis Object Cache, then Settings → Redis → Enable Object Cache' <<< "$(oc clas)" \
+    && pass "the step left in WordPress is the button, word for word" || fail "clas step: ${out} / $(oc clas)"
 [[ $rc -eq 0 ]] && grep -q "define( 'WP_REDIS_PORT'" "$CG/home/clas/htdocs/wp-config.php" && grep -q '^create clas ' "$CG/valkey.log" && [[ "$(jq -r '.clas.object_cache.enabled' "$CG/apps.json")" == true ]] \
     && pass "at the root of htdocs: its Valkey, its lines in wp-config.php" || fail "clas rc=${rc}: ${out}"
 rc=0; out=$(oc pubc on) || rc=$?

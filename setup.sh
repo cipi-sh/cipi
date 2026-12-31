@@ -253,10 +253,10 @@ setup_swap() {
 setup_system() {
     step_msg "Configuring system..."
 
-    # Default editor
+    # Default editor: nano, unless one is set (/etc/environment, ~/.profile)
     cat > /etc/profile.d/cipi-env.sh <<'EOF'
-export EDITOR=nano
-export VISUAL=nano
+export EDITOR="${EDITOR:-nano}"
+export VISUAL="${VISUAL:-$EDITOR}"
 EOF
     chmod +x /etc/profile.d/cipi-env.sh
 
@@ -780,8 +780,9 @@ setup_ssh() {
     # SSH_CLIENT/SSH_CONNECTION survive sudo so `cipi crowdsec enable` can
     # allowlist the session it is typed from. Without them PermitRootLogin=no
     # plus `sudo cipi` means the operator's own IP is never allowlisted.
+    # EDITOR: cipi app env, auth edit and nginx edit open the editor it names.
     cat > /etc/sudoers.d/cipi-sudo <<'SUDOEOF'
-Defaults:cipi env_keep += "SSH_USER_AUTH SSH_CLIENT SSH_CONNECTION"
+Defaults:cipi env_keep += "SSH_USER_AUTH SSH_CLIENT SSH_CONNECTION EDITOR"
 cipi ALL=(root) NOPASSWD: /usr/local/bin/cipi *
 SUDOEOF
     chmod 440 /etc/sudoers.d/cipi-sudo

@@ -1996,7 +1996,7 @@ _update_apps_public() {
             basic_auth, www_redirect, redirect, redirects, proxies, force_https, custom, docroot, engine,
             octane, octane_port, reverb, reverb_port, horizon, schedule, node_build,
             cloned_from, predeploy_snapshot, limits, ini, health_url, health_expect,
-            ssl_dns_provider, backup_profiles, search, databases, page_cache,
+            ssl_dns_provider, backup_profiles, search, databases, db_at, page_cache,
             runtime, node_mode, node_version, node_framework, node_output, node_start, node_health, node_ports, node_shared_dirs, shared_dirs, node_switch,
             framework,
             preview_of, preview_keep, git_public, webhook_auto: (.webhook_auto // "on"),
@@ -3320,6 +3320,25 @@ app_rm() {   # <app> <path>…
 }
 app_mkdir() {   # <app> <dir> [mode]
     _app_file_op "$1" "$2" 'umask 022; mkdir -p "$1" || exit 1; if [[ -n "$2" ]]; then chmod "$2" "$1" || exit 1; fi; exit 0' "${3:-}" < /dev/null
+}
+
+# The editor of whoever typed the command: $EDITOR, or nano when it is not set
+# or is not on this server. In CIPI_EDITOR, word by word: it may carry options
+# ("vim -n"). sudo drops the variable, so until 6.3.0 it was always nano: it
+# keeps it for the cipi user now (/etc/sudoers.d/cipi-sudo), and for nobody
+# else — not for the panel, nor for an app. Whatever it names runs as the user
+# whose file it edits, or as the one who typed the command.
+# shellcheck disable=SC2034
+cipi_editor_pick() {
+    local -a words=()
+    read -ra words <<< "${EDITOR:-}" || true
+    CIPI_EDITOR=(nano)
+    [[ ${#words[@]} -gt 0 ]] || return 0
+    if type -P -- "${words[0]}" >/dev/null 2>&1; then
+        CIPI_EDITOR=("${words[@]}")
+    else
+        warn "EDITOR is '${words[0]}', which is not on this server: opening nano"
+    fi
 }
 
 # The directory, and deploy.log in it — the one log both root (`cipi deploy`)

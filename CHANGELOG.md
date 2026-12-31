@@ -6,12 +6,32 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **An app whose database is elsewhere, from `cipi app create`.** On a managed database, Amazon RDS or another server: `--db-host=`, with `--db-port=`, `--db-name=`, `--db-user=`, `--db-password=` (or `--db-password-stdin`, which no local user can read in the process list) and `--engine=mariadb|pgsql`. For Laravel, WordPress, Symfony, Laravel Rust and Laravel Go, on any server. Cipi connects with that login before it makes anything: a wrong password, a firewall or a database that is not there is said then, with the address to let in, and nothing is created (`--db-no-check` goes on all the same). The `.env` is written for it. `--db-ssl-ca=` is for a Laravel app on a MySQL that wants TLS.
+- **`cipi app create --sqlite`**: a Laravel, Symfony, Laravel Rust or Laravel Go app on SQLite, in a file in `~/shared` that every release finds.
+- **SQLite apps are in the backups.** A backup profile that takes databases takes theirs, in `databases/sqlite/<app>.sqlite.gz`: a copy made by SQLite, whole while the app writes. `cipi db backup <app>`, `cipi db restore <app> <file>`, the pre-deploy snapshot, `cipi app clone --with-db`, `cipi preview` and `cipi sync --with-db` do the same.
+
 ### Fixed
 
+- **On a server without a database server, a new app was configured for one.** Installed with `DATABASE=none`, or after `cipi db uninstall … --remove`, `cipi app create` wrote `DB_HOST=127.0.0.1` and a login nobody had made in the `.env` of a Laravel app: its first deploy stopped at the migrations. The other types were refused unless `--no-db`. At a terminal Cipi now asks where the app's database is: elsewhere, with its address and login, or SQLite. Without a terminal (the panel, a script) the app has SQLite, and works. WordPress has no SQLite: it is refused before anything is made, with the flags to give.
+- **`cipi db list` failed on such a server** with "No database engines installed", and the panel's Databases page with it. It says that there is no database server, and `--json` gives an empty list with `local: false`.
+- **What Cipi did to "the app's database" on such a server.** `cipi app show`, `cipi app status`, `cipi app reset-db-password` and `cipi app delete` spoke of a MariaDB that was not there. They say where the data is: SQLite, or the database and its host (never the login). The entry in `apps.json` has `db_at`: `sqlite` or `external`.
+- **`cipi app env` opened nano whatever `$EDITOR` said**: sudo drops the variable. It is kept now, for the `cipi` user alone, and `cipi app env`, `cipi auth edit` and `cipi nginx edit` open the editor it names. nano is for when it is not set, or names a program that is not on the server. Set it in `~/.profile` or `~/.bashrc` of the `cipi` user: `export EDITOR=vim`. The editor of `cipi nginx edit` runs as the user who typed the command, no longer as root.
 - **A server's API could be installed twice, under two names, with one copy never updated.** The API is `cipi/api` on Packagist, and that is all Cipi asks for. Until December 2026 Packagist also had `cipi-sh/api`, made from the same repository. On a server where somebody had required that one by hand, or where `andreapollastri/cipi-api`, the name up to 4.2.5, was still there, Composer put `cipi/api` next to it: the same classes twice, one of them old. `cipi api update`, which runs every night, and `cipi api upgrade` now take the other name off first. A server that has only `cipi/api` sees no difference.
+
+### On update
+
+- On a server without a database server, migration 6.3.0 looks at the apps that are there. A Laravel app that was never deployed and has the `.env` Cipi wrote goes to SQLite: `cipi deploy <app>` then works. One that you pointed at another server, or at SQLite, is as it was, and Cipi notes where its data is. One that is live and still names `127.0.0.1` is not touched: the update names it, with the command. Where something of yours listens on port 3306 or 5432, no `.env` is changed.
+- On a server with MariaDB, MySQL or PostgreSQL nothing changes: `cipi app create` makes the app's database there and asks nothing more.
+- If `EDITOR` is set for the `cipi` user, `cipi app env` opens it from now on.
 
 ### Tests
 
+- `tests/verify-no-database-server.sh` (79): `cipi app create` run for real on a copy of `lib/`, for each type, on SQLite, on a database elsewhere and at a terminal; what a login that does not open says, and that it leaves nothing behind; the password in no log and on no command line; show, status, snapshot, backup, restore, clone, preview and sync; migration 6.3.0 on six apps, twice.
+- `tests/verify-editor.sh` (16): the editor `$EDITOR` names, with its options, as the app's user; nano without it; the sudoers file.
+- `tests/verify-db-uninstall.sh`: a Laravel app on a server without a database server is no longer pointed at one.
+- `tests/verify-5.6.0.sh`: the order of the questions of `cipi app create` is looked for in `app_create`; its line leaves `tests/known-failures.txt`.
 - `tests/verify-panel-releases.sh` (27 checks): the other names are taken off before `cipi/api` goes in, nothing is taken off where there is only `cipi/api`, and every Composer command of the core for the API names `cipi/api`.
 
 ## [6.2.0] — 2026-12-28

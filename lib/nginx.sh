@@ -1897,11 +1897,20 @@ nginx_custom_reset() {
     log_action "NGINX CUSTOM RESET: ${app}"
 }
 
+_nginx_edit_as() {   # <user, or empty: as we are> <command> [args…]
+    local who="$1"; shift
+    if [[ -n "$who" ]]; then app_as "$who" "$@"; else "$@"; fi
+}
+
 nginx_custom_edit() {
     local app="${1:-}"; _nginx_custom_require "$app" "edit <app>"
     _nginx_custom_from_api && { error "cipi nginx edit is for a terminal — the API uses: cipi nginx set"; exit 1; }
     [[ -t 0 && -t 1 ]] || { error "cipi nginx edit needs a terminal — in a script: cipi nginx set ${app} --file=<path>"; exit 1; }
-    local tmp text current
+    # The editor runs as the user who typed the command, on a file of theirs —
+    # what sudoedit does: $EDITOR is a program of their choice, not root's.
+    local tmp text current who="${SUDO_USER:-}"
+    [[ "${EUID:-$(id -u)}" -eq 0 && "$who" != "root" ]] && id "$who" &>/dev/null || who=""
+    cipi_editor_pick
     current=$(nginx_custom_get "$app"; printf x); current="${current%x}"
     tmp=$(mktemp /tmp/cipi-nginx-XXXXXX.conf) || { error "mktemp failed"; exit 1; }
     chmod 600 "$tmp"
@@ -1918,11 +1927,12 @@ nginx_custom_edit() {
 # }
 TEMPLATE
     fi
+    [[ -z "$who" ]] || chown "$who" "$tmp"
     while true; do
-        ${EDITOR:-nano} "$tmp" || { rm -f "$tmp"; error "The editor exited with an error — nothing changed"; exit 1; }
-        text=$(cat "$tmp"; printf x); text="${text%x}"; text="${text//$'\r'/}"
+        _nginx_edit_as "$who" "${CIPI_EDITOR[@]}" "$tmp" || { rm -f "$tmp"; error "The editor exited with an error — nothing changed"; exit 1; }
+        text=$(_nginx_edit_as "$who" cat "$tmp" < /dev/null; printf x); text="${text%x}"; text="${text//$'\r'/}"
         # Only comments and blank lines: nothing to include.
-        grep -qvE '^[[:space:]]*(#.*)?$' "$tmp" || text=""
+        grep -qvE '^[[:space:]]*(#.*)?$' <<< "$text" || text=""
         if [[ "${text%$'\n'}" == "${current%$'\n'}" ]]; then
             rm -f "$tmp"; info "No change"; return 0
         fi

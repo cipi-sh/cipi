@@ -320,7 +320,7 @@ _db_link() {
     local have; have=$(db_list_databases "$engine" 2>/dev/null || true)
     grep -qx -- "$name" <<< "$have" || { error "No database '${name}' on $(_db_engine_shown "$engine")"; exit 1; }
     local own_engine; own_engine=$(app_get "$app" engine); [[ -z "$own_engine" ]] && own_engine="mariadb"
-    if [[ "$name" == "$app" && "$(app_get "$app" custom)" != "true" && "$(db_normalize_engine "$own_engine" 2>/dev/null || echo mariadb)" == "$engine" ]]; then
+    if [[ "$name" == "$app" && "$(app_get "$app" custom)" != "true" && -z "$(app_get "$app" db_at)" && "$(db_normalize_engine "$own_engine" 2>/dev/null || echo mariadb)" == "$engine" ]]; then
         info "'${name}' is the database created with '${app}' — it is already shown as its own"
         return 0
     fi
@@ -1081,7 +1081,7 @@ _db_switch() {
         exit 1
     fi
     apps=$(vault_read apps.json 2>/dev/null | jq -r '
-        to_entries[] | select((.value.custom // false) | not)
+        to_entries[] | select((.value.custom // false) | not) | select((.value.db_at // "") == "")
         | select((.value.engine // "mariadb") == "mariadb") | .key' 2>/dev/null | paste -sd' ' - || true)
     reg=$(vault_read databases.json 2>/dev/null | jq -r '(.mariadb // {}) | keys[]' 2>/dev/null | paste -sd' ' - || true)
     if [[ -n "$dbs" || -n "$apps" || -n "$reg" ]]; then
@@ -1354,9 +1354,8 @@ HBA
 # DB_HOST is not in the way; that is the case this is for.
 #
 # The default engine moves to the other one when it is installed. With none
-# installed the server has no local database: `cipi app create` then makes a
-# Laravel app without one (its DB_* lines are in .env, to point elsewhere),
-# and `cipi db install <engine>` brings one back. A server installed with
+# installed the server has no local database: `cipi app create` then asks for
+# one elsewhere, or uses SQLite (lib/app-db.sh), and `cipi db install <engine>` brings one back. A server installed with
 # DATABASE=none (setup.sh) starts in the same state.
 
 [[ -z "${DB_UNINSTALL_DUMPS:-}" ]] && DB_UNINSTALL_DUMPS="/var/backups/cipi-db-uninstall"
@@ -1934,7 +1933,18 @@ _db_list() {
         done
     fi
 
-    [[ ${#engines[@]} -eq 0 ]] && { error "No database engines installed"; exit 1; }
+    # No database server on this machine is not a failure: installed with
+    # DATABASE=none, or after `cipi db uninstall … --remove`. It stopped here
+    # with an error, and the panel's Databases page with it.
+    if [[ ${#engines[@]} -eq 0 ]]; then
+        if [[ "${ARG_json:-}" == "true" ]]; then
+            jq -n '{databases: [], local: false}'
+            return 0
+        fi
+        info "No database server on this machine: the apps here keep their data in SQLite or in a database elsewhere (cipi app show <app>)"
+        echo -e "  A server here: ${CYAN}cipi db install mariadb|pgsql${NC}"
+        return 0
+    fi
 
     local db_meta app_meta
     db_meta=$(vault_read databases.json 2>/dev/null) || db_meta="{}"
@@ -1950,7 +1960,7 @@ _db_list() {
     done < <(jq -r 'to_entries[] | .key as $a | (.value.databases // [])[] | select((.name // "") != "") | [$a, (.engine // "mariadb"), .name] | @tsv' <<< "$app_meta" 2>/dev/null || true)
     while IFS=$'\t' read -r _la _le; do
         [[ -n "$_la" ]] && _DBL_OWN["$_la"]="$_le"
-    done < <(jq -r 'to_entries[] | select((.value.custom // false) != true) | [.key, (.value.engine // "mariadb")] | @tsv' <<< "$app_meta" 2>/dev/null || true)
+    done < <(jq -r 'to_entries[] | select((.value.custom // false) != true and (.value.db_at // "") == "") | [.key, (.value.engine // "mariadb")] | @tsv' <<< "$app_meta" 2>/dev/null || true)
     _DBL_APPS=$(jq -r 'keys[]' <<< "$app_meta" 2>/dev/null | tr '\n' ' ' || true)
 
     if [[ "$_DBL_JSON" == false ]]; then
@@ -2087,10 +2097,28 @@ _db_delete() {
     success "'${name}' deleted ($(_db_engine_shown "$engine"))"
 }
 
+# <name> is an app on SQLite (lib/app-db.sh): its file is what cipi db backup
+# and restore are asked for, unless --engine= says a server's.
+_db_name_is_sqlite() {   # <name>
+    [[ -z "${ARG_engine:-}" || "${ARG_engine:-}" == "sqlite" ]] || return 1
+    app_exists "$1" && [[ -n "$(app_get "$1" db_at)" ]] || return 1
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/app-db.sh"
+    [[ "$(app_db_json "$1" | jq -r .at)" == "sqlite" ]]
+}
+
 _db_backup() {
     local name="${1:-}"; [[ -z "$name" ]] && { error "Usage: cipi db backup <name> [--engine=]"; exit 1; }
     validate_db_name "$name" || { error "Invalid name"; exit 1; }
     parse_args "$@"
+    if _db_name_is_sqlite "$name"; then
+        local out; out="${CIPI_LOG}/backups/sqlite_${name}_$(date +%Y%m%d_%H%M%S).sqlite.gz"
+        mkdir -p "${CIPI_LOG}/backups"
+        step "Backing up the SQLite database of '${name}'..."
+        app_db_sqlite_dump "$name" "$out" || { error "Backup failed"; exit 1; }
+        success "Saved: ${out} ($(du -h "$out"|cut -f1))"
+        return 0
+    fi
     local RESOLVED_ENGINE=""
     _db_resolve_name_engine "$name" || exit 1
     local engine="$RESOLVED_ENGINE"
@@ -2109,7 +2137,7 @@ _db_backup() {
 _db_read_dump() {
     local file="${1:-}"
     [[ -z "$file" || "$file" == -* ]] && { error "Usage: cipi db read-dump <file> [--size]   (a file of ${CIPI_LOG}/backups)"; exit 1; }
-    [[ "$file" =~ ^(mariadb|pgsql)_[a-z][a-z0-9_]{1,63}_[0-9]{8}_[0-9]{6}\.sql\.gz$ ]] \
+    [[ "$file" =~ ^((mariadb|pgsql)_[a-z][a-z0-9_]{1,63}_[0-9]{8}_[0-9]{6}\.sql|sqlite_[a-z][a-z0-9_]{1,63}_[0-9]{8}_[0-9]{6}\.sqlite)\.gz$ ]] \
         || { error "Not the name of a dump of cipi db backup"; exit 1; }
     parse_args "$@"
     local path="${CIPI_LOG}/backups/${file}"
@@ -2135,6 +2163,13 @@ _db_restore() {
     parse_args "$@"
     if [[ "${ARG_force:-}" != "true" ]] && [[ -t 0 ]]; then
         confirm "Restore '${name}' from '${file}'?" || { info "Cancelled"; return; }
+    fi
+    if _db_name_is_sqlite "$name"; then
+        step "Restoring the SQLite database of '${name}'..."
+        app_db_sqlite_restore "$name" "$file" "$reader" || { error "Restore failed — the database is as it was"; exit 1; }
+        log_action "DB RESTORED: ${name} (sqlite)"
+        success "'${name}' restored (SQLite)"
+        return 0
     fi
     local RESOLVED_ENGINE=""
     _db_resolve_name_engine "$name" || exit 1

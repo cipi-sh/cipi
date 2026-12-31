@@ -42,7 +42,7 @@ On a fresh Ubuntu 24.04 or 26.04 server, over SSH (the install takes about ten m
 wget -O - https://cipi.sh/setup.sh | bash
 ```
 
-It installs MariaDB unless you say otherwise. Your databases live elsewhere — a managed one, another server, one you manage with [Mario](https://mario.web.ap.it)? Answer *None* when it asks, or `wget -O - https://cipi.sh/setup.sh | DATABASE=none bash`. A server here can come later: `sudo cipi db install mariadb`.
+It installs MariaDB unless you say otherwise. Your databases live elsewhere — a managed one, another server, one you manage with [Mario](https://mario.web.ap.it)? Answer *None* when it asks, or `wget -O - https://cipi.sh/setup.sh | DATABASE=none bash`. `cipi app create` then asks for the address of the app's database (`--db-host=`), or keeps its data in SQLite (`--sqlite`). A server here can come later: `sudo cipi db install mariadb`.
 
 Then ship your app:
 

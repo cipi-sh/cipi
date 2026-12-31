@@ -1155,7 +1155,7 @@ lnk=$(grep -n '_db_link_set "$app_user" "$db_new_engine" "$db_new"' <<< "$body" 
 sav=$(grep -n 'app_save "$app_user"' <<< "$body" | tail -n 1 | cut -d: -f1)
 [[ -n "$chk" && -n "$mk" && -n "$usr" && -n "$lnk" && -n "$sav" ]] && (( chk < usr && usr < mk && sav < lnk )) \
     && pass "app create: checked before the user is created, made with the app, linked once the app is saved" || fail "app create order: check=${chk} user=${usr} make=${mk} save=${sav} link=${lnk}"
-grep -q '\[\[ "$db_new" == "true" \]\] && db_new="$app_user"' <<< "$body" && grep -q 'elif \[\[ "$app_type" != "laravel" && -t 0 \]\]; then' <<< "$body" && grep -q '"${ARG_no_db:-}" != "true"' <<< "$body" \
+grep -q '\[\[ "$db_new" == "true" \]\] && db_new="$app_user"' <<< "$body" && grep -q 'elif \[\[ "$app_type" != "laravel" && "$db_server" == true && -t 0 \]\]; then' <<< "$body" && grep -q '"${ARG_no_db:-}" != "true"' <<< "$body" \
     && pass "--db alone: the app's name; no flag: asked at a terminal only, and never of a Laravel app; --no-db: not asked" || fail "app create: flag and question"
 line=$(grep -F 'echo -e "  ${BOLD}Database${NC}    ${CYAN}${db_new}${NC} / ${CYAN}${db_new_pass}${NC}' <<< "$body")
 [[ -n "$line" ]] && [[ "$(printf '  Database    wpblog / s3cr3tPASS  (MariaDB)\n' | grep -cE 'Database[[:space:]]+[^[:space:]]+[[:space:]]*/[[:space:]]*[^[:space:]]+')" == 1 ]] \

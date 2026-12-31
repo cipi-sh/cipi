@@ -951,7 +951,7 @@ grep -q 'REDISCLI_AUTH="\$pass"' "${LIB}/valkey.sh" && ! grep -qE 'valkey-cli[^|
     && grep -q 'COPY REPLACE AUTH " . hx(\$pw)' "${LIB}/valkey.sh" \
     && pass "no password on a command line: the environment for the client, standard input (hex-quoted) for the copy" || fail "a Valkey password may reach a command line"
 grep -q 'REDIS_HOST|REDIS_PORT|REDIS_PASSWORD|REDIS_USERNAME|REDIS_URL) continue' "${LIB}/app.sh" && pass "cipi app clone: the clone does not inherit the source's Valkey" || fail "clone copies REDIS_* from the source"
-grep -q 'CIPI_KEEP_REDIS_PASSWORD="\$local_redis_pass"' "${LIB}/sync.sh" && grep -q 'DB_PORT DB_CONNECTION REDIS_HOST REDIS_PORT REDIS_PASSWORD' "${LIB}/sync.sh" && grep -q 'valkey_sync_adopt "\$app"' "${LIB}/sync.sh" && grep -q 'valkey_sync_keep "\$app"' "${LIB}/sync.sh" \
+grep -q 'CIPI_KEEP_REDIS_PASSWORD="\$local_redis_pass"' "${LIB}/sync.sh" && grep -q 'split("DB_CONNECTION DB_HOST DB_PORT .* REDIS_HOST REDIS_PORT REDIS_PASSWORD"' "${LIB}/sync.sh" && grep -q 'valkey_sync_adopt "\$app"' "${LIB}/sync.sh" && grep -q 'valkey_sync_keep "\$app"' "${LIB}/sync.sh" \
     && pass "cipi sync: an existing app keeps this server's Valkey settings; an imported one gets an instance here" || fail "sync does not handle Valkey"
 grep -q 'valkey_instance_create "\$app_user"' "${LIB}/app.sh" && grep -q 'ARG_valkey:-own' "${LIB}/app.sh" && grep -q 'valkey_instance_remove "\$app"' "${LIB}/app.sh" \
     && pass "a new Laravel app gets its instance (--valkey=shared for the old behaviour); it goes with the app" || fail "app create/delete do not manage the instance"

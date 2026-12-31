@@ -168,7 +168,7 @@ _app_create_db_check() {   # <laravel|custom|node|wordpress|symfony> <app> <data
     db_ensure_engine_state
     if ! db_engine_is_installed mariadb && ! db_engine_is_installed pgsql; then
         error "No database server on this machine: '${name}' cannot be made here."
-        echo "  The app without a database here (it reads one elsewhere): --no-db   ·   a server again: cipi db install <engine>"
+        echo "  One elsewhere: --db-host= --db-name= --db-user= --db-password=   ·   none for now: --no-db   ·   a server here: cipi db install <engine>"
         return 1
     fi
     # WordPress speaks MySQL only: no menu, and PostgreSQL is refused.
@@ -257,7 +257,7 @@ app_create() {
     [[ -n "$php_ver" ]] || php_ver=$(php_app_default)
     local env_label="${ARG_env:-production}"
     local is_custom="${ARG_custom:-false}"
-    local db_engine="${ARG_engine:-}" db_local=true
+    local db_engine="${ARG_engine:-}"
     local octane_server="" octane_port="" valkey_port=""
 
     # WordPress and Symfony, deployed in releases (lib/frameworks.sh):
@@ -486,20 +486,29 @@ app_create() {
         error "--no-queue, --no-scheduler and --ssr are for Laravel Rust and Laravel Go apps (--rust, --go)"; exit 1
     fi
 
+    # A database that is not one of this server's (lib/app-db.sh): SQLite
+    # (--sqlite), or one elsewhere (--db-host=…). And a server that has no
+    # database server at all: there the app needs one of the two, below.
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/app-db.sh"
+    local db_kind="" db_server=true
+    case "$app_type" in
+        laravel|wordpress|symfony) db_kind="$app_type" ;;
+        node) if [[ "$is_rust" == true ]]; then db_kind="rust"; elif [[ "$is_go" == true ]]; then db_kind="go"; fi ;;
+    esac
+    app_db_flags "$db_kind" || exit 1
+    db_ensure_engine_state
+    if ! db_engine_is_installed mariadb && ! db_engine_is_installed pgsql; then db_server=false; fi
+
     # Database engine (Laravel only) — chosen right after the type, before the
     # details. One engine installed: nothing to choose.
     if [[ "$app_type" == "laravel" ]]; then
-        db_ensure_engine_state
         local default_engine
         default_engine=$(db_get_default_engine)
-        if ! db_engine_is_installed mariadb && ! db_engine_is_installed pgsql; then
-            # A server with no database server of its own (cipi db uninstall
-            # … --remove): its apps read theirs elsewhere — Amazon RDS, a
-            # managed database. The app is created without one here; the
-            # engine (--engine=, else the server's default) only says which
-            # DB_CONNECTION its .env is written for.
-            db_local=false
-            [[ -z "$db_engine" ]] && db_engine="$default_engine"
+        if [[ "$db_server" == false || -n "$APPDB_AT" ]]; then
+            # No database of its own on this server: the engine (--engine=,
+            # else the server's default) is only the one its entry names.
+            [[ -z "$db_engine" ]] && db_engine="${APPDB_ENGINE:-$default_engine}"
             db_engine=$(db_normalize_engine "$db_engine") || { error "Invalid engine. Use: mariadb pgsql"; exit 1; }
         else
         if [[ -z "$db_engine" ]]; then
@@ -643,7 +652,13 @@ app_create() {
     # --app=<app>). Made with the app and linked to it. A Laravel app has its
     # own, with the app's name, in its .env: it takes no other here.
     local db_new="" db_new_engine="" db_new_pass=""
-    if [[ "${ARG_no_db:-}" != "true" ]]; then
+    # No database server here, and none asked for by name (--db=): one
+    # elsewhere or SQLite, asked at a terminal (lib/app-db.sh).
+    if [[ "$db_server" == false && -n "$db_kind" && -z "$APPDB_AT" && -z "${ARG_db+x}" ]] \
+       && [[ "$db_kind" == "laravel" || "${ARG_no_db:-}" != "true" ]]; then
+        app_db_ask || exit 1
+    fi
+    if [[ "${ARG_no_db:-}" != "true" && -z "$APPDB_AT" ]]; then
         if [[ -n "${ARG_db+x}" ]]; then
             db_new="${ARG_db}"
             [[ "$db_new" == "true" ]] && db_new="$app_user"
@@ -653,7 +668,7 @@ app_create() {
             # a Symfony app gets what a Laravel app gets: named after the app,
             # unless --db= or --no-db.
             db_new="$app_user"
-        elif [[ "$app_type" != "laravel" && -t 0 ]]; then
+        elif [[ "$app_type" != "laravel" && "$db_server" == true && -t 0 ]]; then
             read_input "New database for this app — its name, or empty for none" "" db_new
         fi
     fi
@@ -697,6 +712,10 @@ app_create() {
         _app_create_db_check "$app_type" "$app_user" "$db_new" || exit 1
         db_new_engine="$APP_CREATE_DB_ENGINE"
     fi
+    # One elsewhere: what is missing is asked, and it is tried now — nothing
+    # of the app exists yet.
+    app_db_ready "$app_user" "$php_ver" || exit 1
+    if [[ "$app_type" == "laravel" && "$APPDB_AT" == "external" ]]; then db_engine="$APPDB_ENGINE"; fi
 
     if [[ -n "$octane_server" ]]; then
         octane_port=$(_octane_allocate_port) || {
@@ -930,9 +949,16 @@ BASH
         fi
     fi
 
-    # 4. Database (Laravel only)
-    if [[ "$app_type" == "laravel" && "$db_local" != true ]]; then
-        info "No database server on this machine: '${app_user}' is created without a database here — point DB_HOST, DB_DATABASE, DB_USERNAME and DB_PASSWORD in its .env at yours (cipi app env ${app_user})"
+    # 4. Database
+    if [[ "$APPDB_AT" == "sqlite" ]]; then
+        step "Database (SQLite)..."
+        app_db_sqlite_make "$app_user" "$db_kind" || { error "Could not create $(app_db_sqlite_path "$app_user" "$db_kind")"; exit 1; }
+        # "Database <x> / <y>" is what the API reads as a user and a password: no path here.
+        success "Database (SQLite: ~/shared/$(app_db_sqlite_path "$app_user" "$db_kind" | cut -d/ -f5-))"
+        [[ "$db_server" == true || "${ARG_sqlite:-}" == "true" ]] \
+            || info "No database server on this machine: '${app_user}' keeps its data in SQLite. One elsewhere: --db-host= when it is created, or its .env (cipi app env ${app_user})"
+    elif [[ "$APPDB_AT" == "external" ]]; then
+        success "Database (${APPDB_NAME} on ${APPDB_HOST}:${APPDB_PORT}: nothing is made here)"
     elif [[ "$app_type" == "laravel" ]]; then
         step "Database ($(db_engine_label "$db_engine"))..."
         db_create_database "$db_engine" "$app_user" "$app_user" "$db_pass" \
@@ -947,7 +973,11 @@ BASH
     if [[ "$app_type" == "laravel" ]]; then
         step ".env..."
         local db_env redis_env=""
-        db_env=$(db_laravel_env_block "$db_engine" "$app_user" "$app_user" "$db_pass")
+        if [[ -n "$APPDB_AT" ]]; then
+            db_env=$(app_db_laravel_env "$app_user")
+        else
+            db_env=$(db_laravel_env_block "$db_engine" "$app_user" "$app_user" "$db_pass")
+        fi
         # A Valkey of its own (lib/valkey.sh): its own port and password, so
         # no other app can read this one's cache, sessions and queues. The
         # server's shared instance with --valkey=shared, or when an instance
@@ -1009,7 +1039,9 @@ ENV
         step "shared/..."
         fw_make_shared_dirs "$app_user" "$php_fw" "$docroot"
         if [[ "$php_fw" == "wordpress" ]]; then
-            fw_wordpress_env "$app_user" "$url_host" "$env_label" "$docroot" "${db_new:-}" "${db_new_pass:-}" "" "$php_ver" "$branch" \
+            local -a wp_db=("${db_new:-}" "${db_new_pass:-}" "" "$php_ver" "$branch")
+            [[ "$APPDB_AT" != "external" ]] || wp_db=("$APPDB_NAME" "$(app_db_env_value "$APPDB_PASS")" "$APPDB_PORT" "$php_ver" "$branch" "$(app_db_env_value "$APPDB_USER")" "$APPDB_HOST")
+            fw_wordpress_env "$app_user" "$url_host" "$env_label" "$docroot" "${wp_db[@]}" \
                 | app_write "$app_user" "${home}/shared/.env" 640
             if ! fw_wp_reads_dotenv "$docroot"; then
                 fw_wordpress_config "$app_user" "$docroot" | app_write "$app_user" "${home}/shared/wp-config.php" 640
@@ -1040,8 +1072,9 @@ ENV
             fi
             fw_symfony_env "$app_user" "$url_host" "$env_label" "${db_new_engine:-}" "${db_new:-}" "${db_new_pass:-}" \
                 "$php_ver" "$branch" "$sf_vport" "$sf_vpass" "$([[ -n "${db_new:-}" ]] && fw_db_server_version "${db_new_engine:-}")" \
+                "$([[ -z "$APPDB_AT" ]] || app_db_url "$app_user")" \
                 | app_write "$app_user" "${home}/shared/.env" 640
-            success "shared/: .env (the release's .env.local)${db_new:+ with DATABASE_URL}${sf_vport:+, Valkey${valkey_port:+ (own instance, 127.0.0.1:${valkey_port})}}, $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
+            success "shared/: .env (the release's .env.local)$([[ -n "${db_new}${APPDB_AT}" ]] && echo " with DATABASE_URL")${sf_vport:+, Valkey${valkey_port:+ (own instance, 127.0.0.1:${valkey_port})}}, $(fw_shared_dirs "$php_fw" "$docroot" | paste -sd, -)"
         fi
     fi
 
@@ -1051,6 +1084,7 @@ ENV
         step ".env..."
         local rust_db_url=""
         [[ -n "$db_new" ]] && rust_db_url=$(rust_database_url "$db_new_engine" "$db_new" "$db_new" "$db_new_pass")
+        [[ -z "$APPDB_AT" ]] || rust_db_url=$(app_db_url "$app_user")
         rust_env "$app_user" "$url_host" "$env_label" "$app_key" "$rust_db_url" "$rust_ssr" \
             | app_write "$app_user" "${home}/shared/.env" 640
         success ".env$([[ -n "$rust_db_url" ]] && echo " with DATABASE_URL ($(rust_database_feature "$rust_db_url"))")"
@@ -1061,6 +1095,7 @@ ENV
         step ".env..."
         local go_db_url=""
         [[ -n "$db_new" ]] && go_db_url=$(go_database_url "$db_new_engine" "$db_new" "$db_new" "$db_new_pass")
+        [[ -z "$APPDB_AT" ]] || go_db_url=$(app_db_url "$app_user")
         go_env "$app_user" "$url_host" "$env_label" "$app_key" "$go_db_url" "$go_ssr" "$go_ssr_port" \
             | app_write "$app_user" "${home}/shared/.env" 640
         success ".env$([[ -n "$go_db_url" ]] && echo " with DATABASE_URL ($(go_database_driver "$go_db_url") driver)")"
@@ -1122,7 +1157,7 @@ ENV
             app_set_json "$app_user" rust_scheduler "$rust_scheduler"
             [[ "$rust_ssr" == true ]] && app_set_json "$app_user" rust_ssr true
             # A string, as deploy-config writes it: app_get reads a JSON false as unset.
-            [[ -n "$db_new" ]] || app_set "$app_user" deploy_migrate "false"
+            [[ -n "$db_new" || -n "$APPDB_AT" ]] || app_set "$app_user" deploy_migrate "false"
             deploy_timeout_set "$app_user" build 3600 || true
         fi
         if [[ "$is_go" == true ]]; then
@@ -1136,7 +1171,7 @@ ENV
                 app_set_json "$app_user" go_ssr_port "$go_ssr_port"
             fi
             [[ -n "$go_main" ]] && app_set "$app_user" go_main "$go_main"
-            [[ -n "$db_new" ]] || app_set "$app_user" deploy_migrate "false"
+            [[ -n "$db_new" || -n "$APPDB_AT" ]] || app_set "$app_user" deploy_migrate "false"
         fi
         [[ "$switch_new" == "recreate" ]] && app_set "$app_user" node_switch recreate
         _node_state_write "$app_user"
@@ -1216,6 +1251,8 @@ JSON
     # The database made above is shown as this app's (cipi db list, cipi app
     # show, the panel) and travels with it: one line in its entry.
     [[ -n "$db_new" ]] && _db_link_set "$app_user" "$db_new_engine" "$db_new"
+    # SQLite, or a database elsewhere: nothing of this app is on this server's.
+    [[ -n "$APPDB_AT" ]] && app_set "$app_user" db_at "$APPDB_AT"
     if [[ -n "$valkey_port" ]]; then
         app_set_json "$app_user" valkey_port "$valkey_port"
     fi
@@ -1228,7 +1265,7 @@ JSON
     if [[ -f "${CIPI_CONFIG}/logforward.json" && -f "${CIPI_LIB}/logforward.sh" ]]; then
         source "${CIPI_LIB}/logforward.sh"; logforward_refresh || true
     fi
-    log_action "APP CREATED: $app_user domain=$domain env=${env_label} php=$php_ver engine=${db_engine:-none}${db_new:+ db=${db_new}/${db_new_engine}} octane=${octane_server:-none}${NODE_OPT_MODE:+ node=${NODE_OPT_MODE}/${NODE_OPT_VERSION}}${node_build:+ build=${node_build}}"
+    log_action "APP CREATED: $app_user domain=$domain env=${env_label} php=$php_ver engine=${db_engine:-none}${db_new:+ db=${db_new}/${db_new_engine}}${APPDB_AT:+ db=${APPDB_AT}} octane=${octane_server:-none}${NODE_OPT_MODE:+ node=${NODE_OPT_MODE}/${NODE_OPT_VERSION}}${node_build:+ build=${node_build}}"
 
     # Email notification
     local _notify_repo _notify_branch
@@ -1452,8 +1489,8 @@ SUDO
     if [[ -n "${valkey_port:-}" ]]; then
         echo -e "  ${BOLD}Valkey${NC}      ${CYAN}127.0.0.1:${valkey_port}${NC}  ${DIM}(its own instance — REDIS_* in .env)${NC}"
     fi
-    if [[ "$app_type" == "laravel" && "$db_local" != true ]]; then
-        echo -e "  ${BOLD}Database${NC}    ${DIM}none on this server — DB_* in .env point at yours: cipi app env ${app_user}${NC}"
+    if [[ -n "$APPDB_AT" ]]; then
+        app_db_summary "$app_user"
         echo ""
     elif [[ "$app_type" == "laravel" ]]; then
         echo -e "  ${BOLD}Database${NC}    ${CYAN}${app_user}${NC} / ${CYAN}${db_pass}${NC}  ${DIM}($(db_engine_label "$db_engine"))${NC}"
@@ -1510,7 +1547,7 @@ SUDO
             echo ""
         elif [[ "$php_fw" == "symfony" ]]; then
             echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — each release's .env.local (cipi app env ${app_user}); ~/shared/var/log, ~/shared/var/sessions${NC}"
-            echo -e "              ${DIM}APP_SECRET, DEFAULT_URI$([[ -n "$db_new" ]] && echo ", DATABASE_URL, MESSENGER_TRANSPORT_DSN (the database)")$([[ -n "${sf_vport:-}" ]] && echo ", REDIS_URL"), MAILER_DSN (nothing is sent until you set it)${NC}"
+            echo -e "              ${DIM}APP_SECRET, DEFAULT_URI$([[ -n "${db_new}${APPDB_AT}" ]] && echo ", DATABASE_URL, MESSENGER_TRANSPORT_DSN (the database)")$([[ -n "${sf_vport:-}" ]] && echo ", REDIS_URL"), MAILER_DSN (nothing is sent until you set it)${NC}"
             if [[ ${#sf_workers[@]} -gt 0 ]]; then
                 echo -e "  ${BOLD}Workers${NC}     ${DIM}messenger:consume ${sf_workers[*]} — cipi worker list ${app_user}${NC}"
             else
@@ -1519,14 +1556,14 @@ SUDO
             echo ""
         fi
         if [[ "$is_rust" == true ]]; then
-            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — APP_KEY, APP_URL$([[ -n "$db_new" ]] && echo ", DATABASE_URL") (cipi app env ${app_user}); ~/shared/storage${NC}"
-            if [[ -n "$db_new" ]]; then
-                local rust_feat; rust_feat=$(rust_database_feature "$(rust_database_url "$db_new_engine" x x x)")
+            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — APP_KEY, APP_URL$([[ -n "${db_new}${APPDB_AT}" ]] && echo ", DATABASE_URL") (cipi app env ${app_user}); ~/shared/storage${NC}"
+            if [[ -n "$rust_db_url" ]]; then
+                local rust_feat; rust_feat=$(rust_database_feature "$rust_db_url")
                 if [[ "$rust_feat" == "database-postgres" ]]; then
                     echo -e "  ${BOLD}Cargo.toml${NC}  ${DIM}the binary needs the ${NC}${CYAN}${rust_feat}${NC}${DIM} feature of laravel-rust — Laravel's skeleton has it${NC}"
                 else
                     # The skeleton builds PostgreSQL's driver alone; the deploy gives the build the other (rust:driver).
-                    echo -e "  ${BOLD}Cargo.toml${NC}  ${DIM}the database is $(db_engine_label "$db_new_engine"): the binary needs the ${NC}${CYAN}${rust_feat}${NC}${DIM} feature of laravel-rust.${NC}"
+                    echo -e "  ${BOLD}Cargo.toml${NC}  ${DIM}the database is $([[ "$APPDB_AT" == sqlite ]] && echo SQLite || db_engine_label "${db_new_engine:-$APPDB_ENGINE}"): the binary needs the ${NC}${CYAN}${rust_feat}${NC}${DIM} feature of laravel-rust.${NC}"
                     echo -e "              ${DIM}Laravel's skeleton names the PostgreSQL driver only: the deploy adds this one to the build${NC}"
                     echo -e "              ${DIM}(cargo build --features laravel-rust/${rust_feat}). Named in Cargo.toml, it is in your own builds too.${NC}"
                 fi
@@ -1538,14 +1575,14 @@ SUDO
             echo -e "  ${DIM}Each deploy starts the new binary beside the old one and switches only once it answers on ${NODE_OPT_HEALTH}.${NC}"
             echo -e "  ${DIM}Commands of the app: cipi app artisan ${app_user} migrate:status — or laravel <command>, as ${app_user}.${NC}"
         elif [[ "$is_go" == true ]]; then
-            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — APP_KEY, APP_URL$([[ -n "$db_new" ]] && echo ", DATABASE_URL") (cipi app env ${app_user}); ~/shared/storage${NC}"
-            if [[ -n "$db_new" ]]; then
-                local go_drv; go_drv=$(go_database_driver "$(go_database_url "$db_new_engine" x x x)")
+            echo -e "  ${BOLD}Shared${NC}      ${DIM}~/shared/.env — APP_KEY, APP_URL$([[ -n "${db_new}${APPDB_AT}" ]] && echo ", DATABASE_URL") (cipi app env ${app_user}); ~/shared/storage${NC}"
+            if [[ -n "$go_db_url" ]]; then
+                local go_drv; go_drv=$(go_database_driver "$go_db_url")
                 if [[ "$go_drv" == "postgres" ]]; then
                     echo -e "  ${BOLD}Driver${NC}      ${DIM}the binary needs ${NC}${CYAN}${go_drv}.Driver${NC}${DIM} in Options.Drivers (bootstrap/app.go) — Laravel's skeleton has it${NC}"
                 else
                     # The skeleton lists PostgreSQL's driver alone, and a driver is Go code: a deploy adds this one to the build.
-                    echo -e "  ${BOLD}Driver${NC}      ${DIM}the database is $(db_engine_label "$db_new_engine"): the binary needs ${NC}${CYAN}${go_drv}.Driver${NC}${DIM} in Options.Drivers.${NC}"
+                    echo -e "  ${BOLD}Driver${NC}      ${DIM}the database is $([[ "$APPDB_AT" == sqlite ]] && echo SQLite || db_engine_label "${db_new_engine:-$APPDB_ENGINE}"): the binary needs ${NC}${CYAN}${go_drv}.Driver${NC}${DIM} in Options.Drivers.${NC}"
                     echo -e "              ${DIM}Laravel's skeleton lists postgres.Driver only: a deploy adds ${go_drv}.Driver to the build${NC}"
                     echo -e "              ${DIM}(in the release, not in the repository) and says so in its log. To make it the${NC}"
                     echo -e "              ${DIM}repository's: import \"go.laravel.com/db/${go_drv}\" in bootstrap/app.go and list ${go_drv}.Driver.${NC}"
@@ -1870,9 +1907,16 @@ app_show() {
             printf "  %-14s ${CYAN}%s${NC}\n" "Switch" "blue/green"
         fi
     fi
-    if [[ "$is_custom" != "true" ]]; then
+    # SQLite, or a database elsewhere (lib/app-db.sh): what its .env says now.
+    # shellcheck source=/dev/null
+    declare -f app_db_elsewhere >/dev/null 2>&1 || source "${CIPI_LIB}/app-db.sh"
+    if app_db_elsewhere "$app"; then
+        printf "  %-14s ${CYAN}%s${NC}\n" "Database" "$(app_db_words "$app")"
+    elif [[ "$is_custom" != "true" ]]; then
         local eng; eng=$(app_get "$app" engine); [[ -z "$eng" ]] && eng="mariadb"
         printf "  %-14s ${CYAN}%s${NC}\n" "DB engine" "$eng"
+    fi
+    if [[ "$is_custom" != "true" ]]; then
         local sch; sch=$(app_get "$app" schedule); [[ -z "$sch" ]] && sch="on"
         printf "  %-14s ${CYAN}%s${NC}\n" "Schedule" "$sch"
         [[ "$(app_get "$app" horizon)" == "true" ]] && printf "  %-14s ${CYAN}%s${NC}\n" "Queue" "Horizon"
@@ -2695,6 +2739,12 @@ app_delete() {
     kept_dbs=$(vault_read apps.json | jq -r --arg a "$app" '[(.[$a].databases // [])[] | "\(.name) (\(.engine // "mariadb"))"] | join(", ")' 2>/dev/null || true)
     local skip_db; skip_db=false
     [[ "$(app_get "$app" custom)" == "true" ]] && skip_db=true
+    # Made without a database here (lib/app-db.sh): the one with its name on
+    # this server, if there is one, is somebody else's.
+    if [[ -n "$(app_get "$app" db_at)" ]]; then
+        [[ "$(app_get "$app" db_at)" == "external" ]] && info "Its database is not on this server: it stays where it is"
+        skip_db=true
+    fi
     # The preview of a branch (cipi preview) is temporary, and so is the
     # database made with it — the one that has its name. An app keeps the
     # databases linked to it; a preview takes its own with it.
@@ -3054,6 +3104,12 @@ _app_env_write_raw() {   # <app> <file>
     return $rc
 }
 
+# The .env may name another database now: SQLite, or one elsewhere (lib/app-db.sh).
+_app_env_db_mark() {   # <app>
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/app-db.sh" && app_db_mark "$1" || true
+}
+
 app_env() {
     local app="${1:-}"; shift || true
     [[ -z "$app" ]] && { error "Usage: cipi app env <app> [--show|--get=KEY|--set=K=V|--unset=KEY|--order=K1,K2,…|--raw|--stdin] [--json]"; exit 1; }
@@ -3101,6 +3157,7 @@ app_env() {
         fi
         if [[ "$want_stdin" == "true" ]]; then
             _app_env_write_raw "$app" "$env_file" || exit 1
+            _app_env_db_mark "$app"
             log_action "ENV UPDATED: $app (whole file)"
         fi
         if [[ "$want_raw" == "true" || "$want_json" == "true" ]]; then
@@ -3131,8 +3188,10 @@ app_env() {
     # (--show, --json) and, after a --set, chown gave it to the app.
     if [[ "$noninteractive" != "true" ]]; then
         _app_own_check "$app" "$env_file"
-        app_as "$app" ${EDITOR:-nano} "$env_file"
+        cipi_editor_pick
+        app_as "$app" "${CIPI_EDITOR[@]}" "$env_file" || { error "${CIPI_EDITOR[0]} exited with an error"; exit 1; }
         app_as "$app" chmod 640 "$env_file" < /dev/null
+        _app_env_db_mark "$app"
         success ".env updated"
         return 0
     fi
@@ -3160,6 +3219,7 @@ app_env() {
     fi
     if [[ ${#sets[@]} -gt 0 || ${#unsets[@]} -gt 0 || -n "$order" ]]; then
         app_as "$app" chmod 640 "$env_file" < /dev/null
+        _app_env_db_mark "$app"
         log_action "ENV UPDATED: $app${order:+ (order)}"
     fi
 
@@ -5748,7 +5808,8 @@ auth_edit() {
     fi
 
     _app_own_check "$app" "$auth_file"
-    app_as "$app" ${EDITOR:-nano} "$auth_file"
+    cipi_editor_pick
+    app_as "$app" "${CIPI_EDITOR[@]}" "$auth_file" || { error "${CIPI_EDITOR[0]} exited with an error"; exit 1; }
     if app_read "$app" "$auth_file" | jq empty 2>/dev/null; then
         app_as "$app" chmod 640 "$auth_file" < /dev/null
         log_action "AUTH EDITED: $app"
@@ -6261,6 +6322,13 @@ app_reset_db_password() {
     app_exists "$app" || { error "App '$app' not found"; exit 1; }
     local is_custom; is_custom=$(app_get "$app" custom)
     [[ "$is_custom" == "true" ]] && { error "Custom apps have no database"; exit 1; }
+    if [[ -n "$(app_get "$app" db_at)" ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/app-db.sh"
+        error "The database of '${app}' is not on this server: $(app_db_words "$app")"
+        [[ "$(app_get "$app" db_at)" == "sqlite" ]] || echo "  Change its password where it is, then DB_PASSWORD in the .env: cipi app env ${app}"
+        exit 1
+    fi
 
     # shellcheck source=/dev/null
     source "${CIPI_LIB}/db.sh"
@@ -7359,6 +7427,11 @@ app_clone() {
     fi
     local src_shared; src_shared=$(app_get "$src" shared_dirs)
     [[ -n "$src_shared" ]] && create_args+=(--shared-dirs="$src_shared")
+    # The source's data in SQLite: the clone's too, in a file of its own. In a
+    # database elsewhere: never that one — the clone gets what a new app gets
+    # here, or the one given (--db-host=).
+    local src_db_at; src_db_at=$(app_get "$src" db_at)
+    if [[ "$src_db_at" == "sqlite" && -z "${ARG_db_host+x}" ]]; then create_args+=(--sqlite); fi
 
     info "Cloning '${src}' → '${name}' (${domain})..."
     app_create "${create_args[@]}"
@@ -7398,7 +7471,23 @@ app_clone() {
         fi
     fi
 
-    if [[ "$with_db" == "true" ]]; then
+    if [[ "$with_db" == "true" && ( -n "$src_db_at" || -n "$(app_get "$name" db_at)" ) ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/app-db.sh"
+        if [[ "$src_db_at" == "sqlite" && "$(app_get "$name" db_at)" == "sqlite" ]]; then
+            local dump; dump="/var/log/cipi/backups/sqlite_${src}_clone_$(date +%Y%m%d_%H%M%S).sqlite.gz"
+            mkdir -p /var/log/cipi/backups
+            step "Copying the SQLite database of ${src} → ${name}..."
+            if app_db_sqlite_dump "$src" "$dump" && app_db_sqlite_restore "$name" "$dump"; then
+                success "Database cloned"
+            else
+                warn "The database could not be copied — '${name}' has an empty one"
+            fi
+            rm -f "$dump"
+        else
+            warn "The data of '${src}' was not copied: $(app_db_words "$src"); '${name}': $(app_db_words "$name")"
+        fi
+    elif [[ "$with_db" == "true" ]]; then
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/db.sh"
         local dump="/var/log/cipi/backups/${engine}_${src}_clone_$(date +%Y%m%d_%H%M%S).sql.gz"

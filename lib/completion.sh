@@ -186,7 +186,7 @@ _cipi_complete() {
             case $pos in
                 1) sub="create list show status edit convert clone feature-branch reverb limits jit delete suspend unsuspend env webhook logs sbom tinker artisan run deploy-config deploy-key reset-password reset-db-password fix-permissions" ;;
                 2) case "$w1" in
-                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --shared-dirs= --switch= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
+                       create) sub="--custom --wordpress --symfony --octane --engine= --valkey= --docroot= --db= --no-db --sqlite --db-host= --db-port= --db-name= --db-user= --db-password= --db-password-stdin --db-ssl-ca= --db-no-check --node-build= --node= --framework= --node-version= --build= --start= --output= --health-path= --shared-dirs= --switch= --go --go-main= --rust --no-queue --no-scheduler --ssr --php-entry= --public" ;;
                        reverb) sub="enable disable status" ;;
                        webhook) sub="show auto rotate recreate" ;;
                        run)    sub="--commands $(_cipi_apps)" ;;

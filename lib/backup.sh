@@ -14,6 +14,7 @@
 #   <root>/<profile>/<timestamp>/apps/<app>/files.tar.gz
 #   <root>/<profile>/<timestamp>/apps/<app>/meta.json
 #   <root>/<profile>/<timestamp>/databases/<engine>/<db>.sql.gz
+#   <root>/<profile>/<timestamp>/databases/sqlite/<app>.sqlite.gz
 #
 # Application files and databases are separated, so a database-only profile
 # costs nothing in disk or transfer, and a database can be restored without
@@ -1250,6 +1251,25 @@ _bk_select_databases() {
             printf '%s\t%s\n' "$eng" "$db"
         done < <(db_list_databases "$eng" 2>/dev/null || true)
     done
+    # The apps on SQLite (lib/app-db.sh), by the app's name. The file is in
+    # shared/ too, but copied while the app writes it may not open again.
+    while IFS= read -r db; do
+        [[ -n "$db" ]] || continue
+        _bk_glob_match "$db" "$inc" || continue
+        _bk_glob_match "$db" "$exc" && continue
+        printf 'sqlite\t%s\n' "$db"
+    done < <(_bk_sqlite_apps)
+}
+
+_bk_sqlite_apps() {
+    # shellcheck source=/dev/null
+    declare -f app_db_sqlite_apps >/dev/null 2>&1 || source "${CIPI_LIB}/app-db.sh"
+    app_db_sqlite_apps
+}
+
+_bk_dump_name() { if [[ "$1" == "sqlite" ]]; then echo "${2}.sqlite.gz"; else echo "${2}.sql.gz"; fi; }   # <engine> <name>
+_bk_dump_database() {   # <engine> <name> <file> <excluded tables>
+    if [[ "$1" == "sqlite" ]]; then app_db_sqlite_dump "$2" "$3"; else db_dump_database_ex "$@"; fi
 }
 
 # Paths to archive for an app, relative to /home/<app>.
@@ -1541,24 +1561,27 @@ _bk_run_profile() {
     done
 
     # ── databases
-    local excl_tables line eng db
+    local excl_tables line eng db dbf
     excl_tables=$(_bk_profile_list_field "$p" exclude_tables | paste -sd, -)
+    # shellcheck source=/dev/null
+    declare -f app_db_sqlite_dump >/dev/null 2>&1 || source "${CIPI_LIB}/app-db.sh"
     for line in "${dbs[@]:-}"; do
         [[ -n "$line" ]] || continue
         eng=$(echo "$line" | cut -f1); db=$(echo "$line" | cut -f2)
         step "  Database: ${db} (${eng})"
         mkdir -p "${tmp}/databases/${eng}"
-        if ! db_dump_database_ex "$eng" "$db" "${tmp}/databases/${eng}/${db}.sql.gz" "$excl_tables" 2>/dev/null; then
+        dbf="${tmp}/databases/${eng}/$(_bk_dump_name "$eng" "$db")"
+        if ! _bk_dump_database "$eng" "$db" "$dbf" "$excl_tables" 2>/dev/null; then
             error "    dump failed: ${db} (${eng})"
             errors="${errors}${errors:+, }db:${db}"
-            rm -f "${tmp}/databases/${eng}/${db}.sql.gz"
-        elif ! _bk_check_archive "${tmp}/databases/${eng}/${db}.sql.gz"; then
+            rm -f "$dbf"
+        elif ! _bk_check_archive "$dbf"; then
             # A dump truncated by a full disk is still a non-empty file, so the
             # size check inside db_dump_database_ex cannot catch it. Storing it
             # would be worse than failing: it looks like a backup and is not.
             error "    dump is truncated or corrupt (disk full?) — discarding it"
             errors="${errors}${errors:+, }db:${db}"
-            rm -f "${tmp}/databases/${eng}/${db}.sql.gz"
+            rm -f "$dbf"
         fi
     done
 
@@ -1602,7 +1625,7 @@ _bk_run_profile() {
                 error "    encryption failed: $(basename "$f")"
                 errors="${errors}${errors:+, }encrypt:$(basename "$f")"
             fi
-        done < <(find "$tmp" -type f \( -name '*.tar.gz' -o -name '*.sql.gz' \) 2>/dev/null)
+        done < <(find "$tmp" -type f \( -name '*.tar.gz' -o -name '*.sql.gz' -o -name '*.sqlite.gz' \) 2>/dev/null)
     fi
 
     # ── ship
@@ -1893,11 +1916,11 @@ _bk_prune_orphans() {
     fi
 
     # local: loose dumps (pre-5.1 layout, pre-deploy snapshots)
-    for f in "${CIPI_LOG}/backups/"*.sql.gz; do
+    for f in "${CIPI_LOG}/backups/"*.sql.gz "${CIPI_LOG}/backups/"*.sqlite.gz; do
         [[ -f "$f" ]] || continue
         # <engine>_<app>_predeploy_YYYYMMDD_HHMMSS.sql.gz — the date is the
         # suffix; an app name may contain digits of its own.
-        [[ "$(basename "$f")" =~ ([0-9]{4})([0-9]{2})([0-9]{2})_[0-9]{6}\.sql\.gz$ ]] \
+        [[ "$(basename "$f")" =~ ([0-9]{4})([0-9]{2})([0-9]{2})_[0-9]{6}\.(sql|sqlite)\.gz$ ]] \
             || [[ "$(basename "$f")" =~ ([0-9]{4})([0-9]{2})([0-9]{2}) ]] || continue
         _orphan_old "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}" || continue
         if [[ "$dry" == true ]]; then echo -e "  ${DIM}would delete${NC} $(basename "$f")"; continue; fi
@@ -1969,7 +1992,7 @@ _bk_prune_legacy() {
 
     _prune_local() {
         local app="$1" found=0 f fname date_str file_ts
-        for f in "${CIPI_LOG}/backups/${app}_"*.sql.gz "${CIPI_LOG}/backups/"*"_${app}_"*.sql.gz; do
+        for f in "${CIPI_LOG}/backups/${app}_"*.sql.gz "${CIPI_LOG}/backups/"*"_${app}_"*.sql.gz "${CIPI_LOG}/backups/sqlite_${app}_"*.sqlite.gz; do
             [[ -f "$f" ]] || continue
             fname=$(basename "$f")
             date_str=$(echo "$fname" | grep -oE '[0-9]{8}' | head -1)
@@ -2120,6 +2143,9 @@ _bk_status_json() {
             [[ -n "$db" ]] && all_dbs+="${eng}"$'\t'"${db}"$'\n'
         done < <(db_list_databases "$eng" 2>/dev/null || true)
     done
+    while IFS= read -r db; do
+        [[ -n "$db" ]] && all_dbs+="sqlite"$'\t'"${db}"$'\n'
+    done < <(_bk_sqlite_apps)
     local running; running=$(_bk_running)
 
     local -a pj=()
@@ -2451,11 +2477,11 @@ _bk_verify_run() {
         fi
         if [[ "$name" == *.tar.gz* ]]; then
             tar -tzf "$f" &>/dev/null && success "  ok: ${name}" || { error "  corrupt archive: ${name}"; rc=1; }
-        elif [[ "$name" == *.sql.gz* ]]; then
+        elif [[ "$name" == *.sql.gz* || "$name" == *.sqlite.gz* ]]; then
             gzip -t "$f" &>/dev/null && success "  ok: ${name}" || { error "  corrupt dump: ${name}"; rc=1; }
         fi
         [[ -n "$tmpf" ]] && rm -f "$tmpf"
-    done < <(find "$dir" -type f \( -name '*.tar.gz*' -o -name '*.sql.gz*' \) 2>/dev/null)
+    done < <(find "$dir" -type f \( -name '*.tar.gz*' -o -name '*.sql.gz*' -o -name '*.sqlite.gz*' \) 2>/dev/null)
 
     [[ -n "$cleanup" ]] && rm -rf "$cleanup"
     return $rc
@@ -2552,7 +2578,7 @@ _bk_fetch() {
     success "Backup available at: ${dest}"
     echo ""
     echo -e "  ${BOLD}Restore a database${NC}"
-    echo -e "    ${CYAN}cipi db restore <name> ${dest}/databases/<engine>/<name>.sql.gz${NC}"
+    echo -e "    ${CYAN}cipi db restore <name> ${dest}/databases/<engine>/<name>.sql.gz${NC}$([[ -d "${dest}/databases/sqlite" ]] && echo "  ${DIM}(an app on SQLite: databases/sqlite/<app>.sqlite.gz)${NC}")"
     echo -e "  ${BOLD}Inspect application files${NC}"
     echo -e "    ${CYAN}tar -tzf ${dest}/apps/<app>/files.tar.gz${NC}"
     if [[ -d "${dest}/storage" ]]; then

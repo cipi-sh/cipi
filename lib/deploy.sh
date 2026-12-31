@@ -422,6 +422,19 @@ _deploy_predeploy_snapshot() {
     local required="${ARG_snapshot_required:-}"
     [[ "$(app_get "$app" predeploy_snapshot)" == "true" ]] && want="true"
     [[ "$want" != "true" && "$required" != "true" ]] && return 0
+    # SQLite, or a database elsewhere (lib/app-db.sh): there is nothing of this
+    # app on the server's engines, whatever they hold under its name.
+    if [[ -n "$(app_get "$app" db_at)" ]]; then
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/app-db.sh"
+        # Moved to a server here since (cipi db install, its .env): the linked one.
+        if [[ "$(app_db_json "$app" | jq -r .at)" == "local" ]]; then
+            _deploy_predeploy_snapshot_linked "$app" "$required"
+        else
+            _deploy_predeploy_snapshot_elsewhere "$app" "$required"
+        fi
+        return $?
+    fi
     # A Node app has no database named after it: its snapshot is of the
     # databases linked to it (cipi app create --db=, cipi db create --app=,
     # cipi db link). The option was accepted for Node apps and did nothing.
@@ -460,6 +473,35 @@ _deploy_predeploy_snapshot() {
     cipi_notify \
         "Cipi pre-deploy snapshot failed: ${app} on $(hostname)" \
         "Database dump before deploy failed.\n\nServer: $(hostname)\nApp: ${app}\nEngine: ${eng}\nTime: $(notify_now)" \
+        deploy_snapshot_fail
+    if [[ "$required" == "true" ]]; then
+        error "Pre-deploy snapshot failed (required)"
+        return 1
+    fi
+    warn "Pre-deploy snapshot failed — continuing deploy"
+    return 0
+}
+
+# The pre-deploy snapshot of an app whose database is a SQLite file. One
+# elsewhere is not dumped: its server, or its provider, has the backups.
+_deploy_predeploy_snapshot_elsewhere() {   # <app> <required>
+    local app="$1" required="${2:-}" dump
+    if ! app_db_sqlite_file "$app" >/dev/null; then
+        warn "Pre-deploy snapshot skipped — the database is not on this server: $(app_db_words "$app")"
+        [[ "$required" == "true" ]] && { error "Snapshot required but the database is not on this server"; return 1; }
+        return 0
+    fi
+    mkdir -p "${CIPI_LOG}/backups"
+    dump="${CIPI_LOG}/backups/sqlite_${app}_predeploy_$(date +%Y%m%d_%H%M%S).sqlite.gz"
+    step "Pre-deploy snapshot of the SQLite database → ${dump}..."
+    if app_db_sqlite_dump "$app" "$dump"; then
+        success "Snapshot saved: ${dump}"
+        CIPI_PREDEPLOY_SNAPSHOT="$dump"
+        return 0
+    fi
+    cipi_notify \
+        "Cipi pre-deploy snapshot failed: ${app} on $(hostname)" \
+        "Database dump before deploy failed.\n\nServer: $(hostname)\nApp: ${app}\nEngine: sqlite\nTime: $(notify_now)" \
         deploy_snapshot_fail
     if [[ "$required" == "true" ]]; then
         error "Pre-deploy snapshot failed (required)"

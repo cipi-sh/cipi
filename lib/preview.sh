@@ -104,6 +104,11 @@ _preview_create_args() {   # <src> <name> <host> <branch> <db mode>
     [[ -n "$engine" ]] || engine=$(vault_read apps.json | jq -r --arg a "$src" '.[$a].databases[0].engine // empty' 2>/dev/null || true)
     docroot=$(app_get "$src" docroot)
     nb=$(app_get "$src" node_build)
+    # An app on SQLite has previews on SQLite. One whose database is elsewhere:
+    # a new one here, SQLite where there is no database server — never its own.
+    if [[ "$(app_get "$src" db_at)" == "sqlite" && "$db_mode" != "none" ]]; then
+        case "$kind" in laravel|symfony|laravel-rust|laravel-go) PREVIEW_ARGS+=(--sqlite) ;; esac
+    fi
     case "$kind" in
         laravel)
             [[ -n "$engine" ]] && PREVIEW_ARGS+=(--engine="$engine")
@@ -168,6 +173,7 @@ _preview_create_args() {   # <src> <name> <host> <branch> <db mode>
 # The database a preview was given, when it has one: "<engine> TAB <name>".
 _preview_db() {   # <app>
     local app="$1" engine
+    case "$(app_get "$app" db_at)" in sqlite) printf 'sqlite\t%s\n' "$app"; return 0 ;; external) return 0 ;; esac
     if [[ "$(app_get "$app" custom)" != "true" ]]; then
         engine=$(app_get "$app" engine); printf '%s\t%s\n' "${engine:-mariadb}" "$app"
         return 0
@@ -282,12 +288,24 @@ preview_create() {
     fi
 
     # --db=copy: the app's data.
-    local db_line="" db_engine="" db_name="" src_db=""
+    local db_line="" db_engine="" db_name="" src_db="" src_engine=""
     db_line=$(_preview_db "$name"); db_engine="${db_line%%$'\t'*}"; db_name="${db_line#*$'\t'}"
     [[ -n "$db_line" ]] || { db_engine=""; db_name=""; }
     if [[ "$db_mode" == "copy" && -n "$db_name" ]]; then
-        src_db=$(_preview_db "$src"); src_db="${src_db#*$'\t'}"
-        if [[ -n "$src_db" ]]; then
+        src_db=$(_preview_db "$src"); src_engine="${src_db%%$'\t'*}"; src_db="${src_db#*$'\t'}"
+        if [[ "$src_engine" == "sqlite" && "$db_engine" == "sqlite" ]]; then
+            # shellcheck source=/dev/null
+            source "${CIPI_LIB}/app-db.sh"
+            local dump; dump="/var/log/cipi/backups/sqlite_${src}_preview_$(date +%Y%m%d_%H%M%S).sqlite.gz"
+            mkdir -p /var/log/cipi/backups
+            step "Copying the SQLite database of ${src}..."
+            if app_db_sqlite_dump "$src" "$dump" && app_db_sqlite_restore "$name" "$dump"; then
+                success "Database copied"
+            else
+                warn "The database was not copied — the preview's is empty"
+            fi
+            rm -f "$dump"
+        elif [[ -n "$src_db" && "$src_engine" == "$db_engine" ]]; then
             # shellcheck source=/dev/null
             source "${CIPI_LIB}/db.sh"
             local dump; dump="/var/log/cipi/backups/${db_engine}_${src_db}_preview_$(date +%Y%m%d_%H%M%S).sql.gz"
@@ -300,7 +318,7 @@ preview_create() {
             fi
             rm -f "$dump"
         else
-            warn "'${src}' has no database of its own to copy — ${db_name} is empty"
+            warn "'${src}' has no database here to copy — the preview's is empty"
         fi
     fi
 

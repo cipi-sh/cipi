@@ -11,6 +11,14 @@
 #
 #   sudo /usr/local/bin/cipi-cache-clear <app>                    every page
 #   sudo /usr/local/bin/cipi-cache-clear <app> /blog/post/ /blog/*  some pages
+#   sudo /usr/local/bin/cipi-cache-clear <app> 'https://example.com/*' '--except=https://example.com/shop/*'
+#                                                                 …but for some
+#
+# --except= takes the same forms as a page, as many times as needed; what it
+# names is kept, whatever the rest of the line names. Without a page: every
+# page but those. It counts among the pages a call may name. An older Cipi
+# refuses the whole line ("not a page of …") and purges nothing; --status says
+# purge_except: true where the option is known.
 #
 # …and so that the plugin can say how the cache it purges is set up — on or
 # off, the time a page is kept, the size, on disk or in memory, the paths
@@ -37,7 +45,8 @@
 # With `cipi cache <app> warm on`, what was purged is asked for again in the
 # background, by Cipi, once this command has answered.
 #
-# Usage: cipi-cache-clear <app> [<path|url>…]   (a trailing * : every page under it)
+# Usage: cipi-cache-clear <app> [<path|url>…] [--except=<path|url>…]
+#                                                (a trailing * : every page under it)
 #        cipi-cache-clear <app> --status        how the cache is set up, as JSON
 #############################################
 set -uo pipefail
@@ -56,7 +65,7 @@ if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
 fi
 
 APP="${1:-}"
-[[ $# -ge 1 && -n "$APP" ]] || { echo "Usage: cipi-cache-clear <app> [<path|url>…] | <app> --status" >&2; exit 2; }
+[[ $# -ge 1 && -n "$APP" ]] || { echo "Usage: cipi-cache-clear <app> [<path|url>…] [--except=<path|url>…] | <app> --status" >&2; exit 2; }
 shift
 TARGETS=("$@")
 [[ "$APP" =~ ^[a-z][a-z0-9]{2,31}$ ]] || { echo "cipi-cache-clear: invalid app name" >&2; exit 2; }
@@ -103,16 +112,30 @@ if ! cache_enabled "$APP"; then
 fi
 mkdir -p "$CIPI_LOG" 2>/dev/null || true
 if (( ${#TARGETS[@]} > 0 )); then
-    (( ${#TARGETS[@]} <= CACHE_PURGE_MAX )) || { echo "cipi-cache-clear: at most ${CACHE_PURGE_MAX} pages at once" >&2; exit 2; }
+    PAGES=(); EXCEPT=(); but=""; kept=""
     for t in "${TARGETS[@]}"; do
+        if [[ "$t" == --except=* ]]; then EXCEPT+=("${t#--except=}"); else PAGES+=("$t"); fi
+    done
+    # Exceptions and no page: every page but those — never a clear of them all.
+    if (( ${#PAGES[@]} == 0 )); then PAGES=("/*"); TARGETS+=("/*"); fi
+    if (( ${#EXCEPT[@]} > 0 )); then but=" but ${#EXCEPT[@]} exception(s)"; kept=", ${#EXCEPT[@]} exception(s) kept"; fi
+    (( ${#TARGETS[@]} <= CACHE_PURGE_MAX )) || { echo "cipi-cache-clear: at most ${CACHE_PURGE_MAX} pages at once${but:+, the exceptions among them}" >&2; exit 2; }
+    # shellcheck disable=SC2034  # _cache_purge_target reads it
+    CACHE_HOSTS_KNOWN=$(_cache_app_hosts "$APP")
+    for t in "${PAGES[@]}"; do
         _cache_purge_target "$APP" "$t" >/dev/null || { echo "cipi-cache-clear: not a page of '${APP}': ${t}" >&2; exit 2; }
     done
+    # Named with its option, and it stays so: the WordPress plugin reads '--except=' in
+    # this message, to ask a Cipi without the option again with no exceptions.
+    for t in "${EXCEPT[@]}"; do
+        _cache_purge_target "$APP" "$t" >/dev/null || { echo "cipi-cache-clear: not a page of '${APP}': --except=${t}" >&2; exit 2; }
+    done
     n=$(cache_purge "$APP" "${TARGETS[@]}") || { echo "cipi-cache-clear: could not purge the pages of '${APP}'" >&2; exit 1; }
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] PAGE CACHE PURGED: ${APP} (${n}) ${TARGETS[*]:0:5} by ${SUDO_USER:-root}" >> "${CIPI_LOG}/cipi.log" 2>/dev/null || true
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] PAGE CACHE PURGED: ${APP} (${n}) ${PAGES[*]:0:5}${but} by ${SUDO_USER:-root}" >> "${CIPI_LOG}/cipi.log" 2>/dev/null || true
     # Until 6.1.0 only `cipi cache <app> purge` warmed: a purge from WordPress,
     # which comes here, left the first visitor waiting whatever the setting.
-    cache_warm_after_purge "$APP" "${TARGETS[@]}"
-    echo "Page cache of '${APP}': ${n} file(s) purged for ${#TARGETS[@]} page(s)"
+    cache_warm_after_purge "$APP" "${PAGES[@]}"
+    echo "Page cache of '${APP}': ${n} file(s) purged for ${#PAGES[@]} page(s)${kept}"
     exit 0
 fi
 n=$(cache_clear "$APP") || { echo "cipi-cache-clear: could not empty the cache of '${APP}'" >&2; exit 1; }

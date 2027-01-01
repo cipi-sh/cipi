@@ -693,6 +693,7 @@ show_help_topic() {
             _help_note "WordPress in /wp/ (Bedrock, Radicle): /wp/wp-admin/ and /wp/wp-login.php are never cached, as at the root."
             _help_note "Emptied after every successful deploy and rollback. In a recipe or a script of your own,"
             _help_note "as the app's user: sudo /usr/local/bin/cipi-cache-clear <app> [<path|url>…]  — the WordPress plugin: github.com/cipi-sh/cache-wp"
+            _help_note "Every page under a path but some: sudo /usr/local/bin/cipi-cache-clear <app> '/*' '--except=/shop/*'   (as many --except= as needed)"
             _help_note "The same user reads how its cache is set up (JSON): sudo /usr/local/bin/cipi-cache-clear <app> --status"
             _help_note "X-Cache-Status in the response says HIT, MISS, BYPASS, EXPIRED or STALE."
             _help_note "Next to a BYPASS, X-Cache-Skip says which rule: auth, cookie, uri, exclude or args   (curl -I https://<domain>/<page>)"

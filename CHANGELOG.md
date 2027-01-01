@@ -6,6 +6,16 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Page cache: the clicks of Google Ads are served from the cache.** Google Ads adds `gad_source` and `gad_campaignid` to the address of the landing page, next to `gclid` or `gbraid`. Cipi did not know them, and one parameter it does not know keeps the whole link out of the cache: every one of those clicks reached PHP. `gad_*` is now a tracking parameter, as `utm_*` is, and so are `gclsrc` (Search Ads 360), `ScCid` (Snapchat), `rdt_cid` (Reddit), `ndclid` (Nextdoor), `tblci` (Taboola), `dicbo` (Outbrain), `ysclid` (Yandex), `ttcid` and `vmcid` (TikTok and Yahoo, through Campaign Manager 360), `ef_id` and `s_kwcid` (Adobe Advertising). A link made of tracking parameters only shares one copy of the page, kept apart from the page without parameters. With any other parameter (`?color=red&gclid=…`) PHP answers, as before. (#685)
+  - On update, a migration writes the rules again, for the server and for the apps with parameters of their own (`cipi cache <app> params`). nginx is tested first; refused, everything goes back as it was. The cached pages stay.
+  - A landing page that reads one of these parameters in PHP, to write it in a form for example, now gets the first click's value for everyone, as it already did for `gclid`: keep it out with `cipi cache <app> exclude add '/landing/'`.
+
+### Tests
+
+- `tests/verify-cache-ad-params.sh`: the links of each platform on Cipi's own maps, what must still reach PHP, and the migration.
+
 ## [6.3.0] — 2026-12-31
 
 ### Added

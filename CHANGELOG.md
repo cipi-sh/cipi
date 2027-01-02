@@ -61,12 +61,12 @@ All notable changes to Cipi are documented in this file.
 - **Page cache: the clicks of Google Ads are served from the cache.** Google Ads adds `gad_source` and `gad_campaignid` to the address of the landing page, next to `gclid` or `gbraid`. Cipi did not know them, and one parameter it does not know keeps the whole link out of the cache: every one of those clicks reached PHP. `gad_*` is now a tracking parameter, as `utm_*` is, and so are `gclsrc` (Search Ads 360), `ScCid` (Snapchat), `rdt_cid` (Reddit), `ndclid` (Nextdoor), `tblci` (Taboola), `dicbo` (Outbrain), `ysclid` (Yandex), `ttcid` and `vmcid` (TikTok and Yahoo, through Campaign Manager 360), `ef_id` and `s_kwcid` (Adobe Advertising). A link made of tracking parameters only shares one copy of the page, kept apart from the page without parameters. With any other parameter (`?color=red&gclid=…`) PHP answers, as before. (#685)
   - On update, a migration writes the rules again, for the server and for the apps with parameters of their own (`cipi cache <app> params`). nginx is tested first; refused, everything goes back as it was. The cached pages stay.
   - A landing page that reads one of these parameters in PHP, to write it in a form for example, now gets the first click's value for everyone, as it already did for `gclid`: keep it out with `cipi cache <app> exclude add '/landing/'`.
+- **An active firewall could look off.** `cipi ssh port`, `cipi nginx real-ip lock` and the metadata guard of `cipi aws` ask UFW whether it is active, and stopped listening at the first line of its answer. A UFW still writing its rules then counted as a failure: *UFW is not active*, with nothing done, or a new SSH port not opened in the firewall. They now hear it out.
 
-Everything here but `cipi link` and root of MariaDB comes from what [davideprevosto](https://github.com/davideprevosto) reported and sent.
-
+Everything here but `cipi link`, root of MariaDB and the firewall comes from what [davideprevosto](https://github.com/davideprevosto) reported and sent.
 ### Tests
 
-- `tests/verify-ssh-port.sh`: its sshd closed a port a moment after the reload was over, and the next check could find it still open. It stopped the release of 6.3.1 once.
+- `tests/verify-ssh-port.sh`: its sshd closed a port a moment after the reload was over, and the next check could find it still open. It stopped the release of 6.3.1 once. Two more checks: a UFW that is slow to say its rules.
 - `tests/verify-db-root-tunnel.sh` (new, 11 checks).
 - `tests/verify-link.sh` (new, 49 checks), with a link, its code and its contents in `tests/fixtures/desktop-link.json` for whoever reads the format.
 - `tests/verify-wp-network.sh` (new, 26 checks, with a real nginx where there is one), `tests/verify-cache-app-rules.sh` (new, 32 checks), `tests/verify-sync-custom.sh` (new, 41 checks), `tests/verify-6.4.0-issues.sh` (new, 20 checks).

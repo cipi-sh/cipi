@@ -159,6 +159,12 @@ o=$(sp move 99); [[ "$o" == *"A port for SSH is 22, or 1024 to 65535"* ]] && pas
 o=$(sp move 22622); jq -e '.port == 22 and .ports == [22, 22622] and .pending.port == 22622' <<< "$(spj --json)" >/dev/null && pass "move 22622: the two-step change — both ports answer, waiting to be confirmed" || fail "move: $o / $(spj --json)"
 sp revert >/dev/null; jq -e '.port == 22 and .ports == [22] and .pending == null' <<< "$(spj --json)" >/dev/null && pass "and revert gives it up" || fail "move revert: $(spj --json)"
 
+echo "--- an active firewall that is slow to say all of its rules is still active"
+# ufw | grep -q: grep left at the first line, ufw got SIGPIPE and pipefail made it "not active".
+mkdir -p "$S/slow"; printf '%s\n' '#!/bin/bash' 'echo "Status: active"' 'sleep 0.2' 'echo "22/tcp ALLOW Anywhere"' 'echo "80/tcp ALLOW Anywhere"' > "$S/slow/ufw"; chmod +x "$S/slow/ufw"
+PATH="$S/slow:$PATH" bash -c "set -euo pipefail; $(grep '^_sshp_ufw_active()' "${LIB}/sshport.sh"); _sshp_ufw_active" && pass "cipi ssh port opens the new port in it" || fail "slow ufw: not active"
+! grep -hE 'ufw status[^|]*\| *grep -[a-zA-Z]*q' "${LIB}"/*.sh | grep -v '^ *#' && pass "nothing in lib/ asks ufw through a pipe to grep -q" || fail "ufw status | grep -q"
+
 echo "--- everywhere else"
 grep -q 'port)   source "${CIPI_LIB}/sshport.sh"; ssh_port_command' "${LIB}/ssh.sh" && pass "cipi ssh port is a command" || fail "dispatcher"
 grep -q 'service: ssh://127.0.0.1:%s' "${LIB}/zt.sh" && grep -q '_zt_ssh_ports()' "${LIB}/zt.sh" && ! grep -q 'ufw allow 22/tcp\|ufw delete allow 22' "${LIB}/zt.sh" && pass "Zero Trust: the tunnel and the SSH lock use sshd's port, not 22" || fail "zt.sh"

@@ -6,6 +6,8 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+## [6.4.0] — 2027-01-02
+
 ### Added
 
 - **`cipi link`: a server, or an app, into Cipi for desktop with one paste.** An address, a user, a port, a tunnel and a 40-character password were copied a field at a time. `cipi link server` and `cipi link app <app>` print a link (`cipi://link/1/…`) and a code: the desktop app asks for the code, shows what is inside and saves it in its vault, each database behind its SSH connection. It works for the servers and the apps you have already.

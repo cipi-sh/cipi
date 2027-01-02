@@ -64,7 +64,7 @@ STUB
 # The installer's functions, with set -e and pipefail as the installer runs.
 # The screen is never cleared, the terminal is a file ($D/tty) or not there.
 FNS=$(for f in _cipi_apt_notice_if_locked _cipi_apt_update _cipi_apt_install step_msg _cipi_source_apt_helpers collect_database confirm_plan \
-        _ssh_key_describe install_database _mariadb_apt_source install_database_client install_mariadb final_summary _setup_optional_wizard; do fn "$f"; done)
+        _ssh_key_describe install_database _mariadb_apt_source install_database_client install_mariadb final_summary _setup_optional_wizard; do fn "$f"; done; sed -n "/^CIPI_OS=/p; /^cipi_os_id()/p; /^cipi_os_name()/p" "$S")
 I() {   # <code>
     { echo 'RED=""; GREEN=""; YELLOW=""; CYAN=""; DIM=""; NC=""; BOLD=""; APT_OPTS=""'
       echo 'clear() { :; }; sleep() { :; }; fuser() { return 1; }; hostname() { echo srv1; }'

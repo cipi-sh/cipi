@@ -16,7 +16,7 @@ All notable changes to Cipi are documented in this file.
 
 ### Tests
 
-- New: `tests/verify-debian.sh` (22). `tests/verify-setup-ubuntu.sh` has 6 checks more.
+- New: `tests/verify-debian.sh` (21). `tests/verify-setup-ubuntu.sh` has 6 checks more.
 
 ## [6.4.0] — 2027-01-02
 

@@ -19,6 +19,7 @@ echo "=== Where MariaDB comes from ==="
 B="${TMP}/bin"; APT="${TMP}/apt"; LIST="${APT}/mariadb.list"; mkdir -p "$B" "$APT" "${TMP}/lib"
 for f in php-apt.sh stack-upgrade.sh db.sh; do bash -n "${ROOT}/lib/${f}" && pass "${f} parses" || fail "${f} parse"; done
 sed "s#/etc/apt/sources.list.d#${APT}#g; s#/usr/share/keyrings#${APT}#g" "${ROOT}/lib/php-apt.sh" > "${TMP}/lib/php-apt.sh"
+cp "${ROOT}/lib/distro.sh" "${TMP}/lib/"; printf 'ID=ubuntu\n' > "${TMP}/os-release"; export CIPI_OS_RELEASE="${TMP}/os-release"
 # curl as it is: HEAD says the first answer, and the next ones only with -L.
 cat > "${B}/curl" <<'S'
 #!/bin/bash

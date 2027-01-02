@@ -1981,15 +1981,9 @@ Dpkg::Options {
     "--force-confold";
 };
 UUEOF
-    # Debian's security archive is named another way (suite stable-security,
-    # codename trixie-security): none of the lines above would match it.
-    if [ "$CIPI_OS" = debian ]; then
-        cat >> /etc/apt/apt.conf.d/50cipi-unattended-upgrades <<'UUEOF'
-Unattended-Upgrade::Origins-Pattern {
-    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
-};
-UUEOF
-    fi
+    # On Debian none of the lines above matches (its security suite is called
+    # stable-security), and the package's own 50unattended-upgrades does the
+    # work: it names Debian-Security, by the release's codename.
 
     # Enable periodic security updates
     cat > /etc/apt/apt.conf.d/20cipi-auto-upgrades <<'AUEOF'

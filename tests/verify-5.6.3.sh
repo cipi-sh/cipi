@@ -46,6 +46,9 @@ extract() { sed -n "/^${2}() {/,/^}/p" "${LIB}/${1}"; }
 } > "${TMP}/common-funcs.sh"
 # shellcheck source=/dev/null
 source "${TMP}/common-funcs.sh"
+printf 'ID=ubuntu\n' > "${TMP}/os-release"; export CIPI_OS_RELEASE="${TMP}/os-release"
+# shellcheck source=lib/distro.sh
+source "${LIB}/distro.sh"
 
 # ── version_at_least ─────────────────────────────────────────
 ok=true

@@ -33,7 +33,8 @@ cat > "${TMP}/bin/dpkg-query" <<STUB
 for a in "\$@"; do [[ "\$a" == php*-fpm ]] && { v="\${a#php}"; cat "${TMP}/pkg\${v%-fpm}" 2>/dev/null; }; done
 STUB
 chmod +x "${TMP}/bin/dpkg-query"
-L() { bash -c "export PATH='${TMP}/bin':\$PATH; $(sed -n '/^version_at_least() {/,/^}/p;/^php_security_floor() {/,/^}/p;/^php_security_state() {/,/^}/p' "${LIB}/common.sh"); $1" 2>&1; }
+printf 'ID=ubuntu\n' > "${TMP}/os-release"   # the same answers on a Debian machine
+L() { bash -c "export PATH='${TMP}/bin':\$PATH CIPI_OS_RELEASE='${TMP}/os-release'; source '${LIB}/distro.sh'; $(sed -n '/^version_at_least() {/,/^}/p;/^php_security_floor() {/,/^}/p;/^php_security_state() {/,/^}/p' "${LIB}/common.sh"); $1" 2>&1; }
 
 [[ "$(L 'for v in 8.2 8.3 8.4 8.5 8.6; do printf "%s " "$(php_security_floor $v)"; done')" == "8.2.37 8.3.38 8.4.29 8.5.14 8.6.1 " ]] \
     && pass "the floors: 8.2.37, 8.3.38, 8.4.29, 8.5.14, 8.6.1" || fail "floors: $(L 'for v in 8.2 8.3 8.4 8.5 8.6; do printf "%s " "$(php_security_floor $v)"; done')"

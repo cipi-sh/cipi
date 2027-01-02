@@ -353,7 +353,7 @@ chmod +x "${R}/bin/systemd-detect-virt"
 {
     echo 'RED=""; GREEN=""; BOLD=""; NC=""'
     echo 'step_msg() { :; }; id() { echo 0; }'
-    sed -n '/^detect_container()/,/^}/p; /^check_requirements()/,/^}/p' "${ROOT}/setup.sh" \
+    sed -n '/^CIPI_OS=/p; /^cipi_os_id()/p; /^cipi_os_name()/p; /^detect_container()/,/^}/p; /^check_requirements()/,/^}/p' "${ROOT}/setup.sh" \
         | sed -e "s#/\\.dockerenv#${R}/root/.dockerenv#g" -e "s#/run/#${R}/root/run/#g" \
               -e "s#/proc/#${R}/root/proc/#g" -e "s#/etc/os-release#${R}/root/etc/os-release#g"
 } > "${R}/req.sh"

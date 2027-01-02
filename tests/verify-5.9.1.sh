@@ -88,10 +88,10 @@ echo "--- static: setup.sh nginx"
 S="${ROOT}/setup.sh"
 ! grep -q 'libnginx-mod-http-headers-more-filter' "$S" && ! grep -q 'more_clear_headers' "$S" && ! grep -q 'modules-enabled' "$S" \
     && pass "setup.sh: no Ubuntu nginx module, no headers-more directive, no modules-enabled include" || fail "setup.sh still installs or configures the Ubuntu archive's nginx"
-grep -q 'https://nginx.org/packages/mainline/ubuntu' "$S" && grep -q 'https://nginx.org/keys/nginx_signing.key' "$S" \
+grep -qF 'https://nginx.org/packages/mainline/${CIPI_OS}' "$S" && grep -q 'https://nginx.org/keys/nginx_signing.key' "$S" \
     && grep -q 'Pin: origin nginx.org' "$S" && grep -q '/etc/apt/preferences.d/99nginx' "$S" \
     && pass "setup.sh: nginx.org mainline repository, key and pin" || fail "setup.sh: nginx.org repository"
-grep -q 'apt installed the Ubuntu archive' "$S" && pass "setup.sh stops when apt hands it the archive's nginx anyway" || fail "setup.sh does not check which nginx it got"
+grep -qF 'apt installed the $(cipi_os_name) archive' "$S" && pass "setup.sh stops when apt hands it the archive's nginx anyway" || fail "setup.sh does not check which nginx it got"
 tpl_setup=$(awk '/cat > \/etc\/nginx\/nginx.conf <<NGINXEOF/ { f = 1; next } /^NGINXEOF/ { f = 0 } f' "$S" | grep -v '^#' | sed 's/\${CPU_CORES}/N/')
 tpl_lib=$(awk '/cat > \/etc\/nginx\/nginx.conf <<NGINXEOF/ { f = 1; next } /^NGINXEOF/ { f = 0 } f' "${LIB}/nginx.sh" | grep -v '^#' | sed 's/\${worker_processes}/N/')
 [[ -n "$tpl_setup" && "$tpl_setup" == "$tpl_lib" ]] \

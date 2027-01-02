@@ -4,7 +4,7 @@
 #    own archive (fixes come without a new version) or a vendor's.
 #  - the repositories: nginx.org, MariaDB.org, Tailscale under debian/, and no
 #    PPA; on Ubuntu, everything where it was.
-#  - setup.sh: no Exim with cron, security updates from Debian's own origin.
+#  - setup.sh: the base packages of each, and no Exim with cron.
 # The libraries run on copies that write under the temp dir, with curl, apt and
 # gpg stubbed: no root, no network. setup.sh's release check is in
 # verify-setup-ubuntu.sh.
@@ -96,8 +96,6 @@ basics() { bash -c 'CIPI_OS="$1"; GREEN=""; NC=""; step_msg() { :; }; _cipi_sani
 out=$(basics debian); [[ "$(head -1 <<< "$out")" == "apt -y -qq --no-install-recommends cron" ]] && pass "Debian: cron first, without the mail server it recommends" || fail "cron on Debian: ${out}"
 [[ "$out" == *" sudo rsyslog "* && "$out" != *software-properties-common* ]] && pass "Debian: sudo and rsyslog, which a small one lacks, and no PPA tool" || fail "packages on Debian: ${out}"
 out=$(basics ubuntu); [[ "$(wc -l <<< "$out")" -eq 2 && "$out" == *"apt -y -qq software-properties-common curl "* && "$out" != *rsyslog* ]] && pass "Ubuntu: the packages it always had" || fail "packages on Ubuntu: ${out}"
-block=$(sed -n '/50cipi-unattended-upgrades <<.UUEOF.$/,/^UUEOF/p' "${ROOT}/setup.sh")
-grep -q 'origin=Debian,codename=${distro_codename}-security,label=Debian-Security' <<< "$block" && pass "Debian: unattended-upgrades knows the security archive by its name" || fail "the origin of Debian's security updates"
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

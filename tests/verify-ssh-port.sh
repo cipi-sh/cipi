@@ -37,7 +37,7 @@ printf '%s\n' '#!/bin/bash' "echo \"sshd \$*\" >> '$S/calls.log'" "[[ -f '$S/ssh
 # systemctl: a reload makes the greeter answer the ports sshd -T names (unless told not to).
 printf '%s\n' '#!/bin/bash' "echo \"systemctl \$*\" >> '$S/calls.log'" 'case "$1 $2" in' \
     "    \"is-active --quiet\") [[ \"\$3\" == ssh.socket && -f '$S/socket-activated' ]] && exit 0; [[ \"\$3\" == fail2ban ]] && exit 0; exit 3 ;;" \
-    "    \"reload ssh\"|\"restart ssh.socket\"|\"restart ssh\") [[ -f '$S/reload-fails' ]] && exit 1; [[ -f '$S/deaf' ]] || '$S/bin/sshd' -T | sed 's/^port 22\$/port 22022/' | awk '{ print \$2 }' > '$S/ports'; exit 0 ;;" \
+    "    \"reload ssh\"|\"restart ssh.socket\"|\"restart ssh\") [[ -f '$S/reload-fails' ]] && exit 1; [[ -f '$S/deaf' ]] || '$S/bin/sshd' -T | sed 's/^port 22\$/port 22022/' | awk '{ print \$2 }' > '$S/ports.new' && mv '$S/ports.new' '$S/ports' && '$S/bin/settled'; exit 0 ;;" \
     'esac' 'exit 0' > "$S/bin/systemctl"
 printf '%s\n' '#!/bin/bash' "echo \"systemd-run \$*\" >> '$S/calls.log'" 'exit 0' > "$S/bin/systemd-run"
 printf '%s\n' '#!/bin/bash' "echo \"fail2ban-client \$*\" >> '$S/calls.log'" 'exit 0' > "$S/bin/fail2ban-client"
@@ -49,15 +49,20 @@ printf '%s\n' '#!/bin/bash' "R='$S/ufw.rules'; touch \"\$R\"; echo \"ufw \$*\" >
     '    delete) grep -v "^$3 " "$R" > "$R.new" || true; mv "$R.new" "$R" ;;' \
     'esac' 'exit 0' > "$S/bin/ufw"
 chmod +x "$S/bin/sshd" "$S/bin/systemctl" "$S/bin/systemd-run" "$S/bin/fail2ban-client" "$S/bin/ss" "$S/bin/ufw"
+# The greeter follows the file a moment later: a port just closed still answered,
+# and a change made right after found an sshd that should have been deaf on it. A
+# reload is over when the ports it answers ("open") are the ones asked for.
+printf '%s\n' '#!/bin/bash' "for i in {1..200}; do [[ \"\$(sort -un '$S/ports')\" == \"\$(cat '$S/open' 2>/dev/null)\" ]] && exit 0; sleep 0.05; done" 'exit 0' > "$S/bin/settled"; chmod +x "$S/bin/settled"
 # What greets like SSH on the ports in the file "ports" (it follows the file).
 printf '%s\n' 'import socket, sys, time, threading' 'path = sys.argv[1]; open_ = {}' 'def serve(s):' '    while True:' '        try:' \
     '            c, _ = s.accept(); c.sendall(b"SSH-2.0-test\r\n"); c.close()' '        except OSError:' '            return' 'while True:' \
     '    try: want = {int(x) for x in open(path).read().split()}' '    except Exception: want = set()' '    for p in want - set(open_):' \
     '        s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)' \
     '        try: s.bind(("127.0.0.1", p)); s.listen(8); open_[p] = s; threading.Thread(target=serve, args=(s,), daemon=True).start()' '        except OSError: pass' \
-    '    for p in set(open_) - want:' '        try: open_[p].shutdown(socket.SHUT_RDWR)' '        except OSError: pass' '        open_.pop(p).close()' '    time.sleep(0.1)' > "$S/greeter.py"
+    '    for p in set(open_) - want:' '        try: open_[p].shutdown(socket.SHUT_RDWR)' '        except OSError: pass' '        open_.pop(p).close()' '    open(path[:-5] + "open", "w").write("".join(f"{p}\n" for p in sorted(open_)))' '    time.sleep(0.1)' > "$S/greeter.py"
 echo 22022 > "$S/ports"
 python3 "$S/greeter.py" "$S/ports" & echo $! > "$S/greeter.pid"
+"$S/bin/settled"
 printf '%-26s %-11s %s\n' "22/tcp" ALLOW Anywhere "80/tcp" ALLOW Anywhere "443/tcp" ALLOW Anywhere > "$S/ufw.rules"
 printf '%s\n' \
     "export CIPI_LIB='${LIB}' CIPI_CONFIG='$S/cfg' CIPI_LOG='$S/log' PATH=\"$S/bin:\$PATH\"" \

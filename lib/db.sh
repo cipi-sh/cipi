@@ -1019,6 +1019,11 @@ CNFEOF
     fi
 }
 
+# The MariaDB installed here is MariaDB.org's build, not the Ubuntu archive's.
+db_mariadb_from_org() {
+    [[ "$(dpkg-query -W -f='${Version}' mariadb-server 2>/dev/null || true)" == *+maria* ]]
+}
+
 # Packages, root password (the socket of a fresh install lets root in once),
 # tuning, a running unit that answers with the password. 0 or 1.
 _db_server_install() {   # <flavor> <root password>
@@ -1170,6 +1175,10 @@ _db_switch_run() {   # <from> <to>
         fi
     fi
 
+    # Where the MariaDB that is here came from, for a switch that goes back.
+    local maria_org=false
+    if [[ -f "${APT_SOURCES_DIR:-/etc/apt/sources.list.d}/mariadb.list" ]] || db_mariadb_from_org; then maria_org=true; fi
+
     # ── from here the server is down
     log_action "DB SWITCH: ${from} → ${to} started"
     step "Stopping ${lf}..."
@@ -1224,7 +1233,8 @@ _db_switch_rollback() {   # <from> <to> <ts> <root password> <reason>
     if [[ -d "$kept" && ! -e "$data" ]]; then
         mv "$kept" "$data" || warn "Could not put ${kept} back as ${data}"
     fi
-    if [[ "$from" == "mariadb" ]]; then
+    # The archive's MariaDB comes back from the archive: the same version on its data.
+    if [[ "$from" == "mariadb" && "${maria_org:-true}" == true ]]; then
         # shellcheck source=/dev/null
         source "${CIPI_LIB}/php-apt.sh"
         mariadb_setup_apt_repo || true

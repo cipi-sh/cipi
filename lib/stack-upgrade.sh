@@ -151,6 +151,9 @@ _stack_upgrade_ensure_repo() {
         mariadb)
             # MySQL comes from the Ubuntu archive: no repository of its own.
             [[ "$(db_mysql_flavor)" == "mysql" ]] && return 0
+            # Nor does the archive's MariaDB: with MariaDB.org's repository a
+            # patch of 10.11 would be a move to 11.4, in the night (cipi autoupdate).
+            db_mariadb_from_org || return 0
             # shellcheck source=/dev/null
             source "${CIPI_LIB}/php-apt.sh"
             mariadb_setup_apt_repo || true

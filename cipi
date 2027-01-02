@@ -485,11 +485,13 @@ show_help_topic() {
             _help_cmd "cipi wp <app> snapshots"                "The snapshots kept (the last five)  ${DIM}[--json]${NC}"
             _help_cmd "cipi wp <app> rollback [<snapshot>]"    "Put a snapshot back: its files and its database  ${DIM}[--yes] [--json]${NC}"
             _help_cmd "cipi wp <app> login"                    "A link that signs an administrator in: once, within a minute  ${DIM}[--user=<login>] [--json]${NC}"
+            _help_cmd "cipi wp <app> multisite folders"        "nginx's rules for a network whose sites are folders: /one/wp-admin/  ${DIM}[folders|off] [--json]${NC}"
             echo ""
             _help_note "Through WP-CLI (cipi package install wp-cli), always as the app's own user."
             _help_note "update: where the files are the site's own. An app whose code comes from Git is updated in its repository — here a deploy would undo it."
             _help_note "A snapshot is the database and the files about to change — WordPress' own, plugins, themes; never the uploads."
             _help_note "login: no password is read or changed. WordPress keeps the hash of the link's value for 60 seconds, and gives it up at its first use."
+            _help_note "multisite: for sites in folders only — sub-domains need the alias (cipi alias add <app> '*.example.com'). WordPress is made a network in its own configuration."
             echo ""
             ;;
 

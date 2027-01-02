@@ -4707,6 +4707,31 @@ _nginx_vhost_tls() {
     return 0
 }
 
+# WordPress' own files for the sites of a network in folders (#678): their
+# addresses begin with the site's folder (/one/wp-login.php), and there is no
+# such file. The folder is taken off, where nothing is there by that name; the
+# request WordPress reads is the visitor's, folder included, so it knows the
+# site. Written from the rules of WordPress' own documentation, for
+# WordPress' files only, not every address with "/wp-" in it.
+# First in the server block and without `last`, which would skip what comes
+# after: the shield's rules on /wp-admin/* and /wp-login.php, and the location
+# that refuses a .php in the uploads, hold under a site's folder too.
+#   root: WordPress in the document root. wp: in its /wp/, with the content in
+#   /app/ (Bedrock) or /content/ (Radicle). There the network's own pages are
+#   asked for without /wp/ on the main site as well (/wp-admin/network/).
+_nginx_wp_network_block() {   # <root|wp>
+    echo "    # The sites of a WordPress network in folders (cipi wp <app> multisite)."
+    echo '    if (!-e $request_filename) {'
+    echo '        rewrite ^(.*)/wp-admin$ $1/wp-admin/ permanent;'
+    if [[ "$1" == wp ]]; then
+        echo '        rewrite "^(?:/[^/]+)?(/wp-(?:admin|includes)/.*|/(?:wp-[a-z-]+|xmlrpc)\.php)$" /wp$1;'
+        echo '        rewrite "^/[^/]+(/(?:wp|app|content)/.*)$" $1;'
+    else
+        echo '        rewrite "^/[^/]+(/wp-(?:admin|includes|content)/.*|/[^/]+\.php)$" $1;'
+    fi
+    echo '    }'
+}
+
 _create_nginx_vhost_http() {
     local app="$1" domain="$2" v="$3"
     # access_log / error_log go to /var/log/cipi-apps/<app> (root's directory:
@@ -4825,6 +4850,19 @@ EOF
         shield_blocks=$(shield_render "$app" || true)
         [[ -n "$shield_blocks" ]] && route_blocks="${shield_blocks}"$'\n'"${route_blocks}"
     fi
+
+    # A network of sites in folders (cipi wp <app> multisite folders): before
+    # the shield, whose rule on /wp-admin/* is then for every site's.
+    local wp_network=""
+    case "$vhost_type:$(app_get "$app" wp_multisite)" in
+        wordpress:folders*)
+            # shellcheck source=/dev/null
+            declare -f fw_wp_reads_dotenv >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+            if fw_wp_reads_dotenv "$docroot"; then wp_network=$(_nginx_wp_network_block wp); else wp_network=$(_nginx_wp_network_block root); fi ;;
+        custom:folders)    wp_network=$(_nginx_wp_network_block root) ;;
+        custom:folders-wp) wp_network=$(_nginx_wp_network_block wp) ;;
+    esac
+    [[ -z "$wp_network" ]] || route_blocks="${wp_network}"$'\n'"${route_blocks}"
 
     # client_max_body_size: the 256M of every vhost, unless the app's own
     # directives set it for the server block — the directive twice there is
@@ -7654,6 +7692,12 @@ _app_clone_custom() {   # <src> <name> <domain> <env label> <with db>
     info "Cloning '${src}' → '${name}' (${domain}): a custom app — its files, $(( ${#dbs[@]} )) database(s)..."
     app_create "${create_args[@]}"
     app_set "$name" cloned_from "$src"
+    # A WordPress network in folders stays one (cipi wp <app> multisite).
+    if [[ -n "$(app_get "$src" wp_multisite)" ]]; then
+        app_set "$name" wp_multisite "$(app_get "$src" wp_multisite)"
+        _create_nginx_vhost "$name" "$domain" "$php_ver"
+        reload_nginx || true
+    fi
 
     # The files: read as the source's user, written as the clone's — root
     # walks neither tree, and a link in the source stays a link.

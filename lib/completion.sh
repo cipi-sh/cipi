@@ -602,8 +602,8 @@ _cipi_complete() {
         wp)
             case $pos in
                 1) sub="list $(_cipi_apps) --json" ;;
-                2) sub="status update snapshots rollback login --json" ;;
-                *) sub="core plugins themes all --only= --no-snapshot --db --user= --yes --json" ;;
+                2) sub="status update snapshots rollback login multisite --json" ;;
+                *) sub="core plugins themes all folders off --only= --no-snapshot --db --user= --yes --json" ;;
             esac ;;
 
         logs)

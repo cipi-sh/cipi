@@ -388,6 +388,16 @@ _cache_maps_ensure() {
     rm -f "$tmp"
 }
 
+# WordPress' own addresses for the sites of a network in folders (cipi wp
+# <app> multisite folders): the server's rule knows them at the root and in
+# /wp/, and /one/wp-json/ was cached — a visitor got the old title from it until
+# the copy expired (#678). In the app's own map, next to its paths: on any
+# other app /one/wp-json/ is a page like the others. Nothing when it has none.
+_cache_network_regex() {   # <app>
+    [[ -n "$(app_get "$1" wp_multisite 2>/dev/null || true)" ]] || return 0
+    printf '%s' '^/[^/?]+/((wp/)?(wp-admin(/|$)|wp-login\.php|wp-cron\.php|xmlrpc\.php|wp-comments-post\.php)|wp-json(/|$))'
+}
+
 # Why a request is kept out of the app's cache, for X-Cache-Skip (#647):
 # X-Cache-Status says BYPASS, and not which rule. The first that applies, from
 # the variables cache_render gives to nginx: auth, cookie, uri, exclude, args.
@@ -420,9 +430,10 @@ _cache_why_map() {   # <app> <excludes> <cookies> <params>
 # cache and the one of its cookies — maps of its own, since a map is global
 # in nginx.
 _cache_zone_ensure() {   # <app> <fastcgi|proxy>
-    local app="$1" kind="$2" file dir size ttl_s inactive nuser tmp excludes ex min_free="" cookies ck names="" params pm own="" alt
+    local app="$1" kind="$2" file dir size ttl_s inactive nuser tmp excludes ex min_free="" cookies ck names="" params pm own="" alt network
     file=$(_cache_zone_file "$app"); dir=$(_cache_dir "$app")
     excludes=$(cache_excludes "$app")
+    network=$(_cache_network_regex "$app")
     cookies=$(cache_cookies "$app")
     params=$(cache_params "$app")
     size=$(cache_size "$app")
@@ -442,13 +453,14 @@ _cache_zone_ensure() {   # <app> <fastcgi|proxy>
         echo "# Managed by Cipi (cipi cache ${app}) — rewritten with the app's vhost."
         echo "${kind}_cache_path ${dir} levels=1:2 keys_zone=cipi_${app}:$(_cache_keys_zone_mb "$size")m max_size=${size}${min_free} inactive=${inactive}s use_temp_path=off;"
         # The paths the app keeps out of its cache (cipi cache <app> exclude).
-        if [[ -n "$excludes" ]]; then
+        if [[ -n "$excludes$network" ]]; then
             echo
             echo "map \$request_uri \$cipi_cache_skip_${app} {"
             echo "    default 0;"
             while IFS= read -r ex; do
                 if [[ -n "$ex" ]]; then echo "    \"~*$(_cache_exclude_regex "$ex")\" 1;"; fi
             done <<< "$excludes"
+            if [[ -n "$network" ]]; then echo "    \"~*${network}\" 1;"; fi
             echo "}"
         fi
         # The cookies that keep a request out of it (cipi cache <app> cookies):
@@ -488,7 +500,7 @@ _cache_zone_ensure() {   # <app> <fastcgi|proxy>
             echo "    1 \"\$cipi_cache_path?${CACHE_TRACKING_MARK}\";"
             echo "}"
         fi
-        _cache_why_map "$app" "$excludes" "$cookies" "$params"
+        _cache_why_map "$app" "$excludes$network" "$cookies" "$params"
     } > "$tmp"
     if [[ -f "$file" && ! -L "$file" ]] && cmp -s "$tmp" "$file"; then
         rm -f "$tmp"; return 0
@@ -542,7 +554,7 @@ cache_render() {   # <app>
     # thousands of them, and a page created meanwhile must show up soon.
     nf=60; (( ttl_s < nf )) && nf="$ttl_s"
     skip='$cipi_cache_skip_cookie $cipi_cache_skip_uri $cipi_cache_skip_args $cipi_cache_skip_auth'
-    if [[ -n "$(cache_excludes "$app")" ]]; then skip+=" \$cipi_cache_skip_${app}"; fi
+    if [[ -n "$(cache_excludes "$app")$(_cache_network_regex "$app")" ]]; then skip+=" \$cipi_cache_skip_${app}"; fi
     if [[ -n "$(cache_cookies "$app")" ]]; then skip+=" \$cipi_cache_own_cookie_${app}"; fi
     if [[ -n "$(cache_params "$app")" ]]; then
         skip="${skip/\$cipi_cache_skip_args /\$cipi_cache_skip_args_${app} }"
@@ -1735,6 +1747,7 @@ _cache_exclude_show() {   # <app>
     echo -e "  ${DIM}Always, for every app:${NC} signed-in visitors and carts (cookies), anything but GET and HEAD, an Authorization header,"
     echo -e "  query strings (tracking parameters apart), what the app marks private or answers with a cookie, and"
     echo -e "  /wp-admin  /wp-login.php  /wp-cron.php  /xmlrpc.php  /wp-comments-post.php  (in /wp/ too: Bedrock, Radicle)  /wp-json  /cipi/"
+    if [[ -n "$(_cache_network_regex "$app")" ]]; then echo -e "  ${DIM}The same of WordPress under the folder of each site of its network: /one/wp-json, /one/wp-admin${NC}"; fi
     own=$(cache_excludes "$app")
     if [[ -z "$own" ]]; then
         echo -e "  ${DIM}Of its own:${NC} none  ${DIM}— cipi cache ${app} exclude add '/cart*' '/checkout*'${NC}\n"

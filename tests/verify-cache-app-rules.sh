@@ -116,6 +116,14 @@ bash -c "source '$G/h.sh'; _sync_cache_app_rules shop" >/dev/null 2>&1; [[ $x -e
 grep -q 'cipi-${app}-cache-rules' "${LIB}/app.sh" && grep -q 'cipi-${u}-cache-rules' "${LIB}/common.sh" && pass "the app is deleted: its sudo rule goes with it" || fail "delete"
 grep -q 'cp cipi-install/lib/cipi-cache-rules.sh /usr/local/bin/cipi-cache-rules' "${ROOT}/setup.sh" && grep -q '/usr/local/bin/cipi-cache-rules /opt/cipi' "${ROOT}/setup.sh" && grep -q 'chown root:root /usr/local/bin/cipi-cache-rules && chmod 755' "${LIB}/self-update.sh" && pass "installed on a new server and on update, root's" || fail "install"
 
+echo "--- a server that updates"
+# The self-update that runs is the old release's: it does not know the new command.
+M=$(sed -n '/^_cache_rules_command() {/,/^}/p' "${LIB}/migrations/6.4.0.sh"); mkdir -p "$G/ubin"
+mig() { CIPI_LIB="$LIB" CIPI_BIN_DIR="$G/ubin" bash -c "set -uo pipefail; ${M}; _cache_rules_command"; }
+o=$(umask 000; mig); [[ "$o" == *"cipi-cache-rules is installed"* && "$(stat -c %a "$G/ubin/cipi-cache-rules")" == 755 ]] && cmp -s "$LIB/cipi-cache-rules.sh" "$G/ubin/cipi-cache-rules" && pass "the migration installs cipi-cache-rules, 755 whatever the umask" || fail "migration: $o"
+[[ -z "$(mig)" ]] && pass "… run again, nothing" || fail "migration twice"
+grep -q '^( _cache_rules_command ) || true$' "${LIB}/migrations/6.4.0.sh" && ! grep -q 'migrations/6.4.0.sh' "${LIB}/migrations/6.4.0.sh" && pass "… it runs, and names no file the server does not have" || fail "migration call"
+
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="
 [[ $FAIL -eq 0 ]]

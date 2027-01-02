@@ -2,7 +2,8 @@
 # Root of MariaDB/MySQL at 127.0.0.1, where an SSH tunnel ends (cipi credentials, cipi link).
 #  - a server made by setup.sh, `cipi db install` or `cipi db switch` has it;
 #  - migration 6.4.0 makes it where it is missing, once, and leaves alone one
-#    that is there; cipi reset db-password changes both.
+#    that is there; cipi reset db-password changes both, and makes it where it
+#    is not there.
 # The client is a stub that writes down the SQL: no root, no network, no server.
 # Run from repo root: bash tests/verify-db-root-tunnel.sh
 set -uo pipefail
@@ -40,6 +41,17 @@ o=$(NONE=1 THERE=0 Mg); r=$?; [[ $r -eq 0 && ! -e "${TMP}/sql" ]] && pass "no Ma
 echo "--- cipi reset db-password"
 l=$(grep "ALTER USER 'root'@'localhost'" "${ROOT}/lib/reset.sh")
 [[ "$l" == *"ALTER USER IF EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '\${new_pass}'; ALTER USER 'root'@'localhost' IDENTIFIED BY '\${new_pass}'"* ]] && pass "both, the socket's last: a failure half way leaves the old password working" || fail "reset: ${l}"
+# The function itself, with a client that keeps what it is asked. <n> is how many root at 127.0.0.1 there are.
+rst() {
+    bash -c "set -euo pipefail; db_get_default_engine() { echo mariadb; }; db_require_engine() { echo mariadb; }; generate_password() { echo NEW; }
+        db_get_root_password() { echo OLD; }; db_mysql_client() { echo mariadb; }; db_mysql_label() { echo MariaDB; }; error() { echo \"ERR \$*\"; }
+        vault_read() { echo '{}'; }; vault_write() { cat > /dev/null; }; log_action() { :; }; success() { :; }; step() { :; }; warn() { :; }; info() { :; }; confirm() { :; }; cipi_notify() { :; }
+        db_mysql_as_root() { if [[ \"\$*\" == *COUNT* ]]; then echo $1; else echo \"SQL \$*\" >&3; fi; }
+        parse_args() { :; }; source() { :; }; db_ensure_engine_state() { :; }; db_engine_label() { :; }; notify_now() { :; }; CIPI_LIB=/x; ARG_yes=true; CYAN=; NC=; GREEN=; BOLD=; DIM=; YELLOW=; RED=
+        $(sed -n '/^db_mysql_root_tcp_sql() {/,/^}/p' "${ROOT}/lib/db.sh"); $(sed -n '/^reset_db_root_password() {/,/^}/p' "${ROOT}/lib/reset.sh"); reset_db_root_password" 3>&1 < /dev/null 2>&1
+}
+o=$(rst 0); [[ "$o" == *"CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY 'NEW';"*"GRANT ALL"*"ALTER USER 'root'@'localhost' IDENTIFIED BY 'NEW'"* ]] && pass "root at 127.0.0.1 is not there: made, with the new password" || fail "reset 0: ${o}"
+o=$(rst 1); [[ "$o" == *"ALTER USER IF EXISTS 'root'@'127.0.0.1' IDENTIFIED BY 'NEW'"* && "$o" != *GRANT* ]] && pass "it is there: its password changes, its grants do not" || fail "reset 1: ${o}"
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

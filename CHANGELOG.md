@@ -47,7 +47,7 @@ All notable changes to Cipi are documented in this file.
 
 - **Root of MariaDB or MySQL could not sign in through an SSH tunnel.** The connection that `cipi credentials` prints, and the one in its CSV, were refused whatever the password (`Host '127.0.0.1' is not allowed to connect`): Cipi made root for the socket only. Root is now let in at `127.0.0.1` too, with the same password, as the users of the apps always were. The server still listens on `127.0.0.1` alone.
   - **On update** it is made on the servers that do not have it. A `root@127.0.0.1` of your own stays as it is.
-  - `cipi reset db-password` changes the password of both.
+  - `cipi reset db-password` changes the password of both, and makes it where it is not there.
 - **`cipi sync` left behind most of a custom app** (#680, with bkno on its databases). Its files, the databases linked to it and their users stayed on the old server, and the new one had an app with the *Coming soon* page and a database it never had. Now the databases linked to a custom app travel with their users, their passwords and, with `--with-db`, their data; `~/htdocs` travels with `--with-storage`.
   - A database or a user that is on the new server already is not touched.
   - What is not in the archive is said again next to `EXPORT COMPLETE` and `IMPORT COMPLETE`.
@@ -69,9 +69,9 @@ Everything here but `cipi link`, root of MariaDB and the firewall comes from wha
 ### Tests
 
 - `tests/verify-ssh-port.sh`: its sshd closed a port a moment after the reload was over, and the next check could find it still open. It stopped the release of 6.3.1 once. Two more checks: a UFW that is slow to say its rules.
-- `tests/verify-db-root-tunnel.sh` (new, 11 checks).
+- `tests/verify-db-root-tunnel.sh` (new, 13 checks).
 - `tests/verify-link.sh` (new, 49 checks), with a link, its code and its contents in `tests/fixtures/desktop-link.json` for whoever reads the format.
-- `tests/verify-wp-network.sh` (new, 26 checks, with a real nginx where there is one), `tests/verify-cache-app-rules.sh` (new, 32 checks), `tests/verify-sync-custom.sh` (new, 41 checks), `tests/verify-6.4.0-issues.sh` (new, 20 checks).
+- `tests/verify-wp-network.sh` (new, 26 checks, with a real nginx where there is one), `tests/verify-cache-app-rules.sh` (new, 35 checks), `tests/verify-sync-custom.sh` (new, 41 checks), `tests/verify-6.4.0-issues.sh` (new, 20 checks).
 - `tests/verify-object-cache-bedrock.sh`: 23 more checks: the plugin's name for each repository, and the commands that enable and disable it, on Bedrock and Radicle; the text for classic WordPress, word for word.
 - `tests/verify-cache-purge-encoded.sh` (18 checks, 16 without nginx): each way to write an address, purged by each other; a prefix, a URL, the helper WordPress calls; what is still another page; another app's cache left alone. With an nginx installed, its own two copies.
 - `tests/verify-cache-except.sh`: 28 checks. `verify-5.20.1.sh` lists the new fields of `--status`.

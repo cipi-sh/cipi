@@ -35,6 +35,11 @@
 #  linked into the releases, and it was not (#681). It is now, where it has
 #  credentials in it and the release being served has no auth.json of its own.
 #
+#  5. cipi-cache-rules, the command an app changes its own cache rules with
+#  (cipi cache <app> app-rules on, #684). The self-update that brings 6.4.0 is
+#  the one of the release before, whose list of commands does not have it: on
+#  every server that updates, it would be missing until the release after.
+#
 #  Run again, it changes nothing.
 #############################################
 
@@ -63,12 +68,12 @@ _root_tcp() {
     case "$n" in
         0) ;;
         1) echo "  root at 127.0.0.1 is there already"; return 0 ;;
-        *) echo "  WARNING: $(db_mysql_label) did not answer — later: sudo bash ${CIPI_LIB}/migrations/6.4.0.sh"; return 0 ;;
+        *) echo "  WARNING: $(db_mysql_label) did not answer — later: cipi reset db-password, which gives root a new password and lets it in there too"; return 0 ;;
     esac
     if db_mysql_root_tcp_sql "$pass" | db_mysql_as_root "$pass" "$cli" 2>/dev/null; then
         echo "  $(db_mysql_label): root is let in at 127.0.0.1 too, with its password"
     else
-        echo "  WARNING: root at 127.0.0.1 could not be made — later: sudo bash ${CIPI_LIB}/migrations/6.4.0.sh"
+        echo "  WARNING: root at 127.0.0.1 could not be made — later: cipi reset db-password, which gives root a new password and lets it in there too"
     fi
 }
 ( _root_tcp ) || true
@@ -202,6 +207,20 @@ _auth_json() {
     done < <(vault_read apps.json 2>/dev/null | jq -r 'to_entries[] | select(.value.framework == "wordpress" or .value.framework == "symfony") | .key' 2>/dev/null)
 }
 ( _auth_json ) || true
+
+_cache_rules_command() {
+    local src="${CIPI_LIB}/cipi-cache-rules.sh" dest="${CIPI_BIN_DIR:-/usr/local/bin}/cipi-cache-rules"
+    [[ -f "$src" ]] || return 0
+    cmp -s "$src" "$dest" && return 0
+    # Root's, and nobody else's to write: an app's user runs it through sudo.
+    if install -m 755 "$src" "$dest" 2>/dev/null; then
+        chown root:root "$dest" 2>/dev/null || true
+        echo "  cipi-cache-rules is installed"
+    else
+        echo "  WARNING: ${dest} could not be written — the next cipi self-update writes it"
+    fi
+}
+( _cache_rules_command ) || true
 
 echo "Migration 6.4.0 complete"
 exit 0

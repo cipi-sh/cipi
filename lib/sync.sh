@@ -9,6 +9,9 @@ declare -f notify_now >/dev/null 2>&1 || notify_now() { date "$@" '+%Y-%m-%d %H:
 
 # Set by _sync_export when called from _sync_push (avoids glob lookup)
 _SYNC_LAST_ARCHIVE=""
+# What an export did not take, or an import did not find, and the app is not
+# whole without: said again next to COMPLETE, where it is read.
+_SYNC_MISSING=()
 
 sync_command() {
     local sub="${1:-}"; shift||true
@@ -223,6 +226,216 @@ _sync_export_typed() {   # <app> <archive dir of the app> <kind> <with db> <with
     return 0
 }
 
+# ── A custom app ─────────────────────────────────────────────
+#
+# cipi app create --custom: its site is ~/htdocs, and its databases are the
+# ones linked to it (or named after it). Neither was in an archive, with
+# --with-db and --with-storage too, and nothing said so: on the other server
+# the domain answered 404 next to IMPORT COMPLETE, and who turned the old
+# server off then lost the site (#680).
+#
+#   files.tar.gz        ~/htdocs and ~/shared as they are, with --with-storage
+#   databases.tsv       engine, name, user, and how the user signs in: the
+#                       hash, since the password is in the app's own files and
+#                       nowhere else. With it the site connects as it is
+#   databases/<n>.sql.gz  the data, line by line of the list, with --with-db
+
+_sync_is_custom() {   # <entry json>
+    [[ "$(jq -r 'if ((.custom // false) | tostring) == "true" and (.framework // "") == "" and (.runtime // "") != "node" then "yes" else "no" end' <<< "${1:-{\}}" 2>/dev/null || true)" == "yes" ]]
+}
+
+# "<engine>\t<name>" per line: the databases linked to the app, and one named
+# after it that is linked to no other (made before the links, or by hand).
+_sync_custom_databases() {   # <app>
+    local app="$1" eng linked
+    linked=$(vault_read apps.json | jq -r --arg a "$app" '(.[$a].databases // [])[] | "\(.engine // "mariadb")\t\(.name)"' 2>/dev/null) || linked=""
+    [[ -z "$linked" ]] || printf '%s\n' "$linked"
+    for eng in mariadb pgsql; do
+        grep -qxF "${eng}"$'\t'"${app}" <<< "$linked" && continue
+        db_engine_is_installed "$eng" 2>/dev/null && db_database_exists "$eng" "$app" 2>/dev/null || continue
+        [[ -z "$(db_linked_app "$eng" "$app")" ]] && printf '%s\t%s\n' "$eng" "$app"
+    done
+    return 0
+}
+
+_sync_export_custom() {   # <app> <archive dir of the app> <with db> <with storage>
+    local app="$1" ad="$2" with_db="$3" with_storage="$4" eng name user auth n=0 sz repo names=() dirs=() d
+    repo=$(app_get "$app" repository)
+    # shellcheck source=/dev/null
+    declare -f db_user_auth_get >/dev/null 2>&1 || source "${CIPI_LIB}/db.sh"
+    : > "${ad}/databases.tsv"
+    while IFS=$'\t' read -r eng name; do
+        [[ -n "$name" ]] && validate_db_name "$name" || continue
+        if _db_on_rds "$eng" "$name" >/dev/null; then
+            warn "  Database ${name}: on Amazon RDS, which only this server reaches — it is not in the archive"
+            _SYNC_MISSING+=("${app}: the database ${name}, on Amazon RDS")
+            continue
+        fi
+        n=$((n + 1)); names+=("$name")
+        user=$(_db_meta_user "$eng" "$name") || user=""
+        [[ -n "$user" && "$user" != null ]] || user="$name"
+        auth=$(db_user_auth_get "$eng" "$user" 2>/dev/null) || auth=$'\t'
+        printf '%s\t%s\t%s\t%s\n' "$eng" "$name" "$user" "$auth" >> "${ad}/databases.tsv"
+        [[ "$with_db" == "true" ]] || continue
+        step "  Database dump (${name})..."
+        mkdir -p "${ad}/databases"
+        if db_engine_is_installed "$eng" && db_dump_database "$eng" "$name" "${ad}/databases/${n}.sql.gz"; then
+            sz=$(du -h "${ad}/databases/${n}.sql.gz" | cut -f1)
+            success "  Database ${name} (${eng}, ${sz})"
+        else
+            warn "  Database dump failed (skipping)"
+            rm -f "${ad}/databases/${n}.sql.gz"
+            _SYNC_MISSING+=("${app}: the data of its database ${name}, which could not be dumped")
+        fi
+    done < <(_sync_custom_databases "$app")
+    if [[ "$with_db" != "true" && ${#names[@]} -gt 0 ]]; then
+        _SYNC_MISSING+=("${app}: the data of its database $(printf '%s\n' "${names[@]}" | paste -sd, - | sed 's/,/, /g') (--with-db)")
+    fi
+
+    if [[ "$with_storage" == "true" ]]; then
+        for d in htdocs shared; do [[ -d "/home/${app}/${d}" && ! -L "/home/${app}/${d}" ]] && dirs+=("$d"); done
+        (( ${#dirs[@]} )) || return 0
+        step "  Files (${dirs[*]})..."
+        # shared/storage has an archive of its own, below.
+        if app_as "$app" tar -czf - --exclude=shared/storage -C "/home/${app}" "${dirs[@]}" > "${ad}/files.tar.gz" 2>/dev/null < /dev/null; then
+            sz=$(du -h "${ad}/files.tar.gz" | cut -f1)
+            success "  Files (${sz})"
+        else
+            warn "  Files could not be archived (skipping)"
+            rm -f "${ad}/files.tar.gz"
+            _SYNC_MISSING+=("${app}: its files, ~/htdocs, which could not be read whole by its own user")
+        fi
+    elif [[ -z "$repo" ]]; then
+        _SYNC_MISSING+=("${app}: its files. It has no repository, so ~/htdocs is the only copy (--with-storage)")
+    else
+        info "  Files: the repository has them. What is in ~/htdocs and not in it goes with --with-storage"
+    fi
+    return 0
+}
+
+# The databases of the archive on this server: under the same name and user,
+# with the password the app's files have. One that is here already, and is not
+# this app's, is somebody else's: nothing of it is touched.
+_sync_import_custom_databases() {   # <app> <archive dir of the app> <fresh: true|false>
+    local app="$1" ad="$2" fresh="$3" eng name user plugin auth n=0 pass owner got=() line here made=" "
+    SYNC_CUSTOM_DB_NOTES=()
+    if [[ -f "${ad}/databases.tsv" ]]; then
+        # Read whole first: what runs below may read its own standard input.
+        mapfile -t got < "${ad}/databases.tsv"
+    else
+        # An archive of 6.3.1 or earlier: the links of the entry, no more.
+        while IFS= read -r name; do
+            [[ -n "$name" ]] && _SYNC_MISSING+=("${app}: its database ${name}. The archive was made by a Cipi before 6.4.0, which left it out")
+        done < <(vault_read apps.json | jq -r --arg a "$app" '(.[$a].databases // [])[].name' 2>/dev/null || true)
+    fi
+    # The links say what is here: made again, one by one.
+    [[ "$fresh" != "true" ]] || app_unset "$app" databases
+    for line in ${got[@]+"${got[@]}"}; do
+        n=$((n + 1))
+        # Not one read on tabs: an empty field (no hash) would be lost.
+        eng="${line%%$'\t'*}"; line="${line#*$'\t'}"; name="${line%%$'\t'*}"; line="${line#*$'\t'}"
+        user="${line%%$'\t'*}"; line="${line#*$'\t'}"; plugin="${line%%$'\t'*}"; auth="${line#*$'\t'}"
+        [[ "$eng" == mariadb || "$eng" == pgsql ]] && validate_db_name "$name" && validate_db_name "$user" || { warn "A database of '${app}' in the archive has no name Cipi takes — left out"; continue; }
+        if ! db_engine_is_installed "$eng"; then
+            warn "'${name}' needs $(db_engine_label "$eng"), which is not installed here: cipi db install ${eng}"
+            _SYNC_MISSING+=("${app}: its database ${name}. $(db_engine_label "$eng") is not on this server")
+            continue
+        fi
+        here=false
+        if db_database_exists "$eng" "$name"; then
+            owner=$(db_linked_app "$eng" "$name")
+            if [[ "$fresh" == "true" || ( "$owner" != "$app" && "$name" != "$app" ) ]]; then
+                warn "There is a database '${name}' on this server already${owner:+, of '${owner}'} — not touched"
+                _SYNC_MISSING+=("${app}: its database ${name}. This server has another with that name")
+                continue
+            fi
+            here=true
+        elif [[ "$made" != *" ${eng}:${user} "* ]] && _sync_db_user_taken "$eng" "$user"; then
+            # Made with a user that is here, it would change that user's password.
+            warn "There is a database user '${user}' on this server already — '${name}' was not created"
+            _SYNC_MISSING+=("${app}: its database ${name}. This server has another user ${user}")
+            continue
+        fi
+        pass=""
+        if [[ "$here" == false ]]; then
+            step "Database ${name} ($(db_engine_label "$eng"))..."
+            pass=$(generate_password 40)
+            if ! db_create_database "$eng" "$name" "$user" "$pass"; then
+                warn "Could not create '${name}'"
+                _SYNC_MISSING+=("${app}: its database ${name}, which could not be created")
+                continue
+            fi
+            made+="${eng}:${user} "
+            _db_meta_set "$eng" "$name" "$user"
+            success "Database ${name}"
+        fi
+        _db_link_set "$app" "$eng" "$name"
+        # The files that came have the source's password: the user gets it. On
+        # an app that was here and whose files did not come, it keeps its own.
+        if [[ "$here" == false || -f "${ad}/files.tar.gz" ]]; then
+            if [[ -n "$auth" ]] && db_user_auth_set "$eng" "$user" "$plugin" "$auth"; then
+                SYNC_CUSTOM_DB_NOTES+=("${name}: user ${user}, the password it had")
+            elif [[ -n "$pass" ]]; then
+                SYNC_CUSTOM_DB_NOTES+=("${name}: user ${user}, password ${pass} — a new one: set it in the files of '${app}'")
+            else
+                warn "The password of '${user}' could not be carried over: if it is another here, set it in the files of '${app}'"
+            fi
+        fi
+        if [[ -f "${ad}/databases/${n}.sql.gz" ]]; then
+            step "Restoring ${name}..."
+            if db_restore_database "$eng" "$name" "${ad}/databases/${n}.sql.gz"; then
+                success "Data of ${name} restored"
+            else
+                warn "The data of '${name}' could not be restored"
+                _SYNC_MISSING+=("${app}: the data of its database ${name}, which could not be restored")
+            fi
+        elif [[ "$here" == false ]]; then
+            warn "The archive has no data of '${name}' (--with-db): it starts empty"
+            _SYNC_MISSING+=("${app}: the data of its database ${name}, which was exported without --with-db")
+        fi
+    done
+    return 0
+}
+
+_sync_db_user_taken() {   # <engine> <user>
+    case "$1" in
+        mariadb) [[ "$(_db_mariadb_exec -N -B -e "SELECT COUNT(*) FROM mysql.user WHERE User='${2}'" 2>/dev/null < /dev/null)" =~ ^[1-9] ]] ;;
+        pgsql)   [[ "$(_db_pgsql_exec -tAc "SELECT COUNT(*) FROM pg_roles WHERE rolname='${2}'" 2>/dev/null < /dev/null)" =~ ^[[:space:]]*[1-9] ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+# ~/htdocs and ~/shared, unpacked by the app's user. Without them a new app
+# has Cipi's Coming soon page, as `cipi app create --custom` gives it, and the
+# import says what is missing.
+_sync_import_custom_files() {   # <app> <archive dir of the app> <fresh: true|false>
+    local app="$1" ad="$2" fresh="$3" home="/home/${1}"
+    if [[ -f "${ad}/files.tar.gz" ]]; then
+        step "Files..."
+        if app_as "$app" tar -xzpf - -C "$home" < "${ad}/files.tar.gz" 2>/dev/null; then
+            success "Files restored ($(du -sh "${home}/htdocs" 2>/dev/null | cut -f1))"
+        else
+            warn "The files could not be restored whole"
+            _SYNC_MISSING+=("${app}: some of its files, which could not be unpacked")
+        fi
+        return 0
+    fi
+    [[ "$fresh" == "true" ]] || return 0
+    # With a repository the first deploy makes htdocs.
+    [[ -z "$(app_get "$app" repository)" ]] || return 0
+    _app_coming_soon_install "$home" "$(app_get "$app" docroot)" "$(app_get "$app" domain)" && chown -h -R "${app}:${app}" "${home}/htdocs" || true
+    warn "The archive has no files of '${app}', and it has no repository: its domain shows the Coming soon page"
+    _SYNC_MISSING+=("${app}: its files. It has no repository: copy ~/htdocs from the old server before you turn it off")
+}
+
+_sync_missing_print() {   # <what to do, last line>
+    (( ${#_SYNC_MISSING[@]} )) || return 0
+    echo ""
+    echo -e "  ${YELLOW}${BOLD}NOT IN IT:${NC}"
+    printf '    %s\n' "${_SYNC_MISSING[@]}"
+    [[ -z "${1:-}" ]] || echo -e "  ${DIM}${1}${NC}"
+}
+
 # The source's .env with the lines that belong to this server put back: for
 # each KEY, the line of <local env> replaces the one of <source env> (or is
 # added). A key this server does not have leaves the source's line alone.
@@ -286,6 +499,10 @@ _sync_typed_overlay() {   # <app> <archive dir of the app> <sync dir> <kind> <fr
         else
             warn ".env could not be written — it is the one this server made"
         fi
+    fi
+    # auth.json, before the recipe is written again: it links the one that is there.
+    if [[ -f "${ad}/auth.json" ]]; then
+        app_write "$app" "${home}/shared/auth.json" 640 < "${ad}/auth.json" && success "auth.json" || warn "auth.json could not be restored: cipi auth create ${app}"
     fi
 
     # 3. The database's data.
@@ -610,6 +827,7 @@ _sync_export() {
     fi
     [[ ${#passphrase} -ge 8 ]] || { error "Passphrase must be at least 8 characters"; exit 1; }
 
+    _SYNC_MISSING=()
     info "Exporting ${#apps[@]} app(s): ${apps[*]}"
     [[ "$with_db" == "true" ]] && info "Including database dumps"
     [[ "$with_storage" == "true" ]] && info "Including shared storage"
@@ -688,6 +906,8 @@ _sync_export() {
         local typed; typed=$(_sync_typed_kind "$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')")
         if [[ -n "$typed" ]]; then
             _sync_export_typed "$app" "$ad" "$typed" "$with_db" "$with_storage"
+        elif _sync_is_custom "$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')"; then
+            _sync_export_custom "$app" "$ad" "$with_db" "$with_storage"
         fi
 
         # Database dump
@@ -768,6 +988,7 @@ _sync_export() {
     echo -e "  Apps:     ${CYAN}${#apps[@]}${NC} (${apps[*]})"
     echo -e "  Database: ${CYAN}${with_db}${NC}"
     echo -e "  Storage:  ${CYAN}${with_storage}${NC}"
+    _sync_missing_print
     if [[ "$internal_push" != "true" ]]; then
         echo ""
         echo -e "  ${BOLD}Transfer to target server:${NC}"
@@ -848,8 +1069,8 @@ _sync_list() {
     while IFS=$'\t' read -r a d p; do
         [[ -n "$a" ]] || continue
         has_db="—"; has_st="—"
-        [[ -f "${dir}/apps/${a}/db.sql.gz" || -f "${dir}/apps/${a}/db.sqlite.gz" ]] && has_db="${GREEN}yes${NC}"
-        [[ -f "${dir}/apps/${a}/storage.tar.gz" ]] && has_st="${GREEN}yes${NC}"
+        [[ -f "${dir}/apps/${a}/db.sql.gz" || -f "${dir}/apps/${a}/db.sqlite.gz" || -d "${dir}/apps/${a}/databases" ]] && has_db="${GREEN}yes${NC}"
+        [[ -f "${dir}/apps/${a}/storage.tar.gz" || -f "${dir}/apps/${a}/files.tar.gz" ]] && has_st="${GREEN}yes${NC}"
         tbl_row "$a" "$d" "$p" "$has_db" "$has_st"
     done < <(jq -r 'to_entries[]|"\(.key)\t\(.value.domain)\t\(.value.php)"' "${dir}/config/apps.json" 2>/dev/null)
     tbl_print
@@ -1045,6 +1266,7 @@ _sync_import() {
     # shellcheck source=/dev/null
     source "${CIPI_LIB}/db.sh"
     local -a imported=() updated=() failed=()
+    _SYNC_MISSING=()
     source "${CIPI_LIB}/app.sh"
 
     for app in "${apps[@]}"; do
@@ -1087,6 +1309,7 @@ _sync_import() {
     [[ ${#imported[@]} -gt 0 ]] && echo -e "  Created: ${CYAN}${#imported[@]}${NC} (${imported[*]})"
     [[ ${#updated[@]} -gt 0 ]] && echo -e "  Updated: ${CYAN}${#updated[@]}${NC} (${updated[*]})"
     [[ ${#failed[@]} -gt 0 ]]  && echo -e "  Failed:  ${RED}${#failed[@]}${NC} (${failed[*]})"
+    _sync_missing_print "Keep the old server until they are here."
     echo ""
     if [[ "$run_deploy" != "true" && ${#imported[@]} -gt 0 ]]; then
         echo -e "  ${BOLD}Next steps for new apps:${NC}"
@@ -1152,6 +1375,7 @@ _sync_create_app() {
         warn "'${app}' is a Node app — sync does not recreate those yet. Here: cipi app create --node=… then cipi deploy ${app}"
         return 0
     fi
+    local custom=false; _sync_is_custom "$(jq -c --arg a "$app" '.[$a]' "${dir}/config/apps.json" 2>/dev/null)" && custom=true
     echo -e "\n${BOLD}Creating '${app}'...${NC}"
     echo "────────────────────────────────────────────────"
 
@@ -1168,7 +1392,11 @@ _sync_create_app() {
 
     # 2. Directories
     step "Directories..."
-    mkdir -p "${home}"/{shared/storage/{app/public,framework/{cache/data,sessions,views},logs},logs,.ssh,.deployer}
+    if [[ "$custom" == true ]]; then
+        mkdir -p "${home}"/{shared,logs,.ssh,.deployer}
+    else
+        mkdir -p "${home}"/{shared/storage/{app/public,framework/{cache/data,sessions,views},logs},logs,.ssh,.deployer}
+    fi
     cat > "${home}/.bashrc" <<BASH
 export PATH="/usr/local/bin:\$PATH"
 alias php='/usr/bin/php${php_ver}'
@@ -1208,7 +1436,9 @@ BASH
     eng=$(jq -r --arg a "$app" '.[$a].engine // "mariadb"' "${dir}/config/apps.json" 2>/dev/null)
     [[ -f "${ad}/db.engine" ]] && eng=$(cat "${ad}/db.engine")
     eng=$(db_normalize_engine "$eng" 2>/dev/null || echo "mariadb")
-    if [[ -n "$src_db_at" ]]; then
+    if [[ "$custom" == true ]]; then
+        : # its own, by name, once its entry is saved (step 10): none when it has none
+    elif [[ -n "$src_db_at" ]]; then
         : # SQLite, or a database elsewhere (lib/app-db.sh): none is made here
     elif ! db_engine_is_installed "$eng"; then
         error "App '${app}' requires ${eng} but it is not installed. Run: cipi db install ${eng}"
@@ -1236,7 +1466,7 @@ BASH
     db_port=$(db_engine_port "$eng")
     if [[ -f "${ad}/env" ]]; then
         cp "${ad}/env" "${home}/shared/.env"
-        if [[ -z "$src_db_at" ]]; then
+        if [[ -z "$src_db_at" && "$custom" != true ]]; then
             sed -i "s|^DB_CONNECTION=.*|DB_CONNECTION=${db_conn}|" "${home}/shared/.env"
             sed -i "s|^DB_PASSWORD=.*|DB_PASSWORD=${db_pass}|" "${home}/shared/.env"
             sed -i "s|^DB_USERNAME=.*|DB_USERNAME=${app}|" "${home}/shared/.env"
@@ -1248,7 +1478,9 @@ BASH
                 sed -i "/^DB_HOST=/a DB_PORT=${db_port}" "${home}/shared/.env"
             fi
         fi
-        success ".env (restored$([[ -z "$src_db_at" ]] && echo ", DB credentials updated"))"
+        success ".env (restored$([[ -z "$src_db_at" && "$custom" != true ]] && echo ", DB credentials updated"))"
+    elif [[ "$custom" == true ]]; then
+        success "None (a custom app)"
     else
         warn "No .env in archive"
     fi
@@ -1276,8 +1508,12 @@ BASH
 
     # 10. apps.json
     local app_json
-    app_json=$(jq --arg a "$app" --arg e "$eng" '.[$a] + {engine: (.[$a].engine // $e)}' "${dir}/config/apps.json")
+    app_json=$(jq --arg a "$app" --arg e "$eng" --argjson custom "$custom" '.[$a] | if $custom then . else . + {engine: (.engine // $e)} end' "${dir}/config/apps.json")
     app_save "$app" "$app_json"
+    if [[ "$custom" == true ]]; then
+        _sync_import_custom_databases "$app" "$ad" true
+        _sync_import_custom_files "$app" "$ad" true
+    fi
     if [[ -n "$src_db_at" ]]; then _sync_import_elsewhere "$app" "$ad"; fi
     # The webhook of cipi/agent reads the deploy branch from .env (5.7.2).
     if [[ "$(app_get "$app" runtime)" != "node" ]]; then
@@ -1311,7 +1547,11 @@ BASH
         _ensure_nginx_octane_map
     else
         step "PHP-FPM..."
-        _create_fpm_pool "$app" "$php_ver"
+        if [[ "$custom" == true && -n "$(app_get "$app" webhook_token)" ]]; then
+            _create_fpm_pool "$app" "$php_ver" generic
+        else
+            _create_fpm_pool "$app" "$php_ver"
+        fi
         reload_php_fpm "$php_ver"
         success "PHP-FPM ${php_ver}"
     fi
@@ -1334,6 +1574,9 @@ BASH
             > "/etc/supervisor/conf.d/${app}.conf"
         _sync_supervisor_log_links "$app"
         success "Workers (restored)"
+    elif [[ "$custom" == true ]]; then
+        echo "" > "/etc/supervisor/conf.d/${app}.conf"
+        success "None"
     else
         echo "" > "/etc/supervisor/conf.d/${app}.conf"
         _create_supervisor_worker "$app" "$php_ver" "default"
@@ -1357,10 +1600,17 @@ BASH
 * * * * * /usr/bin/php${php_ver} ${home}/current/artisan schedule:run >> /dev/null 2>&1$(schedule_heartbeat "$home")
 "
     fi
-    cat <<CRON | crontab -u "$app" -
+    if [[ "$custom" == true ]]; then
+        # Its own, as it was: Laravel's scheduler ran every minute here, on an
+        # artisan that does not exist, and the lines the app had were lost.
+        if [[ -s "${ad}/crontab" ]]; then crontab -u "$app" - < "${ad}/crontab" || warn "The crontab of '${app}' could not be restored"; fi
+        [[ -z "$(app_get "$app" webhook_token)" ]] || app_deploy_trigger_cron_ensure "$app" || true
+    else
+        cat <<CRON | crontab -u "$app" -
 ${schedule_block}# Cipi deploy trigger
 * * * * * test -f ${home}/.deploy-trigger && mv -f ${home}/.deploy-trigger ${home}/.deploy-trigger.run && /usr/local/bin/cipi-app-deploy ${app} ${php_ver} webhook >/dev/null 2>&1
 CRON
+    fi
     # Restore reverb/horizon/octane supervisor extras when conf was empty
     if [[ ! -f "${ad}/supervisor.conf" ]] || [[ ! -s "${ad}/supervisor.conf" ]]; then
         local sync_reverb sync_reverb_port sync_horizon
@@ -1404,14 +1654,20 @@ CRON
         success "Deployer (recreated)"
     fi
 
-    # 16. Sudoers
+    # 16. Sudoers: the rules `cipi app create` writes (lib/app.sh), all of them.
+    # Three were not here: an imported app could not purge a page of its cache
+    # nor read how it is set up (#679), and its webhook deploys ended with no
+    # notification and no health check.
     cat > "/etc/sudoers.d/cipi-${app}" <<SUDO
 ${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-worker restart ${app}
 ${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-worker stop ${app}
 ${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-worker status ${app}
+${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-app-notify ${app} *
+${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi health postdeploy ${app} --auto
 ${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-scan-manifest ${app}
 ${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-deploy-audit ${app} *
 ${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-cache-clear ${app}
+${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-cache-clear ${app} *
 SUDO
     chmod 440 "/etc/sudoers.d/cipi-${app}"
     _sync_yml_auto_sudoers "$app"
@@ -1429,7 +1685,11 @@ SUDO
     echo ""
     echo -e "  ${GREEN}${BOLD}✓ '${app}' created${NC}"
     echo -e "  SSH password: ${CYAN}${user_pass}${NC}"
-    echo -e "  DB password:  ${CYAN}${db_pass}${NC}"
+    if [[ "$custom" == true ]]; then
+        if (( ${#SYNC_CUSTOM_DB_NOTES[@]} )); then printf '  Database:     %s\n' "${SYNC_CUSTOM_DB_NOTES[@]}"; fi
+    else
+        echo -e "  DB password:  ${CYAN}${db_pass}${NC}"
+    fi
     echo -e "  ${YELLOW}⚠ Save these credentials!${NC}"
 }
 
@@ -1531,6 +1791,12 @@ _sync_update_app() {
         ensure_app_logs_permissions "$app"
     fi
     _sync_import_extra_shared "$app" "$ad"
+    local custom=false here_dbs=null
+    if _sync_is_custom "$(vault_read apps.json | jq -c --arg a "$app" '.[$a]')"; then
+        custom=true
+        _sync_import_custom_files "$app" "$ad" false
+        here_dbs=$(vault_read apps.json | jq -c --arg a "$app" '.[$a].databases // null')
+    fi
 
     # 5. PHP version change
     if [[ "$php_ver" != "$cur_php" ]]; then
@@ -1573,7 +1839,13 @@ _sync_update_app() {
     # Where the database is, is this server's to say (lib/app-db.sh).
     local app_json; app_json=$(jq --arg a "$app" --arg at "$(app_get "$app" db_at)" \
         '.[$a] | if $at == "" then del(.db_at) else .db_at = $at end' "${dir}/config/apps.json")
+    # The links of a custom app are to databases of this server.
+    [[ "$custom" != true ]] || app_json=$(jq -c --argjson d "$here_dbs" 'if $d == null then del(.databases) else .databases = $d end' <<< "$app_json")
     app_save "$app" "$app_json"
+    if [[ "$custom" == true ]]; then
+        _sync_import_custom_databases "$app" "$ad" false
+        if (( ${#SYNC_CUSTOM_DB_NOTES[@]} )); then printf '  Database:     %s\n' "${SYNC_CUSTOM_DB_NOTES[@]}"; fi
+    fi
     # valkey_port came with the entry: what counts is the instance here.
     if [[ -f "${CIPI_LIB}/valkey.sh" ]]; then
         # shellcheck source=/dev/null

@@ -1426,7 +1426,8 @@ CRON
     [[ -n "$node_build" ]] && _sync_node_build_script "$app_user"
     success "Deployer${node_build:+ + asset build}"
 
-    # 12. Sudoers (worker restart only)
+    # 12. Sudoers (worker restart only). lib/sync.sh writes the same for an app
+    # it imports: a rule added here goes there too (and in a migration).
     step "Permissions..."
     cat > "/etc/sudoers.d/cipi-${app_user}" <<SUDO
 ${app_user} ALL=(root) NOPASSWD: /usr/local/bin/cipi-worker restart ${app_user}

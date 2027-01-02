@@ -1024,6 +1024,16 @@ db_mariadb_from_org() {
     [[ "$(dpkg-query -W -f='${Version}' mariadb-server 2>/dev/null || true)" == *+maria* ]]
 }
 
+# root at 127.0.0.1, where an SSH tunnel ends. With skip-name-resolve
+# 'root'@'localhost' is the socket and nothing else: the connection `cipi
+# credentials` prints was refused whatever the password (error 1130). The apps'
+# users always had both. The server listens on 127.0.0.1 only, and the password
+# is the one the socket asks for. One that is there already is left as it is.
+db_mysql_root_tcp_sql() {   # <root password>
+    printf "CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '%s';\n" "$1"
+    printf "GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;\n"
+}
+
 # Packages, root password (the socket of a fresh install lets root in once),
 # tuning, a running unit that answers with the password. 0 or 1.
 _db_server_install() {   # <flavor> <root password>
@@ -1041,6 +1051,7 @@ _db_server_install() {   # <flavor> <root password>
     [[ "$flavor" == "mysql" ]] && auth="IDENTIFIED WITH caching_sha2_password BY"
     "$cli" -u root <<SQL || return 1
 ALTER USER 'root'@'localhost' ${auth} '${pass}';
+$(db_mysql_root_tcp_sql "$pass")
 DROP USER IF EXISTS ''@'localhost';
 DROP DATABASE IF EXISTS test;
 FLUSH PRIVILEGES;

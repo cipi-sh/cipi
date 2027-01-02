@@ -15,8 +15,16 @@ All notable changes to Cipi are documented in this file.
   - `--api` adds an API token with full access for the desktop app's Servers, never without being asked; `--expires=YYYY-MM-DD` ends the token.
   - A link is printed at the end of an installation, of `cipi app create` and of `cipi marketplace install`, on a terminal only. `cipi link` is for the shell: the panel cannot run it. Every link it makes is logged and notified, as `cipi credentials` is.
 
+### Fixed
+
+- **Root of MariaDB or MySQL could not sign in through an SSH tunnel.** The connection that `cipi credentials` prints, and the one in its CSV, were refused whatever the password (`Host '127.0.0.1' is not allowed to connect`): Cipi made root for the socket only. Root is now let in at `127.0.0.1` too, with the same password, as the users of the apps always were. The server still listens on `127.0.0.1` alone.
+  - **On update** it is made on the servers that do not have it. A `root@127.0.0.1` of your own stays as it is.
+  - `cipi reset db-password` changes the password of both.
+
 ### Tests
 
+- `tests/verify-ssh-port.sh`: its sshd closed a port a moment after the reload was over, and the next check could find it still open. It stopped the release of 6.3.1 once.
+- `tests/verify-db-root-tunnel.sh` (new, 11 checks).
 - `tests/verify-link.sh` (new, 49 checks), with a link, its code and its contents in `tests/fixtures/desktop-link.json` for whoever reads the format.
 
 ## [6.3.1] — 2027-01-02

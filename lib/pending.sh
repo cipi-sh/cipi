@@ -178,7 +178,7 @@ _pending_nginx() {
             _pending_add critical nginx "nginx ${ver} is below ${floor}, the release with the latest security fixes" "cipi nginx upgrade"
             ;;
         distro)
-            _pending_add warning nginx-distro "nginx ${ver} is the Ubuntu archive build, not nginx.org mainline — Cipi cannot tell its patch level from the version, and the nightly update does not reach it" "cipi nginx upgrade   (moves it to nginx.org mainline, ${floor} or newer)"
+            _pending_add warning nginx-distro "nginx ${ver} is the $(cipi_os_name) archive build, not nginx.org mainline — Cipi cannot tell its patch level from the version, and the nightly update does not reach it" "cipi nginx upgrade   (moves it to nginx.org mainline, ${floor} or newer)"
             ;;
     esac
     if nginx_running_binary_stale; then
@@ -402,7 +402,7 @@ _pending_unattended() {
     local v
     v=$(apt-config dump APT::Periodic::Unattended-Upgrade 2>/dev/null | sed -n 's/.*"\(.*\)";.*/\1/p' | head -n 1 || true)
     [[ "$v" == "1" || "$v" == "always" ]] && return 0
-    _pending_add warning unattended "Ubuntu's security updates are not installed automatically (APT::Periodic::Unattended-Upgrade is \"${v:-unset}\")" \
+    _pending_add warning unattended "$(cipi_os_name)'s security updates are not installed automatically (APT::Periodic::Unattended-Upgrade is \"${v:-unset}\")" \
         "restore /etc/apt/apt.conf.d/20cipi-auto-upgrades, or: dpkg-reconfigure -plow unattended-upgrades"
 }
 

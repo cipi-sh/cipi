@@ -58,7 +58,7 @@ _cred_os() {
     local os
     os=$(lsb_release -ds 2>/dev/null) || os=""
     [[ -n "$os" ]] || os=$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release 2>/dev/null)
-    printf '%s' "${os:-Ubuntu}"
+    printf '%s' "${os:-$(cipi_os_name)}"
 }
 
 # A ready connection URL. The databases listen on 127.0.0.1 only, so the

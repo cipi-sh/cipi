@@ -236,7 +236,7 @@ _php_security_report() {
                 bad=1
                 ;;
             distro)
-                echo -e "  PHP ${v}  ${YELLOW}${full}${NC}  Ubuntu archive build — fixes are backported without a version bump; check: apt changelog php${v}-fpm"
+                echo -e "  PHP ${v}  ${YELLOW}${full}${NC}  $(cipi_os_name) archive build — fixes are backported without a version bump; check: apt changelog php${v}-fpm"
                 ;;
             eol)
                 echo -e "  PHP ${v}  ${RED}${full}${NC}  ${RED}END OF LIFE${NC} — the PHP project no longer patches ${v}; move its apps: cipi app edit <app> --php=8.5"
@@ -399,7 +399,7 @@ _php_install() {
     source "${CIPI_LIB}/php-apt.sh"
     step "Configuring PHP APT sources..."
     if ! php_setup_apt_sources; then
-        info "No multi-PHP repo — using Ubuntu archive for PHP ${v} (single version only)"
+        info "No multi-PHP repo — using the $(cipi_os_name) archive for PHP ${v} (single version only)"
     else
         info "PHP packages via $(php_apt_source_label)"
     fi

@@ -610,21 +610,22 @@ _mesh_apt_install() {   # <package> <list file>
 _mesh_install_tailscale() {
     command -v tailscale >/dev/null 2>&1 && return 0
     step "Installing Tailscale..."
-    local code tmp
-    code=$(_mesh_os_codename) || { error "Could not read this Ubuntu's codename (${MESH_OS_RELEASE})"; return 1; }
+    local code tmp os
+    os=$(cipi_os_id)
+    code=$(_mesh_os_codename) || { error "Could not read this $(cipi_os_name)'s codename (${MESH_OS_RELEASE})"; return 1; }
     mkdir -p "$(dirname "$MESH_TS_KEYRING")" "$(dirname "$MESH_TS_LIST")"
     # Downloaded next to the keyring and moved over it: a download that fails
     # never leaves a half-written key apt would then refuse.
     tmp=$(mktemp)
-    if ! _cipi_run_timed 30 curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${code}.noarmor.gpg" -o "$tmp" 2>/dev/null \
+    if ! _cipi_run_timed 30 curl -fsSL "https://pkgs.tailscale.com/stable/${os}/${code}.noarmor.gpg" -o "$tmp" 2>/dev/null \
         || [[ ! -s "$tmp" ]]; then
         rm -f "$tmp"
-        error "Could not fetch Tailscale's package signing key (pkgs.tailscale.com, Ubuntu ${code})"
+        error "Could not fetch Tailscale's package signing key (pkgs.tailscale.com, $(cipi_os_name) ${code})"
         return 1
     fi
     install -m 644 "$tmp" "$MESH_TS_KEYRING"
     rm -f "$tmp"
-    echo "deb [signed-by=${MESH_TS_KEYRING}] https://pkgs.tailscale.com/stable/ubuntu ${code} main" > "$MESH_TS_LIST"
+    echo "deb [signed-by=${MESH_TS_KEYRING}] https://pkgs.tailscale.com/stable/${os} ${code} main" > "$MESH_TS_LIST"
     _mesh_apt_install tailscale "$MESH_TS_LIST" || return 1
     systemctl enable --now tailscaled >/dev/null 2>&1 || true
     command -v tailscale >/dev/null 2>&1

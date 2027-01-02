@@ -74,6 +74,12 @@ step_msg() {
 
 # ── CHECKS ────────────────────────────────────────────────────
 
+# ubuntu or debian, set by check_requirements. The same names as in
+# lib/distro.sh, which is not on the server yet and lib/php-apt.sh needs.
+CIPI_OS=ubuntu
+cipi_os_id() { echo "$CIPI_OS"; }
+cipi_os_name() { if [ "$CIPI_OS" = debian ]; then echo Debian; else echo Ubuntu; fi; }
+
 # Prints the kind of shared-kernel environment this is (docker, lxc, openvz,
 # wsl, …) and nothing on bare metal or a full VM (KVM, VMware, Hyper-V, Xen).
 # systemd-detect-virt knows best, but a container image often ships without
@@ -135,7 +141,7 @@ check_requirements() {
         echo "Desktop, Podman, OrbStack, WSL)."
         echo ""
         echo -e "Use a VPS or VM with full virtualization (${BOLD}KVM, VMware, Hyper-V, Xen HVM${NC})"
-        echo "or a bare-metal server, with Ubuntu 24.04 LTS or 26.04 LTS."
+        echo "or a bare-metal server, with Ubuntu 24.04 LTS or 26.04 LTS, or Debian 13."
         exit 1
     fi
 
@@ -146,18 +152,32 @@ check_requirements() {
 
     . /etc/os-release
 
-    if [ "$ID" != "ubuntu" ]; then
-        echo -e "${RED}Error: Cipi requires Ubuntu (found: $ID)${NC}"
-        exit 1
-    fi
+    case "$ID" in
+        ubuntu) CIPI_OS=ubuntu ;;
+        debian) CIPI_OS=debian ;;
+        *)
+            echo -e "${RED}Error: Cipi requires Ubuntu or Debian (found: $ID)${NC}"
+            exit 1
+            ;;
+    esac
 
-    # The two releases Cipi is built and tested on: a new one is added here once
+    # The releases Cipi is built and tested on: a new one is added here once
     # it is tested. The repositories the installer uses do not cover the interim
-    # releases (in December 2026: no PHP 8.5 or 8.6 for 25.04 and 25.10, no
-    # nginx.org for 26.10), and an install that stops halfway leaves the server
-    # half set up.
-    case "${VERSION_ID:-}" in
-        24.04|26.04) ;;
+    # releases of Ubuntu (in December 2026: no PHP 8.5 or 8.6 for 25.04 and
+    # 25.10, no nginx.org for 26.10), and an install that stops halfway leaves
+    # the server half set up. Of Debian, 13 (#668): 12 has no Valkey but in its
+    # backports, a release without the security fixes, and sury.org and
+    # nginx.org have nothing for 14 yet.
+    case "${CIPI_OS} ${VERSION_ID:-}" in
+        "ubuntu 24.04"|"ubuntu 26.04"|"debian 13") ;;
+        debian*)
+            # No VERSION_ID: testing and unstable say none.
+            echo -e "${RED}Error: of Debian, Cipi requires 13 (found: ${VERSION_ID:-${VERSION_CODENAME:-unknown}})${NC}"
+            echo ""
+            echo "It is the release of Debian that Cipi is built and tested on."
+            echo "Nothing was changed on this server. Use a fresh one with Debian 13 or Ubuntu 26.04 LTS."
+            exit 1
+            ;;
         *)
             echo -e "${RED}Error: Cipi requires Ubuntu 24.04 LTS or 26.04 LTS (found: ${VERSION_ID:-unknown})${NC}"
             echo ""
@@ -167,7 +187,7 @@ check_requirements() {
             ;;
     esac
 
-    echo -e "${GREEN}✓ Ubuntu $VERSION_ID — root${NC}"
+    echo -e "${GREEN}✓ $(cipi_os_name) $VERSION_ID — root${NC}"
 }
 
 # ── APT HELPERS (bootstrap lib/php-apt.sh before /opt/cipi exists) ──
@@ -210,8 +230,14 @@ install_basics() {
     _cipi_sanitize_known_broken_apt_sources
     _cipi_apt_configure_lock_timeout
     _cipi_apt_update -qq
+    # add-apt-repository is for Ubuntu's PPAs: Debian has no such package. A
+    # small Debian comes without sudo, rsyslog (auth.log, the firewall's log and
+    # Cipi's audit trail) or the tools below, which Ubuntu always has.
+    local os_pkgs="software-properties-common"
+    [ "$CIPI_OS" = debian ] && os_pkgs="sudo rsyslog python3 psmisc procps iproute2 iptables"
+    # shellcheck disable=SC2086
     _cipi_apt_install -y -qq \
-        software-properties-common curl wget nano vim git \
+        $os_pkgs curl wget nano vim git \
         zip unzip openssl expect apt-transport-https \
         ca-certificates gnupg lsb-release jq bc acl \
         logrotate cron htop ncdu bash-completion \
@@ -613,7 +639,7 @@ collect_database() {
 confirm_plan() {
     detect_server_ip
     local os k ip_note
-    os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu}")
+    os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-$(cipi_os_name)}")
     ip_note=$(_server_ip_note)
 
     clear
@@ -952,13 +978,15 @@ MATCHEOF
 install_nginx() {
     step_msg "Installing Nginx..."
 
-    # nginx.org mainline, not the Ubuntu archive's nginx: it is the stream
+    # nginx.org mainline, not the distribution's nginx: it is the stream
     # `cipi autoupdate` follows every night, and the one whose version says
     # which security fixes are in (nginx_security_floor, lib/common.sh).
     # The same repository, key and pin as nginx_setup_mainline_repo in
     # lib/nginx.sh — written out here because /opt/cipi/lib is not installed
     # yet at this step.
-    _cipi_apt_install -y -qq curl gnupg2 ca-certificates lsb-release ubuntu-keyring
+    local keyring_pkg=ubuntu-keyring
+    [ "$CIPI_OS" = debian ] && keyring_pkg=debian-archive-keyring
+    _cipi_apt_install -y -qq curl gnupg2 ca-certificates lsb-release "$keyring_pkg"
     local nginx_keyring=/usr/share/keyrings/nginx-archive-keyring.gpg
     if ! curl -fsSL --retry 3 https://nginx.org/keys/nginx_signing.key \
             | gpg --dearmor > "${nginx_keyring}.tmp" || [[ ! -s "${nginx_keyring}.tmp" ]]; then
@@ -969,19 +997,21 @@ install_nginx() {
     chmod 644 "${nginx_keyring}.tmp"
     mv -f "${nginx_keyring}.tmp" "$nginx_keyring"
     echo "deb [signed-by=${nginx_keyring}] \
-https://nginx.org/packages/mainline/ubuntu $(lsb_release -cs) nginx" \
+https://nginx.org/packages/mainline/${CIPI_OS} $(lsb_release -cs) nginx" \
         > /etc/apt/sources.list.d/nginx.list
     echo -e "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n" \
         > /etc/apt/preferences.d/99nginx
     _cipi_apt_update -qq
     _cipi_apt_install -y -qq nginx
 
-    # The package of the Ubuntu archive would install just as quietly if the
+    # The distribution's own package would install just as quietly if the
     # repository above were unreachable or had nothing for this release.
+    # Debian's has no mark of its own (1.26.3-3+deb13u8): nginx.org's ends with
+    # the codename (1.31.9-1~trixie).
     local nginx_pkg
     nginx_pkg=$(dpkg-query -W -f='${Version}' nginx 2>/dev/null || true)
-    if [[ "$nginx_pkg" =~ -[0-9]+ubuntu[0-9] ]]; then
-        echo -e "${RED}✗ apt installed the Ubuntu archive's nginx (${nginx_pkg}), not nginx.org mainline — check https://nginx.org/packages/mainline/ubuntu/ for $(lsb_release -cs)${NC}"
+    if [[ "$nginx_pkg" =~ -[0-9]+ubuntu[0-9] || ( "$CIPI_OS" == debian && "$nginx_pkg" != *"~$(lsb_release -cs)" ) ]]; then
+        echo -e "${RED}✗ apt installed the $(cipi_os_name) archive's nginx (${nginx_pkg}), not nginx.org mainline — check https://nginx.org/packages/mainline/${CIPI_OS}/ for $(lsb_release -cs)${NC}"
         exit 1
     fi
 
@@ -1243,10 +1273,10 @@ install_database() {
 }
 
 # Where MariaDB's packages come from: MariaDB.org's repository when it has this
-# Ubuntu, Ubuntu's archive otherwise. MARIADB_SOURCE says which.
+# release, the distribution's archive otherwise. MARIADB_SOURCE says which.
 MARIADB_SOURCE=""
 _mariadb_apt_source() {
-    MARIADB_SOURCE="Ubuntu archive"
+    MARIADB_SOURCE="$(cipi_os_name) archive"
     _cipi_source_apt_helpers && cipi_sanitize_broken_apt_sources 2>/dev/null || _cipi_sanitize_known_broken_apt_sources
     if _cipi_source_apt_helpers && mariadb_setup_apt_repo; then
         MARIADB_SOURCE="MariaDB.org 11.4"
@@ -1450,9 +1480,9 @@ install_php() {
     _cipi_source_apt_helpers && cipi_sanitize_broken_apt_sources 2>/dev/null || _cipi_sanitize_known_broken_apt_sources
     if _cipi_source_apt_helpers; then
         if ! php_setup_apt_sources; then
-            echo -e "${YELLOW}→ No multi-PHP repo for this Ubuntu release — using archive packages${NC}"
+            echo -e "${YELLOW}→ No multi-PHP repo for this $(cipi_os_name) release — using archive packages${NC}"
         fi
-    else
+    elif [ "$CIPI_OS" = ubuntu ]; then
         add-apt-repository -y ppa:ondrej/php &>/dev/null
     fi
     _cipi_apt_update -qq
@@ -1945,6 +1975,15 @@ Dpkg::Options {
     "--force-confold";
 };
 UUEOF
+    # Debian's security archive is named another way (suite stable-security,
+    # codename trixie-security): none of the lines above would match it.
+    if [ "$CIPI_OS" = debian ]; then
+        cat >> /etc/apt/apt.conf.d/50cipi-unattended-upgrades <<'UUEOF'
+Unattended-Upgrade::Origins-Pattern {
+    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+UUEOF
+    fi
 
     # Enable periodic security updates
     cat > /etc/apt/apt.conf.d/20cipi-auto-upgrades <<'AUEOF'
@@ -2087,6 +2126,10 @@ EOF
     endscript
 }
 EOF
+
+    # Ubuntu's rsyslog writes as syslog; Debian's as root, and has no such user:
+    # logrotate would skip both logs.
+    id syslog >/dev/null 2>&1 || sed -i 's/^    create 0640 syslog adm$/    create 0640 root adm/' /etc/logrotate.d/cipi-security-logs
 
     # Remove conflicting system logrotate configs
     rm -f /etc/logrotate.d/cipi-apps

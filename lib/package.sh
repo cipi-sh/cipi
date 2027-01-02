@@ -375,7 +375,7 @@ _pkg_refuse() {
     echo -e "  Allowed: ${CYAN}$(_pkg_ids | tr '\n' ' ')${NC}"
     echo ""
     echo -e "  ${DIM}The list is closed on purpose: stateless binaries, libraries and fonts from${NC}"
-    echo -e "  ${DIM}Ubuntu's own repositories, or upstream releases pinned by version and checksum${NC}"
+    echo -e "  ${DIM}$(cipi_os_name)'s own repositories, or upstream releases pinned by version and checksum${NC}"
     echo -e "  ${DIM}(one tool from its vendor's signed apt repository, the key pinned).${NC}"
     echo -e "  ${DIM}Anything with a daemon, a port or its own state is a service — see${NC}"
     echo -e "  ${DIM}'cipi search', 'cipi db install'.${NC}"

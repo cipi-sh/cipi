@@ -19,6 +19,9 @@ source "${CIPI_LIB}/vault.sh"
 # What was changed through cipi, by whom, from where: actions.jsonl (5.30.0).
 # shellcheck source=lib/actions-ledger.sh
 [[ -f "${CIPI_LIB}/actions-ledger.sh" ]] && source "${CIPI_LIB}/actions-ledger.sh"
+# Ubuntu or Debian (#668).
+# shellcheck source=lib/distro.sh
+source "${CIPI_LIB}/distro.sh"
 
 info()    { echo -e "${GREEN}[INFO]${NC} $*"; }
 warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
@@ -849,7 +852,7 @@ php_security_state() {
     # Archive builds carry "-0ubuntu0.24.04.5"; ondrej and sury builds carry
     # "+ubuntu24.04", and sury.org's do not say "sury" anywhere.
     pkg=$(dpkg-query -W -f='${Version}' "php${v}-fpm" 2>/dev/null || true)
-    if [[ "$pkg" =~ -[0-9]+ubuntu[0-9] ]]; then
+    if cipi_pkg_from_archive "$pkg"; then
         echo "distro ${full}"
     else
         echo "vulnerable ${full}"

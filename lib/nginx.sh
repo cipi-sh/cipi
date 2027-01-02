@@ -30,8 +30,7 @@ nginx_package_version() { dpkg-query -W -f='${Version}' nginx 2>/dev/null || tru
 
 nginx_is_distro_build() {
     local pkg="${1:-$(nginx_package_version)}"
-    # "-2ubuntu7.20" is the archive's; a PPA build says "+ubuntu24.04".
-    [[ "$pkg" =~ -[0-9]+ubuntu[0-9] ]]
+    cipi_pkg_from_archive "$pkg"
 }
 
 # "<state> <version>": patched | vulnerable | distro | none.
@@ -123,7 +122,8 @@ nginx_http3_foreign() {
 # Fails without touching the keyring already there: a download that breaks
 # half way used to leave an empty one, and apt then refused the repository.
 nginx_setup_mainline_repo() {
-    apt-get install -y -qq curl gnupg2 ca-certificates lsb-release ubuntu-keyring 2>/dev/null || true
+    local os; os=$(cipi_os_id)
+    apt-get install -y -qq curl gnupg2 ca-certificates lsb-release "$([[ "$os" == debian ]] && echo debian-archive-keyring || echo ubuntu-keyring)" 2>/dev/null || true
 
     local keyring=/usr/share/keyrings/nginx-archive-keyring.gpg tmp
     tmp=$(mktemp "${keyring}.XXXXXX") || return 1
@@ -140,7 +140,7 @@ nginx_setup_mainline_repo() {
     fi
 
     echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] \
-https://nginx.org/packages/mainline/ubuntu $(lsb_release -cs) nginx" \
+https://nginx.org/packages/mainline/${os} $(lsb_release -cs) nginx" \
         > /etc/apt/sources.list.d/nginx.list
 
     echo -e "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n" \
@@ -385,7 +385,7 @@ nginx_security_upgrade() {
     ver=$(nginx_installed_version 2>/dev/null || true)
 
     if nginx_is_distro_build; then
-        echo "  nginx ${ver:-?} is the Ubuntu archive build ($(nginx_package_version)) — moving to nginx.org mainline..."
+        echo "  nginx ${ver:-?} is the $(cipi_os_name) archive build ($(nginx_package_version)) — moving to nginx.org mainline..."
         nginx_upgrade_mainline_for_http2_bomb || return 1
     else
         if [[ -n "$ver" ]] && nginx_version_at_least "$ver" "$floor"; then
@@ -410,7 +410,7 @@ nginx_security_upgrade() {
 
     ver=$(nginx_installed_version 2>/dev/null || true)
     if [[ -z "$ver" ]] || ! nginx_version_at_least "$ver" "$floor"; then
-        echo "  ERROR: nginx is ${ver:-unknown}, still below ${floor} — the repository may not have it yet for this Ubuntu release; later: cipi nginx upgrade"
+        echo "  ERROR: nginx is ${ver:-unknown}, still below ${floor} — the repository may not have it yet for this $(cipi_os_name) release; later: cipi nginx upgrade"
         return 1
     fi
     echo "  nginx ${ver} running (floor ${floor})"
@@ -575,7 +575,7 @@ _nginx_security_report() {
     case "$state" in
         patched)    echo -e "  nginx ${GREEN}${ver}${NC}  patched ${DIM}(nginx.org mainline, ${floor} or newer)${NC}" ;;
         vulnerable) echo -e "  nginx ${RED}${ver}${NC}  ${RED}VULNERABLE${NC} — ${floor} has the fixes: ${CYAN}cipi nginx upgrade${NC}" ;;
-        distro)     echo -e "  nginx ${YELLOW}${ver}${NC}  Ubuntu archive build ($(nginx_package_version)) — not what Cipi's nightly update follows: ${CYAN}cipi nginx upgrade${NC} moves it to nginx.org mainline" ;;
+        distro)     echo -e "  nginx ${YELLOW}${ver}${NC}  $(cipi_os_name) archive build ($(nginx_package_version)) — not what Cipi's nightly update follows: ${CYAN}cipi nginx upgrade${NC} moves it to nginx.org mainline" ;;
         *)          echo -e "  ${DIM}nginx is not installed${NC}\n"; return 0 ;;
     esac
     if nginx_running_binary_stale; then
@@ -1254,8 +1254,8 @@ _nginx_proto_require_patched() {   # <HTTP/2|HTTP/3>
             echo "  First: cipi nginx upgrade" >&2
             exit 1 ;;
         distro)
-            if _nginx_proto_forced; then warn "nginx ${ver} is the Ubuntu archive's build, which Cipi's nightly update does not reach — --force noted"; return 0; fi
-            error "nginx ${ver} is the Ubuntu archive's build: Cipi cannot tell its patch level, and the nightly update does not reach it"
+            if _nginx_proto_forced; then warn "nginx ${ver} is the $(cipi_os_name) archive's build, which Cipi's nightly update does not reach — --force noted"; return 0; fi
+            error "nginx ${ver} is the $(cipi_os_name) archive's build: Cipi cannot tell its patch level, and the nightly update does not reach it"
             echo "  First: cipi nginx upgrade (moves it to nginx.org mainline)" >&2
             exit 1 ;;
     esac

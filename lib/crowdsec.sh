@@ -206,7 +206,7 @@ _crowdsec_install_packages() {
             || _crowdsec_apt install -y -qq crowdsec crowdsec-firewall-bouncer \
             || { error "CrowdSec install from the vendor repo failed"; return 1; }
     else
-        warn "CrowdSec vendor repo unavailable — trying Ubuntu packages"
+        warn "CrowdSec vendor repo unavailable — trying $(cipi_os_name) packages"
         _crowdsec_apt update -qq || true
         _crowdsec_apt install -y -qq crowdsec "$bpkg" \
             || _crowdsec_apt install -y -qq crowdsec crowdsec-firewall-bouncer \

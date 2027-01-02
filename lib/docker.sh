@@ -712,9 +712,12 @@ _dk_show() {
 
 _dk_install() {
     if docker_installed; then info "Docker is installed already ($(docker --version 2>/dev/null | head -1))"; else
-        step "Installing Docker from Ubuntu's own packages (docker.io, docker-compose-v2)..."
+        # Debian's docker-compose is the same Compose v2, and its docker.io only
+        # recommends the docker command.
+        local pkgs=(docker.io docker-compose-v2); [[ "$(cipi_os_id)" == debian ]] && pkgs=(docker.io docker-cli docker-compose)
+        step "Installing Docker from $(cipi_os_name)'s own packages ($(IFS=,; sed 's/,/, /g' <<< "${pkgs[*]}"))..."
         DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -q docker.io docker-compose-v2 >/dev/null 2>&1 || { error "Docker could not be installed (apt-get install docker.io docker-compose-v2)"; exit 1; }
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${pkgs[@]}" >/dev/null 2>&1 || { error "Docker could not be installed (apt-get install ${pkgs[*]})"; exit 1; }
     fi
     # Published ports on 127.0.0.1 unless a compose file says otherwise (Cipi's never do); logs capped; containers outlive a restart of the daemon.
     install -d -m 755 "$(dirname "$DOCKER_DAEMON_JSON")"

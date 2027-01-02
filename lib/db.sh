@@ -1186,11 +1186,13 @@ _db_switch_run() {   # <from> <to>
         local cand; cand=$(_db_apt_candidate mysql-server)
         if [[ -z "$cand" || "$cand" == "(none)" ]]; then
             error "No mysql-server package available from apt — nothing changed"
+            # Debian ships MariaDB in its place.
+            if [[ "$(cipi_os_id)" == debian ]]; then echo -e "  ${DIM}Debian does not have MySQL. MariaDB takes its place, and a MySQL elsewhere works: cipi app create --db-host=HOST${NC}" >&2; exit 1; fi
             LC_ALL=C apt-cache policy mysql-server 2>&1 | sed -n '1,6s/^/  /p' >&2 || true
             echo -e "  ${DIM}Check the sources: apt-get update; apt-cache policy mysql-server${NC}" >&2
             exit 1
         fi
-        info "MySQL ${cand%%-*} from the Ubuntu archive"
+        info "MySQL ${cand%%-*} from the $(cipi_os_name) archive"
     fi
     old_pkgs=$(_db_server_pkgs "$from" | paste -sd' ' -)
     if [[ -n "$old_pkgs" ]]; then

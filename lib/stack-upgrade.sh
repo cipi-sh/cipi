@@ -303,7 +303,7 @@ _stack_upgrade() {
         # with nginx-common) and needs nginx.conf adapted — not something
         # `--only-upgrade` of what is installed can do.
         if [[ "$kind" == "nginx" ]] && nginx_is_distro_build; then
-            info "This is the Ubuntu archive's nginx ($(nginx_package_version)); Cipi follows nginx.org mainline (security fixes: $(nginx_security_floor) or newer)"
+            info "This is the $(cipi_os_name) archive's nginx ($(nginx_package_version)); Cipi follows nginx.org mainline (security fixes: $(nginx_security_floor) or newer)"
             if [[ "${ARG_yes:-}" != "true" && "${ARG_force:-}" != "true" ]]; then
                 confirm "Move nginx to nginx.org mainline? nginx.conf is adapted (a copy is kept), nginx restarts." \
                     || { info "Aborted"; exit 0; }
@@ -312,10 +312,10 @@ _stack_upgrade() {
             nginx_upgrade_mainline_for_http2_bomb || { error "nginx was not moved to nginx.org mainline"; exit 1; }
             after=$(_stack_upgrade_version "$kind")
             after="${after:-unknown}"
-            log_action "STACK UPGRADE: nginx ${before} (Ubuntu archive) → ${after} (nginx.org mainline)"
+            log_action "STACK UPGRADE: nginx ${before} ($(cipi_os_name) archive) → ${after} (nginx.org mainline)"
             cipi_notify \
                 "Cipi ${label} upgraded on $(hostname)" \
-                "nginx was moved from the Ubuntu archive build to nginx.org mainline.\n\nServer: $(hostname)\nFrom: ${before}\nTo: ${after}\nTime: $(notify_now)" \
+                "nginx was moved from the $(cipi_os_name) archive build to nginx.org mainline.\n\nServer: $(hostname)\nFrom: ${before}\nTo: ${after}\nTime: $(notify_now)" \
                 "$(_stack_upgrade_notify_id "$kind")"
             success "${label} upgraded (${before} → ${after})"
             exit 0

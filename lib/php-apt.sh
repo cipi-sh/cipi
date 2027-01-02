@@ -1,7 +1,12 @@
 #!/bin/bash
 #############################################
-# Cipi — PHP APT source helpers (ondrej / sury / Ubuntu archive)
+# Cipi — PHP APT source helpers (ondrej / sury / the distribution's archive)
 #############################################
+
+# Ubuntu or Debian. setup.sh reads this file before the others are on the
+# server, and has its own.
+# shellcheck source=lib/distro.sh
+declare -F cipi_os_id >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/distro.sh"
 
 _cipi_apt_lock_timeout_opts='-o DPkg::Lock::Timeout=300'
 
@@ -45,11 +50,12 @@ _mariadb_repo_release_available() {
     # file. Read as "not there", it gave new servers the archive's 10.11 and took
     # the repository away from the ones on 11.4.
     [[ "$(curl -fsIL --max-time 15 -o /dev/null -w '%{http_code}' \
-        "https://dlm.mariadb.com/repo/mariadb-server/11.4/repo/ubuntu/dists/${codename}/Release" 2>/dev/null)" == "200" ]]
+        "https://dlm.mariadb.com/repo/mariadb-server/11.4/repo/$(cipi_os_id)/dists/${codename}/Release" 2>/dev/null)" == "200" ]]
 }
 
-# MariaDB.org 11.4 when the suite exists (noble, jammy, …); Ubuntu archive otherwise.
-# Returns 0 when the third-party repo was configured, 1 when using Ubuntu main only.
+# MariaDB.org 11.4 when the suite exists (noble, jammy, …); the distribution's
+# archive otherwise (Debian 13 has 11.8, a long-term release too).
+# Returns 0 when the third-party repo was configured, 1 when using the archive only.
 mariadb_setup_apt_repo() {
     local codename
     codename="$(ubuntu_codename)"
@@ -62,7 +68,7 @@ mariadb_setup_apt_repo() {
     if _mariadb_repo_release_available "$codename"; then
         curl -fsSL https://mariadb.org/mariadb_release_signing_key.pgp \
             | gpg --dearmor -o /usr/share/keyrings/mariadb-keyring.gpg 2>/dev/null
-        echo "deb [signed-by=/usr/share/keyrings/mariadb-keyring.gpg] https://dlm.mariadb.com/repo/mariadb-server/11.4/repo/ubuntu ${codename} main" \
+        echo "deb [signed-by=/usr/share/keyrings/mariadb-keyring.gpg] https://dlm.mariadb.com/repo/mariadb-server/11.4/repo/$(cipi_os_id) ${codename} main" \
             > /etc/apt/sources.list.d/mariadb.list
         return 0
     fi
@@ -78,7 +84,7 @@ mariadb_apt_source_label() {
        && _mariadb_repo_release_available "$codename"; then
         echo "MariaDB.org 11.4"
     else
-        echo "Ubuntu archive"
+        echo "$(cipi_os_name) archive"
     fi
 }
 
@@ -86,6 +92,7 @@ mariadb_apt_source_label() {
 php_ondrej_ppa_available() {
     local codename="${1:-$(ubuntu_codename)}"
     [[ -n "$codename" ]] || return 1
+    [[ "$(cipi_os_id)" == ubuntu ]] || return 1   # a PPA is built for Ubuntu only
 
     case "$codename" in
         resolute|questing) return 1 ;;
@@ -110,6 +117,7 @@ php_sury_repo_available() {
 }
 
 php_remove_ondrej_ppa_sources() {
+    [[ "$(cipi_os_id)" == ubuntu ]] || return 0
     add-apt-repository -y --remove ppa:ondrej/php &>/dev/null || true
     rm -f /etc/apt/sources.list.d/ondrej-ubuntu-php*.list \
           /etc/apt/sources.list.d/ondrej-ubuntu-php*.sources 2>/dev/null || true
@@ -144,12 +152,12 @@ php_setup_sury_repo() {
 }
 
 # Configure PHP APT sources for co-installable versions (8.3 / 8.4 / 8.5 / 8.6).
-# Priority: packages.sury.org → Launchpad ondrej PPA → Ubuntu archive only.
+# Priority: packages.sury.org → Launchpad ondrej PPA (Ubuntu) → the archive only.
 # Same maintainer and packages either way, but sury.org publishes first: on
 # the 2026-10-21 security release it had the fixed builds for noble while
 # the PPA was still building them. The PPA is removed only once sury.org is
 # in place, so a failed keyring download leaves the PPA working.
-# Returns 0 when a multi-version repo was configured, 1 when Ubuntu archive only.
+# Returns 0 when a multi-version repo was configured, 1 when the archive only.
 php_setup_apt_sources() {
     local codename
     codename="$(ubuntu_codename)"
@@ -182,7 +190,7 @@ php_apt_source_label() {
     elif compgen -G "/etc/apt/sources.list.d/ondrej-ubuntu-php*" >/dev/null; then
         echo "ondrej/php PPA"
     else
-        echo "Ubuntu archive"
+        echo "$(cipi_os_name) archive"
     fi
 }
 

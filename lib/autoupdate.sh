@@ -587,7 +587,7 @@ _autoupdate_status() {
         fi
     done
     echo ""
-    echo -e "  ${DIM}PHP: ${NC}${CYAN}cipi php upgrade${NC}${DIM} (daily 03:30).  Ubuntu security updates: unattended-upgrades.${NC}"
+    echo -e "  ${DIM}PHP: ${NC}${CYAN}cipi php upgrade${NC}${DIM} (daily 03:30).  $(cipi_os_name) security updates: unattended-upgrades.${NC}"
     echo -e "  ${DIM}Kernel updates need a reboot: ${NC}${CYAN}cipi reboot${NC}"
     if [[ ! -f "$AUTOUPDATE_CRON" ]] && _autoupdate_any_enabled; then
         echo -e "  ${YELLOW}The nightly job is missing (${AUTOUPDATE_CRON}) — cipi autoupdate on${NC}"

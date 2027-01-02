@@ -169,7 +169,8 @@ _mp_vhost() {   # <id> <app>
             entry="index.php"
             text='if (!-e $request_filename) { rewrite ^/robots\.txt$ /index.php last; }' ;;
         jirafeau)
-            entry="index.php,admin.php,f.php,script.php,tos.php,lib/functions.js.php"
+            # Its style sheets are PHP: the two of the settings Cipi writes.
+            entry="index.php,admin.php,f.php,script.php,tos.php,lib/functions.js.php,media/courgette/style.css.php,media/dark-courgette/style.css.php"
             text='location ~ ^/lib/(?!functions\.js\.php$) { return 404; }' ;;
         mediawiki)
             entry="index.php,api.php,load.php,rest.php,img_auth.php,opensearch_desc.php,thumb.php,thumb_handler.php"; path_info=true

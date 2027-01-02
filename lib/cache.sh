@@ -940,6 +940,8 @@ _cache_storage_ensure() {   # <app>
 #   /blog/*                     every page whose path starts so
 #   https://www.example.com/x/  that page on that host only (a host of the app)
 #
+# An encoded letter is the same in either case: /caff%c3%a8/ is /caff%C3%A8/.
+#
 # At most CACHE_PURGE_MAX targets at once. A path is what the browser sends:
 # letters, digits, . _ ~ % - / : @ ! , ; = + — and one * at its end.
 
@@ -1001,16 +1003,22 @@ cache_purge() {   # <app> <target>…
     # the key is written there, before the response — so a purge costs the
     # same whether the zone holds 100 MB or 100 GB, and a page whose body
     # happens to quote another page's key is not taken for it.
+    # %d0 and %D0 are one byte: WordPress writes its links with the first, a
+    # browser given the letters asks for the second, and nginx keeps both. The
+    # codes of the key and of the pages asked for are compared in lower case —
+    # the codes alone: nothing is decoded, and /A is still not /a. One or two
+    # digits, for a prefix that stops in the middle of a code.
     list=$(mktemp) || return 1
     _cache_as_nginx find "$dir" -xdev -type f -print0 2>/dev/null \
         | _cache_as_nginx perl -0 -e '
+            s/(%[0-9A-Fa-f]{1,2})/\L$1/g for @ARGV;
             my @re = map { qr/$_/ } @ARGV; @ARGV = ();
             while (my $f = <STDIN>) {
                 chomp $f;
                 open(my $fh, "<", $f) or next; binmode $fh;
                 my $head = ""; read($fh, $head, 8192); close $fh;
                 $head =~ /\nKEY: ([^\n]*)\n/ or next;
-                my $key = "KEY: $1";
+                (my $key = "KEY: $1") =~ s/(%[0-9A-Fa-f]{1,2})/\L$1/g;
                 for my $r (@re) { if ($key =~ $r) { print $f, "\0"; last } }
             }' "${patterns[@]}" > "$list" 2>/dev/null || true
     tr -cd '\0' < "$list" | wc -c | tr -d ' '

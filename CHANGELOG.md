@@ -6,6 +6,8 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+## [6.3.1] — 2027-01-02
+
 ### Fixed
 
 - **A new server on Ubuntu 24.04 got MariaDB 10.11, not 11.4, and Moodle could not be installed on it.** `dlm.mariadb.com` answers with a redirect to the file, and Cipi, which looks there for the packages of this Ubuntu, read it as "not published": `setup.sh` and `cipi db install mariadb` took the one of the Ubuntu archive. Moodle 5.3 asks for 11.4, and `cipi marketplace install moodle` stopped at its database. The redirect is followed now. Ubuntu 26.04 is as before.

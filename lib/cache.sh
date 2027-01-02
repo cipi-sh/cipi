@@ -104,11 +104,18 @@ CACHE_WARM_MAX=200
 # [a-z0-9_]+ for a family (utm_source, utm_medium…). What a page reads to
 # change itself is not here: ref and aff (affiliate plugins read them on the
 # server and set a cookie), ao_noptimize (Autoptimize), age-verified, s, p.
+# One name that is missing keeps the whole link out: Google Ads adds gad_source
+# and gad_campaignid next to gclid, and every click reached PHP (#685). The
+# last line: Snapchat (ScCid), Reddit, Nextdoor, Taboola, Outbrain, Yandex's
+# search, the names Campaign Manager 360 passes on for TikTok and Yahoo, and
+# Adobe Advertising (ef_id, s_kwcid). The maps match whatever the case.
 CACHE_TRACKING_PARAMS=(
     'utm_[a-z0-9_]+' fbclid gclid gbraid wbraid dclid msclkid yclid twclid ttclid
+    'gad_[a-z0-9_]+' gclsrc
     li_fat_id srsltid epik igshid igsh _kx mc_cid mc_eid _ga _gl
     'mtm_[a-z0-9_]+' 'pk_[a-z0-9_]+' _hsenc _hsmi 'hsa_[a-z0-9_]+'
     cn-reloaded usqp fb_action_ids fb_action_types fb_source
+    sccid rdt_cid ndclid tblci dicbo ysclid ttcid vmcid ef_id s_kwcid
 )
 # What the value of such a parameter may be made of, for the link to be one of
 # them. The first click on a link writes the copy every other click gets, and
@@ -1955,7 +1962,7 @@ _cache_params_cmd() {
                 return 0
             fi
             echo -e "\n${BOLD}Tracking parameters — ${app}${NC}"
-            echo -e "  ${DIM}Always, for every app:${NC} utm_*, fbclid, gclid, msclkid and the like — a link made of them only is the page without them"
+            echo -e "  ${DIM}Always, for every app:${NC} utm_*, gad_*, fbclid, gclid, ttclid, msclkid and the like — a link made of them only is the page without them"
             echo -e "  ${DIM}Of its own:${NC} $(jq -r 'if length == 0 then "none" else join(" ") end' <<< "$now")"
             echo -e "  ${DIM}A parameter that does not change the page (an affiliate id, a campaign): with it here, its links are cached as the page itself.${NC}"
             echo -e "  ${DIM}Never one the page reads (a currency, a language, a page number): every visitor would get the first one's page.${NC}"

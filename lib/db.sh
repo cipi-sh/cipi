@@ -405,13 +405,36 @@ SQL
 # cannot be moved (MySQL's caching_sha2_password, PostgreSQL's md5, which
 # hashes the name too) is 1: the caller keeps the new user's own password.
 db_user_auth_copy() {   # <engine> <from_user> <to_user>
-    local engine="$1" from="$2" to="$3" row plugin auth ver h
-    [[ "$from" =~ ^[A-Za-z0-9_]{1,64}$ && "$to" =~ ^[A-Za-z0-9_]{1,64}$ ]] || return 1
+    local got
+    got=$(db_user_auth_get "$1" "$2") || return 1
+    db_user_auth_set "$1" "$3" "${got%%$'\t'*}" "${got#*$'\t'}"
+}
+# The two halves, for a user of another server (cipi sync, a custom app: its
+# files come with the password in them). "<plugin>\t<hash>", or 1.
+db_user_auth_get() {   # <engine> <user>
+    local engine="$1" from="$2" row plugin auth
+    [[ "$from" =~ ^[A-Za-z0-9_]{1,64}$ ]] || return 1
     case "$engine" in
         mariadb)
             row=$(_db_mariadb_exec -N -B -e "SELECT plugin, authentication_string FROM mysql.user WHERE User='${from}' AND Host IN ('localhost','127.0.0.1') ORDER BY Host='localhost' DESC LIMIT 1" 2>/dev/null) || return 1
             IFS=$'\t' read -r plugin auth <<< "$row"
-            [[ -n "$auth" && "$auth" =~ ^[A-Za-z0-9*./\$]+$ ]] || return 1
+            [[ "$plugin" =~ ^(mysql_native_password|ed25519)$ && -n "$auth" && "$auth" =~ ^[A-Za-z0-9*+./\$]+$ ]] || return 1
+            ;;
+        pgsql)
+            plugin="scram"
+            auth=$(_db_pgsql_exec -tAc "SELECT rolpassword FROM pg_authid WHERE rolname='${from}'" 2>/dev/null) || return 1
+            [[ "$auth" == SCRAM-SHA-256\$* && "$auth" =~ ^[A-Za-z0-9+/=:\$-]+$ ]] || return 1
+            ;;
+        *) return 1 ;;
+    esac
+    printf '%s\t%s' "$plugin" "$auth"
+}
+db_user_auth_set() {   # <engine> <user> <plugin> <hash>
+    local engine="$1" to="$2" plugin="$3" auth="$4" ver h
+    [[ "$to" =~ ^[A-Za-z0-9_]{1,64}$ ]] || return 1
+    case "$engine" in
+        mariadb)
+            [[ -n "$auth" && "$auth" =~ ^[A-Za-z0-9*+./\$]+$ ]] || return 1
             ver=$(_db_mariadb_exec -N -B -e "SELECT VERSION()" 2>/dev/null) || return 1
             if [[ "$ver" == *MariaDB* ]]; then
                 [[ "$plugin" =~ ^(mysql_native_password|ed25519)$ ]] || return 1
@@ -427,7 +450,6 @@ db_user_auth_copy() {   # <engine> <from_user> <to_user>
             _db_mariadb_exec -e "FLUSH PRIVILEGES" >/dev/null 2>&1 || true
             ;;
         pgsql)
-            auth=$(_db_pgsql_exec -tAc "SELECT rolpassword FROM pg_authid WHERE rolname='${from}'" 2>/dev/null) || return 1
             [[ "$auth" == SCRAM-SHA-256\$* && "$auth" =~ ^[A-Za-z0-9+/=:\$-]+$ ]] || return 1
             _db_pgsql_exec -c "ALTER USER \"${to}\" WITH PASSWORD '${auth}';" >/dev/null 2>&1 || return 1
             ;;
@@ -1024,6 +1046,16 @@ db_mariadb_from_org() {
     [[ "$(dpkg-query -W -f='${Version}' mariadb-server 2>/dev/null || true)" == *+maria* ]]
 }
 
+# root at 127.0.0.1, where an SSH tunnel ends. With skip-name-resolve
+# 'root'@'localhost' is the socket and nothing else: the connection `cipi
+# credentials` prints was refused whatever the password (error 1130). The apps'
+# users always had both. The server listens on 127.0.0.1 only, and the password
+# is the one the socket asks for. One that is there already is left as it is.
+db_mysql_root_tcp_sql() {   # <root password>
+    printf "CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '%s';\n" "$1"
+    printf "GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;\n"
+}
+
 # Packages, root password (the socket of a fresh install lets root in once),
 # tuning, a running unit that answers with the password. 0 or 1.
 _db_server_install() {   # <flavor> <root password>
@@ -1041,6 +1073,7 @@ _db_server_install() {   # <flavor> <root password>
     [[ "$flavor" == "mysql" ]] && auth="IDENTIFIED WITH caching_sha2_password BY"
     "$cli" -u root <<SQL || return 1
 ALTER USER 'root'@'localhost' ${auth} '${pass}';
+$(db_mysql_root_tcp_sql "$pass")
 DROP USER IF EXISTS ''@'localhost';
 DROP DATABASE IF EXISTS test;
 FLUSH PRIVILEGES;

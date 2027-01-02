@@ -6,6 +6,77 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+## [6.4.0] — 2027-01-02
+
+### Added
+
+- **`cipi link`: a server, or an app, into Cipi for desktop with one paste.** An address, a user, a port, a tunnel and a 40-character password were copied a field at a time. `cipi link server` and `cipi link app <app>` print a link (`cipi://link/1/…`) and a code: the desktop app asks for the code, shows what is inside and saves it in its vault, each database behind its SSH connection. It works for the servers and the apps you have already.
+  - **The server's has** SSH as `cipi`, root's password, the root of MariaDB or MySQL and of PostgreSQL, Valkey, Meilisearch. **An app's has** SSH as its user and the database its `.env` names, on this server or elsewhere.
+  - **The link is encrypted** (AES-256-GCM) and the code is not in it: the link alone opens nothing. The code is made by Cipi, 125 random bits, and cannot be chosen. Send it another way than the link: who has both has the passwords, and that lasts until you change them.
+  - **What Cipi does not keep is not in it, and it says so**: the SSH password of an app that is there already (the server's keys open it; `--reset-ssh-password` makes a new one) and those of the databases made with `cipi db create`. No private key is ever in it.
+  - `--api` adds an API token with full access for the desktop app's Servers, never without being asked; `--expires=YYYY-MM-DD` ends the token.
+  - A link is printed at the end of an installation, of `cipi app create` and of `cipi marketplace install`, on a terminal only. `cipi link` is for the shell: the panel cannot run it. Every link it makes is logged and notified, as `cipi credentials` is.
+- **An app can purge every page under a path but some** (#675). `cipi-cache-clear`, the command an app's own user runs through sudo, purged a page or everything under a prefix. The main site of a WordPress network in sub-folders is `https://example.com/*`, and that prefix is the other sites too: a menu saved on the main site emptied the cache of `https://example.com/shop/` and of all the rest. Now `--except=` keeps what it names, as many times as needed:
+
+  ```bash
+  sudo /usr/local/bin/cipi-cache-clear <app> 'https://example.com/*' '--except=https://example.com/shop/*'
+  ```
+
+  - It takes the same forms as a page: a path (`/shop/*`, on every domain of the app), one page (`/shop/`), a URL on one of its domains. It wins over whatever else the line names, and it only ever leaves pages where they are.
+  - Each one is checked as a page is. One that is not a page of the app refuses the whole line, and nothing is purged. With exceptions and no page, it is every page but those, never the plain clear.
+  - The exceptions count among the 500 pages of a call.
+  - On disk and in memory, PHP-FPM and Octane alike. With warming on, what was purged is asked for again, as after any purge.
+  - `--status` says `"purge_except": true`, so that a caller can tell. An older Cipi refuses the option as "not a page of" the app, and purges nothing.
+- **A purge of many URLs takes about half the time.** The app's domains were read from the vault twice for each URL. They are now read a few times for the whole call: in a test container, 500 URLs over 100,000 cached pages take 6 s where they took 12.
+- **WordPress networks whose sites are folders: `cipi wp <app> multisite folders`** (#678). With sites at `example.com/one/` and `example.com/two/` the pages opened and the administration of each did not: nginx looked for `/one/wp-login.php`, which is not a file. The option writes the rules such a network needs, for WordPress at the root, on Bedrock and Radicle, and in a custom app. `multisite off` removes them. Off on every app until you turn it on; sites in sub-domains need none.
+  - A rule of `cipi shield` on `/wp-admin/*`, and the refusal of a `.php` among the uploads, hold for every site of the network.
+  - The page cache of such an app never keeps `/one/wp-json/`, `/one/wp-admin/` and the other addresses it never keeps at the root.
+  - WordPress is made a network in its own configuration, as before. nginx is tested before it reloads; refused, nothing changes.
+- **An app may change the rules of its own page cache, when root allows it: `cipi cache <app> app-rules on`** (#684). Who manages a site knows which cookie its currency switcher sets and which parameters its campaigns carry, and had to ask whoever has root. With the option on, the app's own user changes its cookies, its tracking parameters and its paths:
+
+  ```bash
+  sudo /usr/local/bin/cipi-cache-rules <app> cookies add wmc_current_currency
+  ```
+
+  - Those three lists, of its own app, and nothing else: not the time, the size, on and off. Cipi's own rules stay. The checks and the maximums are those of `cipi cache`, and a parameter that WordPress or WooCommerce reads (`s`, `p`, `add-to-cart`…) is refused.
+  - The answer is one line of JSON, with `active`: whether nginx applies the rule now. `cipi-cache-clear <app> --status` and `cipi cache <app> --json` say `app_rules`.
+  - Each change reloads nginx, which serves every app: 10 in 10 minutes for an app. One that changes nothing does not count.
+  - Off on every app until root turns it on. Who takes over the site could change these lists too; the worst is a wrong parameter, which makes pages of that app be served as one.
+
+### Fixed
+
+- **Root of MariaDB or MySQL could not sign in through an SSH tunnel.** The connection that `cipi credentials` prints, and the one in its CSV, were refused whatever the password (`Host '127.0.0.1' is not allowed to connect`): Cipi made root for the socket only. Root is now let in at `127.0.0.1` too, with the same password, as the users of the apps always were. The server still listens on `127.0.0.1` alone.
+  - **On update** it is made on the servers that do not have it. A `root@127.0.0.1` of your own stays as it is.
+  - `cipi reset db-password` changes the password of both, and makes it where it is not there.
+- **`cipi sync` left behind most of a custom app** (#680, with bkno on its databases). Its files, the databases linked to it and their users stayed on the old server, and the new one had an app with the *Coming soon* page and a database it never had. Now the databases linked to a custom app travel with their users, their passwords and, with `--with-db`, their data; `~/htdocs` travels with `--with-storage`.
+  - A database or a user that is on the new server already is not touched.
+  - What is not in the archive is said again next to `EXPORT COMPLETE` and `IMPORT COMPLETE`.
+  - A custom app keeps its own crontab and gets no Laravel scheduler.
+- **An app that came with `cipi sync` could not purge a page of its cache** (#679). The import wrote six of the nine sudo rules `cipi app create` writes: the app's user could empty the cache and not purge a page of it, nor read how it is set up, and a deploy from its webhook ended with no notification and no health check. The import writes all nine. On update, a migration adds the missing ones to the apps imported before.
+- **`cipi auth create` said auth.json was linked into the releases, and on WordPress and Symfony it was not** (#681). Composer asked for a password at the next deploy. It is linked now, and `cipi sync` brings it. On a custom app, which has no releases of Cipi's, the command says where Composer reads it from.
+  - On update, a migration links the auth.json of the apps that have one with credentials in it, unless their repository has an auth.json of its own.
+- **`cipi yml` did not find the cipi.yml of a custom app released by its own Deployer** (#682). It looked in `htdocs`, and the live release is `htdocs/current`. It looks there too, and the commands of `post_deploy` run there.
+- **`cipi app env` did not say that the cached pages keep the old values** (#683). After the editor closes it now gives the command that empties the page cache, where it is on, and on Radicle the one that makes Acorn read its configuration again. It empties nothing by itself.
+- **`cipi cache <app> object on` named a plugin Composer does not find, on a recent Bedrock or Radicle.** It said `composer require wpackagist-plugin/redis-cache`. Since March 2026 the two take their plugins from WP Packages, where Redis Object Cache is `wp-plugin/redis-cache`, and Composer answered *Could not find a matching version*. Cipi now reads the project's `composer.json` and prints the name its repository has; a project on WPackagist sees the same command as before. Only the text changes: an object cache that is on stays as it is.
+- **On Bedrock and Radicle, `cipi cache <app> object` pointed to a button that cannot be pressed.** The last step was *Settings → Redis → Enable Object Cache*, but the two set `DISALLOW_FILE_MODS` outside development, and Redis Object Cache then shows that button disabled. `object on` and the status now give the command that works, `sudo cipi app run <app> wp redis enable` (with WP-CLI: `sudo cipi package install wp-cli`). `object off` and the status of an object cache that is off had the same fault with *Disable Object Cache*, which is not shown there: they now give `sudo cipi app run <app> wp redis disable`, then `object off` once more, and say to delete a committed `object-cache.php` from the repository. Classic WordPress sees the same text as before.
+- **A page with an encoded address stayed in the page cache after a purge.** The address of a page in Cyrillic, Greek or Arabic, or with an accent, can be written two ways: `/%d0%bf…/`, as WordPress writes its links, and `/%D0%BF…/`, as a browser sends it when the letters are typed. They are one address, and nginx keeps two copies. A purge deleted the copy written as the purge named it, and visitors of the other went on seeing the old page until it expired. `cipi cache <app> purge` and `cipi-cache-clear`, which the WordPress plugin and the PHP package call, now delete both, for a page, a prefix (`/tag/…/*`) and a URL. Only the case of the codes is ignored: `/A/` is still not `/a/`, and `%2F` is not `/`. Nothing to do on update.
+- **Page cache: the clicks of Google Ads are served from the cache.** Google Ads adds `gad_source` and `gad_campaignid` to the address of the landing page, next to `gclid` or `gbraid`. Cipi did not know them, and one parameter it does not know keeps the whole link out of the cache: every one of those clicks reached PHP. `gad_*` is now a tracking parameter, as `utm_*` is, and so are `gclsrc` (Search Ads 360), `ScCid` (Snapchat), `rdt_cid` (Reddit), `ndclid` (Nextdoor), `tblci` (Taboola), `dicbo` (Outbrain), `ysclid` (Yandex), `ttcid` and `vmcid` (TikTok and Yahoo, through Campaign Manager 360), `ef_id` and `s_kwcid` (Adobe Advertising). A link made of tracking parameters only shares one copy of the page, kept apart from the page without parameters. With any other parameter (`?color=red&gclid=…`) PHP answers, as before. (#685)
+  - On update, a migration writes the rules again, for the server and for the apps with parameters of their own (`cipi cache <app> params`). nginx is tested first; refused, everything goes back as it was. The cached pages stay.
+  - A landing page that reads one of these parameters in PHP, to write it in a form for example, now gets the first click's value for everyone, as it already did for `gclid`: keep it out with `cipi cache <app> exclude add '/landing/'`.
+- **An active firewall could look off.** `cipi ssh port`, `cipi nginx real-ip lock` and the metadata guard of `cipi aws` ask UFW whether it is active, and stopped listening at the first line of its answer. A UFW still writing its rules then counted as a failure: *UFW is not active*, with nothing done, or a new SSH port not opened in the firewall. They now hear it out.
+
+Everything here but `cipi link`, root of MariaDB and the firewall comes from what [davideprevosto](https://github.com/davideprevosto) reported and sent.
+### Tests
+
+- `tests/verify-ssh-port.sh`: its sshd closed a port a moment after the reload was over, and the next check could find it still open. It stopped the release of 6.3.1 once. Two more checks: a UFW that is slow to say its rules.
+- `tests/verify-db-root-tunnel.sh` (new, 13 checks).
+- `tests/verify-link.sh` (new, 49 checks), with a link, its code and its contents in `tests/fixtures/desktop-link.json` for whoever reads the format.
+- `tests/verify-wp-network.sh` (new, 26 checks, with a real nginx where there is one), `tests/verify-cache-app-rules.sh` (new, 35 checks), `tests/verify-sync-custom.sh` (new, 41 checks), `tests/verify-6.4.0-issues.sh` (new, 20 checks).
+- `tests/verify-object-cache-bedrock.sh`: 23 more checks: the plugin's name for each repository, and the commands that enable and disable it, on Bedrock and Radicle; the text for classic WordPress, word for word.
+- `tests/verify-cache-purge-encoded.sh` (18 checks, 16 without nginx): each way to write an address, purged by each other; a prefix, a URL, the helper WordPress calls; what is still another page; another app's cache left alone. With an nginx installed, its own two copies.
+- `tests/verify-cache-except.sh`: 28 checks. `verify-5.20.1.sh` lists the new fields of `--status`.
+- `tests/verify-cache-ad-params.sh`: the links of each platform on Cipi's own maps, what must still reach PHP, and the migration.
+
 ## [6.3.1] — 2027-01-02
 
 ### Fixed

@@ -938,7 +938,7 @@ _nginx_realip_lock() {
         echo -e "  ${DIM}With 80/443 open to Cloudflare alone, every request comes from Cloudflare: nginx has to be told the visitor behind it.${NC}"
         exit 1
     fi
-    if ! command -v ufw >/dev/null 2>&1 || ! ufw status 2>/dev/null | grep -q '^Status: active'; then
+    if ! command -v ufw >/dev/null 2>&1 || ! grep -q '^Status: active' < <(ufw status 2>/dev/null); then
         error "UFW is not active: there is no firewall for the lock to be written in"
         exit 1
     fi
@@ -1001,7 +1001,7 @@ _nginx_realip_lock() {
     _zt_lock_http_cf_ips
     # The rules are there, or the ports go back to what they were: a lock that
     # wrote nothing has closed them to everyone.
-    if ! ufw status 2>/dev/null | grep -q 'cipi-zt-http'; then
+    if ! grep -q 'cipi-zt-http' < <(ufw status 2>/dev/null); then
         _zt_unlock_http_apply
         error "UFW did not take the rules — 80/443 are open as before"
         exit 1

@@ -126,7 +126,9 @@ _sshp_ufw_open() {   # <port>
     command -v ufw >/dev/null 2>&1 || return 1
     [[ "$(ufw status 2>/dev/null | awk -v p="$1" '($1 == p "/tcp" || $1 == p) && $2 == "ALLOW" && $3 == "Anywhere" { f = 1 } END { print f + 0 }')" == 1 ]]
 }
-_sshp_ufw_active() { command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; }
+# Not `ufw status | grep -q`: grep leaves at the first line, and under pipefail a
+# ufw still writing its rules made an active firewall look off.
+_sshp_ufw_active() { command -v ufw >/dev/null 2>&1 && grep -q '^Status: active' < <(ufw status 2>/dev/null); }
 
 _sshp_fail2ban() {   # <port>… | (nothing: Cipi's file goes)
     [[ -d "$(dirname "$SSHP_F2B")" ]] || return 0

@@ -146,9 +146,67 @@ rc=0; out=$(oc radc off) || rc=$?
     && pass "object off with the plugin's drop-in still there (Radicle's content folder): the .env says WP_REDIS_DISABLED=true" || fail "radc off rc=${rc}: ${out} / $(cat "$CG/home/radc/htdocs/.env")"
 rm -f "$CG/home/radc/htdocs/public/content/object-cache.php"; out=$(oc radc off); grep -q "Cipi's lines removed" <<< "$out" && [[ "$(cat "$CG/home/radc/htdocs/.env")" == "WP_ENV=production" ]] && pass "the drop-in gone since: off takes that line back too" || fail "radc cleanup: $out"
 
+echo "--- the plugin, by the name the project's Composer repository gives it"
+WPPKG='{"repositories":[{"name":"wp-packages","type":"composer","url":"https://repo.wp-packages.org"}]}'
+WPACK='{"repositories":[{"type":"composer","url":"https:\/\/wpackagist.org","only":["wpackagist-plugin/*","wpackagist-theme/*"]}]}'
+BOTH='{"repositories":[{"type":"composer","url":"https://wpackagist.org"},{"type":"composer","url":"https://repo.wp-packages.org"}]}'
+oc bedc off >/dev/null 2>&1; oc radc off >/dev/null 2>&1
+for t in "bedc|WP Packages, Bedrock since March 2026|${WPPKG}|wp-plugin/redis-cache" "bedc|WPackagist, a Bedrock from before|${WPACK}|wpackagist-plugin/redis-cache" \
+         "bedc|both|${BOTH}|wp-plugin/redis-cache" "bedc|no composer.json to read||wp-plugin/redis-cache" \
+         "radc|WP Packages, Radicle|${WPPKG}|wp-plugin/redis-cache" "radc|WPackagist, Radicle|${WPACK}|wpackagist-plugin/redis-cache"; do
+    IFS='|' read -r a what json want <<< "$t"
+    if [[ "$a" == bedc ]]; then cfgf="$CG/home/$a/htdocs/config/application.php"; else cfgf="$CG/home/$a/htdocs/bedrock/application.php"; fi
+    rm -f "$CG/home/$a/htdocs/composer.json"; [[ -n "$json" ]] && printf '%s\n' "$json" > "$CG/home/$a/htdocs/composer.json"
+    printf '%s' "$APPCONF" > "$cfgf"
+    out=$(oc "$a" on)
+    printf "Config::define('WP_REDIS_HOST', env('WP_REDIS_HOST'));\n" >> "$cfgf"
+    oc "$a" off >/dev/null 2>&1; out2=$(oc "$a" on); oc "$a" off >/dev/null 2>&1
+    [[ "$(grep -o 'composer require [a-z/-]*' <<< "$out")" == "composer require ${want}" && "$(grep -o 'composer require [a-z/-]*' <<< "$out2")" == "composer require ${want}" ]] \
+        && pass "${what}: composer require ${want}, before the project reads the .env and after" || fail "${what}: '$(grep -o 'composer require [a-z/-]*' <<< "$out")' / '$(grep -o 'composer require [a-z/-]*' <<< "$out2")'"
+    printf '%s' "$APPCONF" > "$cfgf"; rm -f "$CG/home/$a/htdocs/composer.json"
+done
+
+echo "--- the drop-in: the command, not a button wp-admin has off"
+# Bedrock and Radicle set DISALLOW_FILE_MODS: Redis Object Cache shows Enable Object Cache disabled, and wp redis enable works.
+for t in "bedc:Bedrock, a custom app:htdocs/config" "radc:Radicle, a custom app:htdocs/bedrock" "bedw:Bedrock, made with --wordpress:current/config"; do
+    IFS=: read -r a what dir <<< "$t"; cfgf="$CG/home/$a/$dir/application.php"; cmd="sudo cipi app run ${a} wp redis enable"
+    oc "$a" off >/dev/null 2>&1; printf '%s' "$APPCONF" > "$cfgf"
+    out=$(oc "$a" on); st=$(oc "$a")
+    printf "Config::define('WP_REDIS_HOST', env('WP_REDIS_HOST'));\n" >> "$cfgf"
+    oc "$a" off >/dev/null 2>&1; out2=$(oc "$a" on); st2=$(oc "$a"); oc "$a" off >/dev/null 2>&1; printf '%s' "$APPCONF" > "$cfgf"
+    grep -qF "$cmd" <<< "$out" && grep -qF "$cmd" <<< "$out2" && ! grep -q 'Enable Object Cache' <<< "${out}${out2}" \
+        && pass "${what}: object on ends with ${cmd}, before the project reads the .env and after" || fail "${what}: object on: ${out} / ${out2}"
+    [[ "$(grep -cF "$cmd" <<< "$st")" == 2 ]] && grep -qF "$cmd" <<< "$st2" && ! grep -q 'Enable Object Cache' <<< "${st}${st2}" \
+        && pass "… and the status says the same" || fail "${what}: status: ${st} / ${st2}"
+done
+
+echo "--- off: the command that takes the drop-in away, then off once more"
+for t in "bedc:Bedrock, a custom app:htdocs/web/app:htdocs/.env" "radc:Radicle, a custom app:htdocs/public/content:htdocs/.env" "bedw:Bedrock, made with --wordpress:current/web/app:shared/.env"; do
+    IFS=: read -r a what dir envf <<< "$t"; d="$CG/home/$a/$dir/object-cache.php"; mkdir -p "$CG/home/$a/$dir"
+    oc "$a" off >/dev/null 2>&1; oc "$a" on >/dev/null 2>&1; printf '<?php\n/* Plugin Name: Redis Object Cache Drop-In */\n' > "$d"
+    # In this order: the command first, the second off after it.
+    want="sudo cipi app run ${a} wp redis disable.*, then: sudo cipi cache ${a} object off"
+    out=$(oc "$a" off); st=$(oc "$a")
+    grep -q "$want" <<< "$out" && ! grep -q 'Disable Object Cache' <<< "$out" \
+        && pass "${what}: object off ends with wp redis disable, then off once more" || fail "${what}: object off: ${out}"
+    grep -q "$want" <<< "$st" && ! grep -q 'Disable Object Cache\|wp-config.php' <<< "$st" \
+        && pass "… and the status says the same, and names the .env" || fail "${what}: status off: ${st}"
+    rm -f "$d"; st=$(oc "$a"); out=$(oc "$a" off)
+    ! grep -q 'wp redis disable' <<< "$st" && grep -q "the drop-in is gone.*sudo cipi cache ${a} object off" <<< "$st" && grep -q "Cipi's lines removed" <<< "$out" && ! grep -q 'WP_REDIS_' "$CG/home/$a/$envf" \
+        && pass "… the drop-in gone, the status asks only for off, which takes the line away" || fail "${what}: gone: ${st} / ${out}"
+done
+
 echo "--- classic WordPress: as before"
+D="$CG/home/clas/htdocs/wp-content/object-cache.php"; mkdir -p "${D%/*}"; oc clas on >/dev/null 2>&1; printf '<?php\n/* Plugin Name: Redis Object Cache Drop-In */\n' > "$D"
+out=$(oc clas off); st=$(oc clas); rm -f "$D"; oc clas off >/dev/null 2>&1
+grep -qxF '  The drop-in of Redis Object Cache is still in wp-content: wp-config.php says WP_REDIS_DISABLED, so it stays quiet. In WordPress: Settings → Redis → Disable Object Cache, then: sudo cipi cache clas object off' <<< "$out" \
+    && grep -qxF "  wp-config.php says WP_REDIS_DISABLED (Cipi's lines) while the drop-in is there: remove it in WordPress (Settings → Redis → Disable Object Cache), then: sudo cipi cache clas object off" <<< "$st" \
+    && pass "off with the drop-in there: the same words, from off and from the status" || fail "clas off: ${out} / ${st}"
 : > "$CG/valkey.log"
 rc=0; out=$(oc clas on) || rc=$?
+grep -qF 'One step in WordPress: Plugins → Add New → Redis Object Cache → Install, Activate; then Settings → Redis → Enable Object Cache' <<< "$out" \
+    && grep -qF 'WordPress: one step left — install and activate the plugin Redis Object Cache, then Settings → Redis → Enable Object Cache' <<< "$(oc clas)" \
+    && pass "the step left in WordPress is the button, word for word" || fail "clas step: ${out} / $(oc clas)"
 [[ $rc -eq 0 ]] && grep -q "define( 'WP_REDIS_PORT'" "$CG/home/clas/htdocs/wp-config.php" && grep -q '^create clas ' "$CG/valkey.log" && [[ "$(jq -r '.clas.object_cache.enabled' "$CG/apps.json")" == true ]] \
     && pass "at the root of htdocs: its Valkey, its lines in wp-config.php" || fail "clas rc=${rc}: ${out}"
 rc=0; out=$(oc pubc on) || rc=$?

@@ -470,6 +470,7 @@ selfupdate_command() {
     [[ -f "${tmp}/lib/cipi-frankenphp-link.sh" ]] && cp "${tmp}/lib/cipi-frankenphp-link.sh" /usr/local/bin/cipi-frankenphp-link && chmod 755 /usr/local/bin/cipi-frankenphp-link
     # Run through sudo by an app user (cipi cache): root's, and nobody else's to write.
     [[ -f "${tmp}/lib/cipi-cache-clear.sh" ]] && cp "${tmp}/lib/cipi-cache-clear.sh" /usr/local/bin/cipi-cache-clear && chown root:root /usr/local/bin/cipi-cache-clear && chmod 755 /usr/local/bin/cipi-cache-clear
+    [[ -f "${tmp}/lib/cipi-cache-rules.sh" ]] && cp "${tmp}/lib/cipi-cache-rules.sh" /usr/local/bin/cipi-cache-rules && chown root:root /usr/local/bin/cipi-cache-rules && chmod 755 /usr/local/bin/cipi-cache-rules
     if [[ -f "${tmp}/lib/cipi-webhook.php" ]]; then
         install -d -m 755 /usr/local/share/cipi && install -m 644 "${tmp}/lib/cipi-webhook.php" /usr/local/share/cipi/webhook.php
     fi

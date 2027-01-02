@@ -84,11 +84,15 @@ _yml_names_for_env() {
 
 # Every path looked at, in order: the live release, a custom app's htdocs/
 # (that tree *is* the document root), then shared/ — the environment's file
-# before the plain one in each.
+# before the plain one in each. A custom app released by a Deployer of its own
+# has its live release in htdocs/current (#682): looked at where that is a link,
+# after htdocs/ itself, whose cipi.yml was the one before.
 _yml_candidates() {
     local app="$1" env dir name
     env=$(_yml_env_label "$app")
-    for dir in current htdocs shared; do
+    local dirs=(current htdocs shared)
+    [[ -L "/home/${app}/htdocs/current" ]] && dirs=(current htdocs htdocs/current shared)
+    for dir in "${dirs[@]}"; do
         while IFS= read -r name; do
             echo "/home/${app}/${dir}/${name}"
         done < <(_yml_names_for_env "$env")
@@ -2077,7 +2081,7 @@ _yml_resolve() {
             local yenv yname
             yenv=$(_yml_env_label "$app"); yname=$(_yml_default_name "$yenv")
             error "No cipi.yml found for '${app}' (environment: ${yenv})."
-            echo "  Looked in /home/${app}/current, htdocs and shared for: $(_yml_names_for_env "$yenv" | paste -sd, - | sed 's/,/, /g')"
+            echo "  Looked in /home/${app}/current, htdocs$([[ ! -L "/home/${app}/htdocs/current" ]] || echo ", htdocs/current") and shared for: $(_yml_names_for_env "$yenv" | paste -sd, - | sed 's/,/, /g')"
             echo ""
             echo "  Start from what this server already has:"
             echo "    cipi yml generate ${app} --save"
@@ -2544,7 +2548,7 @@ _yml_build_plan() {
     # the repository; the values stay on the server.
     if echo "$_YML_DATA" | jq -e '.env.required | length > 0' &>/dev/null; then
         local envf="" env_cand ek env_missing=0 env_total=0
-        for env_cand in "/home/${app}/shared/.env" "/home/${app}/htdocs/.env" "/home/${app}/current/.env"; do
+        for env_cand in "/home/${app}/shared/.env" "/home/${app}/htdocs/.env" "/home/${app}/current/.env" "/home/${app}/htdocs/current/.env"; do
             [[ -f "$env_cand" ]] && { envf="$env_cand"; break; }
         done
         # Read as the app user (app_as in common.sh), once.
@@ -3764,6 +3768,8 @@ _yml_post_deploy_workdir() {
         wd="${home}/current"
     elif [[ -d "${home}/htdocs" ]]; then
         wd="${home}/htdocs"
+        # A release of the app's own Deployer: its cipi.yml, its folder.
+        case "$(_yml_find_file "$app" || true)" in "${home}/htdocs/current/"*) wd="${home}/htdocs/current" ;; esac
     fi
     echo "$wd"
 }

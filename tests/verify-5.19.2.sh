@@ -42,6 +42,7 @@ app_get() { case "\$2" in custom) echo false ;; runtime) echo php ;; esac; }
 app_as() { local app="\$1"; shift; ( cd / && "\$@" ); }
 _app_own_check() { :; }
 _app_env_db_mark() { :; }   # verify-no-database-server.sh
+_app_env_stale_note() { :; }   # verify-6.4.0-issues.sh
 $(for f in app_sh app_of_path _app_file_op app_read app_write; do fn common.sh "$f"; done)
 $(for f in _env_valid_key _env_escape_value _env_value _env_read_key _env_to_json _env_set_key _env_unset_key _env_line_key _env_reorder _app_env_write_raw app_env; do fn app.sh "$f"; done | sed "s#/home/#${H}/#g")
 "\$@"

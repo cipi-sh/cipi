@@ -37,7 +37,7 @@ printf '%s\n' '#!/bin/bash' "echo \"sshd \$*\" >> '$S/calls.log'" "[[ -f '$S/ssh
 # systemctl: a reload makes the greeter answer the ports sshd -T names (unless told not to).
 printf '%s\n' '#!/bin/bash' "echo \"systemctl \$*\" >> '$S/calls.log'" 'case "$1 $2" in' \
     "    \"is-active --quiet\") [[ \"\$3\" == ssh.socket && -f '$S/socket-activated' ]] && exit 0; [[ \"\$3\" == fail2ban ]] && exit 0; exit 3 ;;" \
-    "    \"reload ssh\"|\"restart ssh.socket\"|\"restart ssh\") [[ -f '$S/reload-fails' ]] && exit 1; [[ -f '$S/deaf' ]] || '$S/bin/sshd' -T | sed 's/^port 22\$/port 22022/' | awk '{ print \$2 }' > '$S/ports'; exit 0 ;;" \
+    "    \"reload ssh\"|\"restart ssh.socket\"|\"restart ssh\") [[ -f '$S/reload-fails' ]] && exit 1; [[ -f '$S/deaf' ]] || '$S/bin/sshd' -T | sed 's/^port 22\$/port 22022/' | awk '{ print \$2 }' > '$S/ports.new' && mv '$S/ports.new' '$S/ports' && '$S/bin/settled'; exit 0 ;;" \
     'esac' 'exit 0' > "$S/bin/systemctl"
 printf '%s\n' '#!/bin/bash' "echo \"systemd-run \$*\" >> '$S/calls.log'" 'exit 0' > "$S/bin/systemd-run"
 printf '%s\n' '#!/bin/bash' "echo \"fail2ban-client \$*\" >> '$S/calls.log'" 'exit 0' > "$S/bin/fail2ban-client"
@@ -49,15 +49,20 @@ printf '%s\n' '#!/bin/bash' "R='$S/ufw.rules'; touch \"\$R\"; echo \"ufw \$*\" >
     '    delete) grep -v "^$3 " "$R" > "$R.new" || true; mv "$R.new" "$R" ;;' \
     'esac' 'exit 0' > "$S/bin/ufw"
 chmod +x "$S/bin/sshd" "$S/bin/systemctl" "$S/bin/systemd-run" "$S/bin/fail2ban-client" "$S/bin/ss" "$S/bin/ufw"
+# The greeter follows the file a moment later: a port just closed still answered,
+# and a change made right after found an sshd that should have been deaf on it. A
+# reload is over when the ports it answers ("open") are the ones asked for.
+printf '%s\n' '#!/bin/bash' "for i in {1..200}; do [[ \"\$(sort -un '$S/ports')\" == \"\$(cat '$S/open' 2>/dev/null)\" ]] && exit 0; sleep 0.05; done" 'exit 0' > "$S/bin/settled"; chmod +x "$S/bin/settled"
 # What greets like SSH on the ports in the file "ports" (it follows the file).
 printf '%s\n' 'import socket, sys, time, threading' 'path = sys.argv[1]; open_ = {}' 'def serve(s):' '    while True:' '        try:' \
     '            c, _ = s.accept(); c.sendall(b"SSH-2.0-test\r\n"); c.close()' '        except OSError:' '            return' 'while True:' \
     '    try: want = {int(x) for x in open(path).read().split()}' '    except Exception: want = set()' '    for p in want - set(open_):' \
     '        s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)' \
     '        try: s.bind(("127.0.0.1", p)); s.listen(8); open_[p] = s; threading.Thread(target=serve, args=(s,), daemon=True).start()' '        except OSError: pass' \
-    '    for p in set(open_) - want:' '        try: open_[p].shutdown(socket.SHUT_RDWR)' '        except OSError: pass' '        open_.pop(p).close()' '    time.sleep(0.1)' > "$S/greeter.py"
+    '    for p in set(open_) - want:' '        try: open_[p].shutdown(socket.SHUT_RDWR)' '        except OSError: pass' '        open_.pop(p).close()' '    open(path[:-5] + "open", "w").write("".join(f"{p}\n" for p in sorted(open_)))' '    time.sleep(0.1)' > "$S/greeter.py"
 echo 22022 > "$S/ports"
 python3 "$S/greeter.py" "$S/ports" & echo $! > "$S/greeter.pid"
+"$S/bin/settled"
 printf '%-26s %-11s %s\n' "22/tcp" ALLOW Anywhere "80/tcp" ALLOW Anywhere "443/tcp" ALLOW Anywhere > "$S/ufw.rules"
 printf '%s\n' \
     "export CIPI_LIB='${LIB}' CIPI_CONFIG='$S/cfg' CIPI_LOG='$S/log' PATH=\"$S/bin:\$PATH\"" \
@@ -153,6 +158,12 @@ done; jq -e '.port == 22 and .pending == null' <<< "$(spj --json)" >/dev/null &&
 o=$(sp move 99); [[ "$o" == *"A port for SSH is 22, or 1024 to 65535"* ]] && pass "move to a port under 1024: refused as any change is" || fail "move 99: $o"
 o=$(sp move 22622); jq -e '.port == 22 and .ports == [22, 22622] and .pending.port == 22622' <<< "$(spj --json)" >/dev/null && pass "move 22622: the two-step change — both ports answer, waiting to be confirmed" || fail "move: $o / $(spj --json)"
 sp revert >/dev/null; jq -e '.port == 22 and .ports == [22] and .pending == null' <<< "$(spj --json)" >/dev/null && pass "and revert gives it up" || fail "move revert: $(spj --json)"
+
+echo "--- an active firewall that is slow to say all of its rules is still active"
+# ufw | grep -q: grep left at the first line, ufw got SIGPIPE and pipefail made it "not active".
+mkdir -p "$S/slow"; printf '%s\n' '#!/bin/bash' 'echo "Status: active"' 'sleep 0.2' 'echo "22/tcp ALLOW Anywhere"' 'echo "80/tcp ALLOW Anywhere"' > "$S/slow/ufw"; chmod +x "$S/slow/ufw"
+PATH="$S/slow:$PATH" bash -c "set -euo pipefail; $(grep '^_sshp_ufw_active()' "${LIB}/sshport.sh"); _sshp_ufw_active" && pass "cipi ssh port opens the new port in it" || fail "slow ufw: not active"
+! grep -hE 'ufw status[^|]*\| *grep -[a-zA-Z]*q' "${LIB}"/*.sh | grep -v '^ *#' && pass "nothing in lib/ asks ufw through a pipe to grep -q" || fail "ufw status | grep -q"
 
 echo "--- everywhere else"
 grep -q 'port)   source "${CIPI_LIB}/sshport.sh"; ssh_port_command' "${LIB}/ssh.sh" && pass "cipi ssh port is a command" || fail "dispatcher"

@@ -486,7 +486,7 @@ _aws_guard_effective() {
 
 _aws_guard_on() {
     command -v ufw &>/dev/null || { error "UFW is not installed: the metadata guard is a UFW rule"; return 1; }
-    ufw status 2>/dev/null | grep -q '^Status: active' || { error "UFW is not active: the metadata guard is a UFW rule — sudo ufw enable"; return 1; }
+    grep -q '^Status: active' < <(ufw status 2>/dev/null) || { error "UFW is not active: the metadata guard is a UFW rule — sudo ufw enable"; return 1; }
     local rc=0
     _aws_guard_write "$AWS_UFW_BEFORE" "$(_aws_guard_block4)" || rc=$?
     if (( rc == 3 )); then error "${AWS_UFW_BEFORE} has no *filter table to add the guard to"; return 1; fi

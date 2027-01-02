@@ -104,11 +104,18 @@ CACHE_WARM_MAX=200
 # [a-z0-9_]+ for a family (utm_source, utm_medium…). What a page reads to
 # change itself is not here: ref and aff (affiliate plugins read them on the
 # server and set a cookie), ao_noptimize (Autoptimize), age-verified, s, p.
+# One name that is missing keeps the whole link out: Google Ads adds gad_source
+# and gad_campaignid next to gclid, and every click reached PHP (#685). The
+# last line: Snapchat (ScCid), Reddit, Nextdoor, Taboola, Outbrain, Yandex's
+# search, the names Campaign Manager 360 passes on for TikTok and Yahoo, and
+# Adobe Advertising (ef_id, s_kwcid). The maps match whatever the case.
 CACHE_TRACKING_PARAMS=(
     'utm_[a-z0-9_]+' fbclid gclid gbraid wbraid dclid msclkid yclid twclid ttclid
+    'gad_[a-z0-9_]+' gclsrc
     li_fat_id srsltid epik igshid igsh _kx mc_cid mc_eid _ga _gl
     'mtm_[a-z0-9_]+' 'pk_[a-z0-9_]+' _hsenc _hsmi 'hsa_[a-z0-9_]+'
     cn-reloaded usqp fb_action_ids fb_action_types fb_source
+    sccid rdt_cid ndclid tblci dicbo ysclid ttcid vmcid ef_id s_kwcid
 )
 # What the value of such a parameter may be made of, for the link to be one of
 # them. The first click on a link writes the copy every other click gets, and
@@ -381,6 +388,16 @@ _cache_maps_ensure() {
     rm -f "$tmp"
 }
 
+# WordPress' own addresses for the sites of a network in folders (cipi wp
+# <app> multisite folders): the server's rule knows them at the root and in
+# /wp/, and /one/wp-json/ was cached — a visitor got the old title from it until
+# the copy expired (#678). In the app's own map, next to its paths: on any
+# other app /one/wp-json/ is a page like the others. Nothing when it has none.
+_cache_network_regex() {   # <app>
+    [[ -n "$(app_get "$1" wp_multisite 2>/dev/null || true)" ]] || return 0
+    printf '%s' '^/[^/?]+/((wp/)?(wp-admin(/|$)|wp-login\.php|wp-cron\.php|xmlrpc\.php|wp-comments-post\.php)|wp-json(/|$))'
+}
+
 # Why a request is kept out of the app's cache, for X-Cache-Skip (#647):
 # X-Cache-Status says BYPASS, and not which rule. The first that applies, from
 # the variables cache_render gives to nginx: auth, cookie, uri, exclude, args.
@@ -413,9 +430,10 @@ _cache_why_map() {   # <app> <excludes> <cookies> <params>
 # cache and the one of its cookies — maps of its own, since a map is global
 # in nginx.
 _cache_zone_ensure() {   # <app> <fastcgi|proxy>
-    local app="$1" kind="$2" file dir size ttl_s inactive nuser tmp excludes ex min_free="" cookies ck names="" params pm own="" alt
+    local app="$1" kind="$2" file dir size ttl_s inactive nuser tmp excludes ex min_free="" cookies ck names="" params pm own="" alt network
     file=$(_cache_zone_file "$app"); dir=$(_cache_dir "$app")
     excludes=$(cache_excludes "$app")
+    network=$(_cache_network_regex "$app")
     cookies=$(cache_cookies "$app")
     params=$(cache_params "$app")
     size=$(cache_size "$app")
@@ -435,13 +453,14 @@ _cache_zone_ensure() {   # <app> <fastcgi|proxy>
         echo "# Managed by Cipi (cipi cache ${app}) — rewritten with the app's vhost."
         echo "${kind}_cache_path ${dir} levels=1:2 keys_zone=cipi_${app}:$(_cache_keys_zone_mb "$size")m max_size=${size}${min_free} inactive=${inactive}s use_temp_path=off;"
         # The paths the app keeps out of its cache (cipi cache <app> exclude).
-        if [[ -n "$excludes" ]]; then
+        if [[ -n "$excludes$network" ]]; then
             echo
             echo "map \$request_uri \$cipi_cache_skip_${app} {"
             echo "    default 0;"
             while IFS= read -r ex; do
                 if [[ -n "$ex" ]]; then echo "    \"~*$(_cache_exclude_regex "$ex")\" 1;"; fi
             done <<< "$excludes"
+            if [[ -n "$network" ]]; then echo "    \"~*${network}\" 1;"; fi
             echo "}"
         fi
         # The cookies that keep a request out of it (cipi cache <app> cookies):
@@ -481,7 +500,7 @@ _cache_zone_ensure() {   # <app> <fastcgi|proxy>
             echo "    1 \"\$cipi_cache_path?${CACHE_TRACKING_MARK}\";"
             echo "}"
         fi
-        _cache_why_map "$app" "$excludes" "$cookies" "$params"
+        _cache_why_map "$app" "$excludes$network" "$cookies" "$params"
     } > "$tmp"
     if [[ -f "$file" && ! -L "$file" ]] && cmp -s "$tmp" "$file"; then
         rm -f "$tmp"; return 0
@@ -535,7 +554,7 @@ cache_render() {   # <app>
     # thousands of them, and a page created meanwhile must show up soon.
     nf=60; (( ttl_s < nf )) && nf="$ttl_s"
     skip='$cipi_cache_skip_cookie $cipi_cache_skip_uri $cipi_cache_skip_args $cipi_cache_skip_auth'
-    if [[ -n "$(cache_excludes "$app")" ]]; then skip+=" \$cipi_cache_skip_${app}"; fi
+    if [[ -n "$(cache_excludes "$app")$(_cache_network_regex "$app")" ]]; then skip+=" \$cipi_cache_skip_${app}"; fi
     if [[ -n "$(cache_cookies "$app")" ]]; then skip+=" \$cipi_cache_own_cookie_${app}"; fi
     if [[ -n "$(cache_params "$app")" ]]; then
         skip="${skip/\$cipi_cache_skip_args /\$cipi_cache_skip_args_${app} }"
@@ -939,11 +958,23 @@ _cache_storage_ensure() {   # <app>
 #                               links with ?fbclid=…, ?utm_source=…)
 #   /blog/*                     every page whose path starts so
 #   https://www.example.com/x/  that page on that host only (a host of the app)
+#   --except=<any of these>     not that one: kept, whatever the others name
 #
-# At most CACHE_PURGE_MAX targets at once. A path is what the browser sends:
-# letters, digits, . _ ~ % - / : @ ! , ; = + — and one * at its end.
+# An encoded letter is the same in either case: /caff%c3%a8/ is /caff%C3%A8/.
+#
+# An exception is for a prefix that holds more than what changed: the main site
+# of a WordPress network in sub-folders is https://example.com/*, and so are
+# the other sites, https://example.com/shop/*. It only ever leaves pages where
+# they are, and one that is not a page of the app refuses the whole purge.
+#
+# At most CACHE_PURGE_MAX targets at once, the exceptions among them. A path is
+# what the browser sends: letters, digits, . _ ~ % - / : @ ! , ; = + — and one *
+# at its end.
 
 CACHE_PURGE_MAX=500
+# The app's hosts, read once by a caller that checks many targets (each reading
+# opens the vault). Emptied here: never the caller's environment.
+CACHE_HOSTS_KNOWN=""
 
 # "<host>|<path>|<prefix 0/1>" of one target, or nothing when it is not one.
 _cache_purge_target() {   # <app> <target>
@@ -955,7 +986,7 @@ _cache_purge_target() {   # <app> <target>
         # character a pattern could read.
         [[ "$host" =~ ^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$ ]] || return 1
         ok=0
-        for h in $(_cache_app_hosts "$app"); do
+        for h in ${CACHE_HOSTS_KNOWN:-$(_cache_app_hosts "$app")}; do
             [[ "$h" == "$host" ]] && ok=1
             # A wildcard alias (*.example.com) answers for its subdomains.
             [[ "$h" == '*.'* && "$host" == *".${h#\*.}" ]] && ok=1
@@ -979,16 +1010,19 @@ _cache_app_hosts() {   # <app>
 
 _cache_regex_escape() { sed -e 's/[][\.*^$?+(){}|/]/\\&/g' <<< "$1"; }
 
-# Deletes the pages of the targets and prints how many files went.
-cache_purge() {   # <app> <target>…
+# Deletes the pages of the targets, but for the exceptions, and prints how many
+# files went.
+cache_purge() {   # <app> [--except=<target>…] <target>…
     local app="${1:-}"; shift || true
     _cache_app_ok "$app" || return 1
     (( $# > 0 && $# <= CACHE_PURGE_MAX )) || return 1
-    local dir t parsed host path prefix hosts_re re patterns=() list
+    local dir t parsed host path prefix hosts_re re patterns=() keep=() list
+    local CACHE_HOSTS_KNOWN; CACHE_HOSTS_KNOWN=$(_cache_app_hosts "$app")
     dir=$(_cache_dir "$app")
-    local all_hosts; all_hosts=$(_cache_app_hosts "$app" | while read -r h; do _cache_regex_escape "$h"; done | sed 's/\\\*/[a-z0-9-]+(\\.[a-z0-9-]+)*/g' | paste -sd'|' -)
+    local all_hosts; all_hosts=$(while read -r h; do [[ -z "$h" ]] || _cache_regex_escape "$h"; done <<< "$CACHE_HOSTS_KNOWN" | sed 's/\\\*/[a-z0-9-]+(\\.[a-z0-9-]+)*/g' | paste -sd'|' -)
     for t in "$@"; do
-        parsed=$(_cache_purge_target "$app" "$t") || return 2
+        parsed=$(_cache_purge_target "$app" "${t#--except=}") || return 2
+        [[ "$t" == --except=* ]] && { keep+=("$parsed"); continue; }
         IFS='|' read -r host path prefix <<< "$parsed"
         if [[ -n "$host" ]]; then hosts_re=$(_cache_regex_escape "$host"); else hosts_re="$all_hosts"; fi
         [[ -n "$hosts_re" ]] || continue
@@ -1001,18 +1035,36 @@ cache_purge() {   # <app> <target>…
     # the key is written there, before the response — so a purge costs the
     # same whether the zone holds 100 MB or 100 GB, and a page whose body
     # happens to quote another page's key is not taken for it.
+    # %d0 and %D0 are one byte: WordPress writes its links with the first, a
+    # browser given the letters asks for the second, and nginx keeps both. The
+    # codes of the key and of the pages asked for are compared in lower case —
+    # the codes alone: nothing is decoded, and /A is still not /a. One or two
+    # digits, for a prefix that stops in the middle of a code.
+    # The exceptions come first, as "<host>|<path>|<prefix>", and are one
+    # pattern, tried once for each file before the pages. Their codes are put in
+    # lower case with the rest: an exception left in capitals would keep neither
+    # copy of its page.
     list=$(mktemp) || return 1
     _cache_as_nginx find "$dir" -xdev -type f -print0 2>/dev/null \
         | _cache_as_nginx perl -0 -e '
+            s/(%[0-9A-Fa-f]{1,2})/\L$1/g for @ARGV;
+            my $n = shift @ARGV;
+            my @keep = map {
+                my ($h, $p, $prefix) = split /\|/, $_;
+                ($h eq "" ? "[^/]*" : quotemeta $h) . quotemeta($p) . ($prefix ? "" : "(?:\\?.*)?\$")
+            } splice(@ARGV, 0, $n);
+            my $keep = join "|", @keep;
+            $keep = qr/^KEY: https?(?:GET|HEAD)(?:$keep)/ if $n;
             my @re = map { qr/$_/ } @ARGV; @ARGV = ();
             while (my $f = <STDIN>) {
                 chomp $f;
                 open(my $fh, "<", $f) or next; binmode $fh;
                 my $head = ""; read($fh, $head, 8192); close $fh;
                 $head =~ /\nKEY: ([^\n]*)\n/ or next;
-                my $key = "KEY: $1";
+                (my $key = "KEY: $1") =~ s/(%[0-9A-Fa-f]{1,2})/\L$1/g;
+                next if $n && $key =~ $keep;
                 for my $r (@re) { if ($key =~ $r) { print $f, "\0"; last } }
-            }' "${patterns[@]}" > "$list" 2>/dev/null || true
+            }' "${#keep[@]}" "${keep[@]}" "${patterns[@]}" > "$list" 2>/dev/null || true
     tr -cd '\0' < "$list" | wc -c | tr -d ' '
     _cache_as_nginx xargs -0 -r rm -f -- < "$list" 2>/dev/null || true
     rm -f "$list"
@@ -1255,6 +1307,30 @@ _cache_sudoers_ensure() {   # <app>
     rm -f "$tmp"
 }
 
+# May the app's own user change its cookies, its tracking parameters and its
+# paths (cipi cache <app> app-rules, #684)? Root's choice, kept next to the
+# rest of the page cache, and a file of its own in sudoers.d, there only while
+# it is on. Both: a setting that came from elsewhere opens nothing by itself.
+_cache_app_rules_file() { echo "${CACHE_SUDOERS_DIR:-/etc/sudoers.d}/cipi-${1}-cache-rules"; }
+cache_app_rules() {   # <app>
+    [[ "$(_cache_setting "$1" app_rules)" == "true" && -f "$(_cache_app_rules_file "$1")" ]]
+}
+
+# The file as the setting says. visudo refuses it: no file, and 1.
+cache_app_rules_sync() {   # <app>
+    local app="$1" f tmp
+    _cache_app_ok "$app" || return 1
+    f=$(_cache_app_rules_file "$app")
+    if [[ "$(_cache_setting "$app" app_rules)" != "true" ]]; then rm -f "$f"; return 0; fi
+    tmp=$(mktemp) || return 1
+    echo "${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-cache-rules ${app}" > "$tmp"
+    echo "${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-cache-rules ${app} *" >> "$tmp"
+    if command -v visudo >/dev/null 2>&1 && ! visudo -c -f "$tmp" >/dev/null 2>&1; then rm -f "$tmp" "$f"; return 1; fi
+    rm -f "$f"
+    install -m 440 "$tmp" "$f" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+}
+
 # ── commands ─────────────────────────────────────────────────
 
 # The app's own paths as a JSON array.
@@ -1294,12 +1370,13 @@ _cache_status_json() {   # <app>
         --argjson cookies "$(_cache_cookies_json "$app")" --argjson ckmax "$CACHE_COOKIES_MAX" \
         --argjson params "$(_cache_params_json "$app")" --argjson pmmax "$CACHE_PARAMS_MAX" \
         --argjson warm "$(cache_warm_enabled "$app" && echo true || echo false)" --argjson warmmax "$(cache_warm_limit "$app")" \
+        --argjson rules "$(cache_app_rules "$app" && echo true || echo false)" \
         '{app: $app, supported: ($kind != ""), kind: (if $kind == "" then null else $kind end),
           enabled: $enabled, active: $active, ttl: $ttl, ttl_seconds: $ttl_s, size: $size,
           storage: $storage, in_memory: $in_memory,
           memory: {tmpfs_mb: $memory_mb, ram_mb: $ram_mb, share_percent: $share, limit_mb: $limit_mb, others_mb: $committed_mb},
           clear_on_deploy: $cod, exclude: $exclude, exclude_max: $exmax, cookies: $cookies, cookies_max: $ckmax,
-          params: $params, params_max: $pmmax, warm: $warm, warm_max: $warmmax,
+          params: $params, params_max: $pmmax, warm: $warm, warm_max: $warmmax, app_rules: $rules,
           files: $files, bytes: $bytes, path: $dir, suspended: $suspended,
           clear_command: ("sudo /usr/local/bin/cipi-cache-clear " + $app),
           purge_command: ("sudo /usr/local/bin/cipi-cache-clear " + $app + " /a-page/ /a-section/*")}'
@@ -1329,7 +1406,7 @@ cache_status_own_json() {   # <app>
         --argjson cookies "$(_cache_cookies_json "$app")" --argjson ckmax "$CACHE_COOKIES_MAX" \
         --argjson params "$(_cache_params_json "$app")" --argjson pmmax "$CACHE_PARAMS_MAX" \
         --argjson warm "$(cache_warm_enabled "$app" && echo true || echo false)" \
-        --argjson files "$files" --argjson bytes "$bytes" \
+        --argjson files "$files" --argjson bytes "$bytes" --argjson rules "$(cache_app_rules "$app" && echo true || echo false)" \
         --argjson suspended "$([[ "$(app_get "$app" suspended)" == "true" ]] && echo true || echo false)" \
         '{app: $app, cipi: (if $version == "" then null else $version end),
           supported: ($kind != ""), kind: (if $kind == "" then null else $kind end),
@@ -1337,6 +1414,7 @@ cache_status_own_json() {   # <app>
           storage: $storage, in_memory: $in_memory, clear_on_deploy: $cod,
           exclude: $exclude, exclude_max: $exmax, cookies: $cookies, cookies_max: $ckmax,
           params: $params, params_max: $pmmax, warm: $warm,
+          purge_except: true, app_rules: $rules,
           files: $files, bytes: $bytes, suspended: $suspended}'
 }
 
@@ -1383,6 +1461,7 @@ _cache_status() {   # <app> [--json]
     if [[ -n "$own" ]]; then
         echo -e "  Never cached with one of its cookies: ${BOLD}${own}${NC}  ${DIM}(cipi cache ${app} cookies)${NC}"
     fi
+    if cache_app_rules "$app"; then echo -e "  The app changes these lists itself  ${DIM}(cipi cache ${app} app-rules)${NC}"; fi
     [[ "$(app_get "$app" suspended)" == "true" ]] && echo -e "  ${YELLOW}The app is suspended${NC} ${DIM}— the cache is back with: cipi app unsuspend ${app}${NC}"
     echo -e "  ${DIM}Look at a response: curl -sI https://$(app_get "$app" domain)/ | grep -i x-cache-status   (HIT, MISS, BYPASS, EXPIRED, STALE)${NC}"
     echo -e "  ${DIM}Empty it: ${CYAN}cipi cache ${app} clear${NC}${DIM} — as the app's user, in a recipe or a script: ${CYAN}sudo /usr/local/bin/cipi-cache-clear ${app}${NC}\n"
@@ -1694,6 +1773,7 @@ _cache_exclude_show() {   # <app>
     echo -e "  ${DIM}Always, for every app:${NC} signed-in visitors and carts (cookies), anything but GET and HEAD, an Authorization header,"
     echo -e "  query strings (tracking parameters apart), what the app marks private or answers with a cookie, and"
     echo -e "  /wp-admin  /wp-login.php  /wp-cron.php  /xmlrpc.php  /wp-comments-post.php  (in /wp/ too: Bedrock, Radicle)  /wp-json  /cipi/"
+    if [[ -n "$(_cache_network_regex "$app")" ]]; then echo -e "  ${DIM}The same of WordPress under the folder of each site of its network: /one/wp-json, /one/wp-admin${NC}"; fi
     own=$(cache_excludes "$app")
     if [[ -z "$own" ]]; then
         echo -e "  ${DIM}Of its own:${NC} none  ${DIM}— cipi cache ${app} exclude add '/cart*' '/checkout*'${NC}\n"
@@ -1921,7 +2001,7 @@ _cache_params_cmd() {
                 return 0
             fi
             echo -e "\n${BOLD}Tracking parameters — ${app}${NC}"
-            echo -e "  ${DIM}Always, for every app:${NC} utm_*, fbclid, gclid, msclkid and the like — a link made of them only is the page without them"
+            echo -e "  ${DIM}Always, for every app:${NC} utm_*, gad_*, fbclid, gclid, ttclid, msclkid and the like — a link made of them only is the page without them"
             echo -e "  ${DIM}Of its own:${NC} $(jq -r 'if length == 0 then "none" else join(" ") end' <<< "$now")"
             echo -e "  ${DIM}A parameter that does not change the page (an affiliate id, a campaign): with it here, its links are cached as the page itself.${NC}"
             echo -e "  ${DIM}Never one the page reads (a currency, a language, a page number): every visitor would get the first one's page.${NC}"
@@ -1953,6 +2033,43 @@ _cache_params_cmd() {
     log_action "PAGE CACHE PARAMS: ${app} $(jq -r 'join(",")' <<< "$new")"
     if [[ "$(jq 'length' <<< "$new")" -eq 0 ]]; then success "'${app}' names no tracking parameter of its own any more — the server's own stay"
     else success "Links to '${app}' that carry only these (and the server's own) are cached as the page without them: $(jq -r 'join(" ")' <<< "$new")$(cache_enabled "$app" || echo " — when the cache is turned on (cipi cache ${app} on)")"; fi
+}
+
+# cipi cache <app> app-rules [on|off] [--json]
+_cache_app_rules_cmd() {
+    local app="$1" action="${2:-status}" on
+    [[ "$action" == --* ]] && action=status
+    on=$(cache_app_rules "$app" && echo true || echo false)
+    case "$action" in
+        status|show) ;;
+        on|enable)
+            _cache_need_supported "$app"
+            vault_read apps.json | jq --arg a "$app" '.[$a].page_cache = ((.[$a].page_cache // {}) | .app_rules = true)' | vault_write apps.json
+            ensure_apps_json_api_access
+            if ! cache_app_rules_sync "$app"; then
+                vault_read apps.json | jq --arg a "$app" 'del(.[$a].page_cache.app_rules)' | vault_write apps.json
+                ensure_apps_json_api_access
+                error "The sudo rule was refused — nothing changed"; exit 1
+            fi
+            [[ "$on" == true ]] || log_action "PAGE CACHE APP RULES: ${app} on" ;;
+        off|disable)
+            vault_read apps.json | jq --arg a "$app" 'if .[$a].page_cache then del(.[$a].page_cache.app_rules) else . end' | vault_write apps.json
+            ensure_apps_json_api_access
+            cache_app_rules_sync "$app" || true
+            [[ "$on" == false ]] || log_action "PAGE CACHE APP RULES: ${app} off" ;;
+        *) error "Use: cipi cache ${app} app-rules [on|off] [--json]"; exit 1 ;;
+    esac
+    on=$(cache_app_rules "$app" && echo true || echo false)
+    if [[ " $* " == *" --json "* ]]; then jq -n --arg app "$app" --argjson r "$on" '{app: $app, app_rules: $r}'; return 0; fi
+    if [[ "$on" == false ]]; then
+        if [[ "$action" == status || "$action" == show ]]; then echo -e "\n  The cookies, the tracking parameters and the paths of '${app}' are changed by root and the panel only.  ${DIM}cipi cache ${app} app-rules on${NC}\n"
+        else success "'${app}' does not change its cache rules any more — the ones it has stay (cipi cache ${app} cookies, params, exclude)"; fi
+        return 0
+    fi
+    if [[ "$action" == status || "$action" == show ]]; then echo -e "\n  '${app}' may change its own cookies, tracking parameters and paths.  ${DIM}cipi cache ${app} app-rules off${NC}"
+    else success "'${app}' may change its own cookies, tracking parameters and paths — not the time, the size, on and off"; fi
+    echo -e "  ${DIM}As its user: ${CYAN}sudo /usr/local/bin/cipi-cache-rules ${app} cookies add wmc_current_currency${NC}"
+    echo -e "  ${DIM}Each change reloads nginx: 10 in 10 minutes. Who takes over the site could change them too: for this app only, and Cipi's own rules stay.${NC}\n"
 }
 
 # cipi cache <app> warm [on [--max=30] | off | now [-- path…]] [--json]
@@ -2084,6 +2201,7 @@ cache_command() {
         exclude|excludes)     _cache_exclude_cmd "$app" "$@" ;;
         cookies|cookie)       _cache_cookies_cmd "$app" "$@" ;;
         params|param)         _cache_params_cmd "$app" "$@" ;;
+        app-rules)            _cache_app_rules_cmd "$app" "$@" ;;
         warm)                 _cache_warm_cmd "$app" "$@" ;;
         storage)              _cache_storage_cmd "$app" "$@" ;;
         object|object-cache)
@@ -2094,6 +2212,6 @@ cache_command() {
             # shellcheck source=/dev/null
             declare -f cstore_command >/dev/null 2>&1 || source "${CIPI_LIB}/cache-store.sh"
             cstore_command "$app" "$@" ;;
-        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | storage memory|disk | clear | purge <path|url>… | exclude [add|remove|set <path>…] | cookies [add|remove|set <name>…] | object [on|off|memory|flush|status] | store [redis|file|database] | status [--json]"; exit 1 ;;
+        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | storage memory|disk | clear | purge <path|url>… | exclude [add|remove|set <path>…] | cookies [add|remove|set <name>…] | params [add|remove|set <name>…] | app-rules [on|off] | object [on|off|memory|flush|status] | store [redis|file|database] | status [--json]"; exit 1 ;;
     esac
 }

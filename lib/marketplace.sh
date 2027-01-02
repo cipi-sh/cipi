@@ -872,6 +872,11 @@ _mp_summary() {   # <id> <app> <certificate failed>
         [[ "$3" == true || "$id" != "checkin" ]] || echo -e "  ${DIM}Checkin needs it before the first application signs in through it.${NC}"
     fi
     echo -e "  ${DIM}The SSH and database logins of the app are further up: they are shown only once too.${NC}"
+    echo ""
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/link.sh"
+    if [[ -n "${APP_CREATE_DB_PASS:-}" ]]; then link_offer app "$app" "${APP_CREATE_SSH_PASS:-}" "$app" mariadb "$APP_CREATE_DB_PASS"
+    else link_offer app "$app" "${APP_CREATE_SSH_PASS:-}"; fi
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 }
 

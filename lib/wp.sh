@@ -9,6 +9,7 @@
 #   cipi wp <app> snapshots [--json]
 #   cipi wp <app> rollback [<id>] [--yes]
 #   cipi wp <app> login [--user=<login>] [--json]
+#   cipi wp <app> multisite [folders|off] [--json]
 #
 # For an app that runs WordPress, through WP-CLI (cipi package install
 # wp-cli), always as the app's own user.
@@ -27,6 +28,14 @@
 # link carries a random value; WordPress keeps only its hash, for 60 seconds,
 # and a small must-use plugin that does nothing without it trades it for the
 # session. No password is read, changed or shown.
+#
+# multisite. A network whose sites are folders (example.com/one/) needs nginx
+# to take the folder off the addresses of WordPress' own files: without it the
+# pages open and wp-admin does not. `folders` writes those rules in the vhost,
+# `off` takes them away. WordPress is made a network in its own configuration,
+# which is the site's: nothing of it is touched. Sites in sub-domains need no
+# rule, only the alias. Kept in apps.json as wp_multisite: folders, or
+# folders-wp where WordPress is in the /wp/ of the document root.
 #############################################
 
 [[ -z "${WP_DIR:-}" ]]       && readonly WP_DIR="/var/lib/cipi/wp"
@@ -385,6 +394,53 @@ _wp_login() {
     echo -e "  Signs in as ${BOLD}${user}${NC}, once, within a minute. No password was read or changed.\n"
 }
 
+_wp_multisite() {
+    local app="$1" want="" cur new core a json=false; shift
+    for a in "$@"; do case "$a" in --json) json=true ;; *) [[ -z "$want" ]] && want="$a" || want="?" ;; esac; done
+    # A --wordpress app is one before its first deploy too.
+    [[ "$(app_framework "$app")" == "wordpress" ]] || wp_is_wordpress "$app" || { error "'${app}' does not run WordPress (no wp-load.php where it is served from)"; exit 1; }
+    cur=$(app_get "$app" wp_multisite)
+    case "$want" in
+        "") new="$cur" ;;
+        folders)
+            new=folders
+            core=$(wp_core_dir "$app" 2>/dev/null || true)
+            if fw_wp_reads_dotenv "$(app_get "$app" docroot)" || [[ "$(basename -- "${core:-/}")" == wp ]]; then new=folders-wp; fi
+            ;;
+        off) new="" ;;
+        *) error "Use: cipi wp ${app} multisite [folders|off] [--json]"; exit 1 ;;
+    esac
+    if [[ "$new" != "$cur" ]]; then
+        declare -f _create_nginx_vhost >/dev/null 2>&1 || source "${CIPI_LIB}/app.sh"
+        if [[ -n "$new" ]]; then app_set "$app" wp_multisite "$new"; else app_unset "$app" wp_multisite; fi
+        _create_nginx_vhost "$app" "$(app_get "$app" domain)" "$(app_get "$app" php)"
+        if ! reload_nginx; then
+            if [[ -n "$cur" ]]; then app_set "$app" wp_multisite "$cur"; else app_unset "$app" wp_multisite; fi
+            _create_nginx_vhost "$app" "$(app_get "$app" domain)" "$(app_get "$app" php)" || true
+            reload_nginx || true
+            error "nginx refused the vhost — nothing changed"
+            exit 1
+        fi
+        log_action "WORDPRESS: ${app} multisite ${want}"
+    fi
+    if [[ "$json" == true ]]; then
+        jq -n --arg a "$app" --arg m "${new%%-*}" --argjson c "$([[ "$new" != "$cur" ]] && echo true || echo false)" '{app: $a, multisite: (if $m == "" then null else $m end), changed: $c}'
+        return 0
+    fi
+    if [[ -n "$new" && -n "$want" ]]; then
+        success "'${app}': the sites of its network in folders have WordPress' own addresses — /<site>/wp-admin/, /<site>/wp-login.php"
+        echo -e "  ${DIM}WordPress is made a network in its own configuration (SUBDOMAIN_INSTALL set to false).${NC}"
+        [[ -z "$(vault_read apps.json 2>/dev/null | jq -r --arg a "$app" '.[$a].shield // empty')" ]] \
+            || echo -e "  ${DIM}A rule of cipi shield on /wp-admin/* or /wp-login.php is for every site: write it without the site's folder.${NC}"
+    elif [[ -n "$want" ]]; then
+        success "'${app}': no rules for a network in folders"
+    elif [[ -n "$new" ]]; then
+        echo -e "  '${app}': rules for a network in folders are on  ${DIM}— cipi wp ${app} multisite off${NC}"
+    else
+        echo -e "  '${app}': no rules for a network in folders  ${DIM}— cipi wp ${app} multisite folders. Sites in sub-domains need none${NC}"
+    fi
+}
+
 wp_remove_app() {   # <app> — its snapshots go with it
     _wp_app_ok "${1:-}" || return 0
     rm -rf "${WP_DIR:?}/${1}" 2>/dev/null || true
@@ -403,6 +459,7 @@ wp_command() {
         snapshots) _wp_snapshots "$app" "$@" ;;
         rollback)  _wp_rollback "$app" "$@" ;;
         login)     _wp_login "$app" "$@" ;;
-        *) error "Use: cipi wp <app> status | update [core|plugins|themes|all] [--only=] | update --db | snapshots | rollback [<id>] | login [--user=]"; exit 1 ;;
+        multisite) _wp_multisite "$app" "$@" ;;
+        *) error "Use: cipi wp <app> status | update [core|plugins|themes|all] [--only=] | update --db | snapshots | rollback [<id>] | login [--user=] | multisite [folders|off]"; exit 1 ;;
     esac
 }

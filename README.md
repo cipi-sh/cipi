@@ -11,7 +11,7 @@
 
 ## Laravel & PHP? Consider it deployed.
 
-Cipi turns a fresh Ubuntu VPS into a hosting platform you own.<br>
+Cipi turns a fresh Ubuntu or Debian VPS into a hosting platform you own.<br>
 **Laravel gets the full treatment**: zero-downtime deploys, queues, Horizon, Octane.<br>
 **WordPress, Symfony and any PHP app** run right beside it, each in its own isolated cell.<br>
 One CLI, an optional web panel, no subscription.
@@ -19,6 +19,7 @@ One CLI, an optional web panel, no subscription.
 [![Version](https://img.shields.io/github/v/release/cipi-sh/cipi?label=version&color=111827)](https://github.com/cipi-sh/cipi/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-111827)](LICENSE)
 [![Ubuntu 24.04 · 26.04](https://img.shields.io/badge/ubuntu-24.04%20%7C%2026.04-111827)](https://cipi.sh/docs/installation)
+[![Debian 13](https://img.shields.io/badge/debian-13-111827)](https://cipi.sh/docs/installation)
 
 <br>
 
@@ -36,7 +37,7 @@ One CLI, an optional web panel, no subscription.
 
 ## Live in about 15 minutes
 
-On a fresh Ubuntu 24.04 or 26.04 server, over SSH (the install takes about ten minutes):
+On a fresh Ubuntu 24.04 or 26.04, or Debian 13 server, over SSH (the install takes about ten minutes):
 
 ```bash
 wget -O - https://cipi.sh/setup.sh | bash
@@ -197,7 +198,7 @@ Every comparison is honest about when the other tool is the better pick, and end
 
 ## Requirements
 
-- Ubuntu **24.04 LTS** or **26.04 LTS**, freshly installed
+- Ubuntu **24.04 LTS** or **26.04 LTS**, or Debian **13**, freshly installed
 - A KVM/VMware/Hyper-V/Xen VM or bare metal (not OpenVZ, LXC or Docker)
 - A user with `sudo`, and ports **22**, **80**, **443** open
 

@@ -234,7 +234,13 @@ install_basics() {
     # small Debian comes without sudo, rsyslog (auth.log, the firewall's log and
     # Cipi's audit trail) or the tools below, which Ubuntu always has.
     local os_pkgs="software-properties-common"
-    [ "$CIPI_OS" = debian ] && os_pkgs="sudo rsyslog python3 psmisc procps iproute2 iptables"
+    if [ "$CIPI_OS" = debian ]; then
+        os_pkgs="sudo rsyslog python3 psmisc procps iproute2 iptables"
+        # Debian's cron recommends a mail server, and apt would install Exim on
+        # an image that has no cron. A server has the mail the user chooses:
+        # cipi smtp, or cipi mailer.
+        _cipi_apt_install -y -qq --no-install-recommends cron
+    fi
     # shellcheck disable=SC2086
     _cipi_apt_install -y -qq \
         $os_pkgs curl wget nano vim git \

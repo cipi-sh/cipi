@@ -66,7 +66,7 @@ Everything is in **English**: code, comments, messages, docs, commits, pull requ
 - **No questions without a terminal**: the panel runs `sudo -n cipi …` with no TTY. Every input is also a flag; installs and destructive actions need `--yes`.
 - `--json` on anything a program reads; keys never renamed.
 - Validate config before loading it (`nginx -t`, `visudo -c`); on failure put the old file back. Explicit `chmod`/`chown` after every write, never the umask. Never follow a symlink you did not create.
-- Ubuntu 24.04 and 26.04; `sudo-rs` (25.10+) accepts `*` only as the last argument of a sudoers line.
+- Ubuntu 24.04 and 26.04, Debian 13: what differs is asked to `cipi_os_id` (`lib/distro.sh`); `sudo-rs` (25.10+) accepts `*` only as the last argument of a sudoers line.
 - Python helpers: standard library only. No new system dependency outside the closed `cipi package` catalog.
 - A new command also needs: help (`show_help_topic` in `cipi`), completion (`lib/completion.sh`), and a line in `lib/cipi-api-sudoers.sh` **only if** the panel may run it (with a dated comment at the top of that file).
 - `bash -n` and `shellcheck -x` on every file you touched.

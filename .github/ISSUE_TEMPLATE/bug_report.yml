@@ -27,10 +27,11 @@ body:
   - type: dropdown
     id: ubuntu
     attributes:
-      label: Ubuntu version
+      label: Ubuntu or Debian version
       options:
         - "24.04 LTS"
         - "26.04 LTS"
+        - "Debian 13"
         - "Other (say which below)"
         - "Not relevant"
     validations:

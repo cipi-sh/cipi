@@ -6,6 +6,18 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Cipi installs on Debian 13, next to Ubuntu 24.04 and 26.04** (#668). The same command, the same server: nginx from nginx.org, PHP 8.2 to 8.6 from sury.org, Valkey, backups, the firewall, and security updates every night from Debian's own archive.
+  - **MariaDB is Debian's, 11.8**, a long-term release: MariaDB.org does not build its 11.4 for Debian 13. Debian has no MySQL, so `cipi db install mysql` says so; a MySQL on another server works, as on Ubuntu (`cipi app create --db-host=`).
+  - A small Debian comes without `sudo`, `rsyslog` and a few tools: the installer adds them. It adds no mail server: Debian's `cron` recommends Exim, which nobody asked for. Run it as root: a Debian with a root password has no `sudo` yet.
+  - **The other releases of Debian are refused, with the reason, before anything is changed.** 12 has Valkey in its backports only, at 8.0.1, without the security fixes that came after. 11 is out of support, and sury.org no longer builds PHP for it. 14 is not out, and neither nginx.org nor sury.org builds for it yet.
+  - **On update** nothing changes on Ubuntu: the same packages from the same addresses.
+
+### Tests
+
+- New: `tests/verify-debian.sh` (22). `tests/verify-setup-ubuntu.sh` has 6 checks more.
+
 ## [6.4.0] — 2027-01-02
 
 ### Added

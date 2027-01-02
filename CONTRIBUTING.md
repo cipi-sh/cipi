@@ -8,7 +8,7 @@ Thanks for wanting to help. Cipi core is part of [Cipi](https://cipi.sh), the se
 
 ## Report a bug
 
-Open an issue with the **Bug report** form. The most useful reports have the Cipi version (`sudo cipi version`), the Ubuntu version, the exact commands, what you saw and what you expected, and the log lines from that time — **without passwords, tokens, keys or `.env` values**.
+Open an issue with the **Bug report** form. The most useful reports have the Cipi version (`sudo cipi version`), the Ubuntu or Debian version, the exact commands, what you saw and what you expected, and the log lines from that time — **without passwords, tokens, keys or `.env` values**.
 
 Not sure which repository? Report it in [cipi-sh/cipi](https://github.com/cipi-sh/cipi/issues): we will move it if needed.
 
@@ -83,7 +83,7 @@ printf '#!/bin/sh\nexec python3 .github/scripts/pr_policy.py commit-msg "$1"\n' 
 
 ### What we look for
 
-- It does one thing, and it does what it says on both Ubuntu 24.04 and 26.04 (where that applies).
+- It does one thing, and it does what it says on Ubuntu 24.04 and 26.04 and on Debian 13 (where that applies).
 - Existing servers and existing users are not surprised: behaviour changes are opt-in or clearly a fix.
 - Messages and docs are in plain English: short sentences, the command to type, no hype.
 - No secrets, no telemetry, no new dependency without a reason.

@@ -41,9 +41,11 @@ _mariadb_repo_release_available() {
         resolute|questing) return 1 ;;
     esac
     command -v curl >/dev/null 2>&1 || return 0
-    curl -fsI --max-time 15 \
-        "https://dlm.mariadb.com/repo/mariadb-server/11.4/repo/ubuntu/dists/${codename}/Release" \
-        2>/dev/null | head -1 | grep -qE '^HTTP/[0-9.]+ 200'
+    # Followed to the end: dlm.mariadb.com answers 302 to the CDN that has the
+    # file. Read as "not there", it gave new servers the archive's 10.11 and took
+    # the repository away from the ones on 11.4.
+    [[ "$(curl -fsIL --max-time 15 -o /dev/null -w '%{http_code}' \
+        "https://dlm.mariadb.com/repo/mariadb-server/11.4/repo/ubuntu/dists/${codename}/Release" 2>/dev/null)" == "200" ]]
 }
 
 # MariaDB.org 11.4 when the suite exists (noble, jammy, …); Ubuntu archive otherwise.

@@ -218,6 +218,31 @@ G '_mp_vhost kanboard kb; _mp_vhost mediawiki wiki' >/dev/null
 rules=$(sed -n '/^_mp_vhost()/,/^}$/p' "${ROOT}/lib/marketplace-files.sh"); bad=""; for id in $(cut -d'|' -f1,3 <<< "$CAT" | sed -n 's/|files$//p'); do case "$id" in wordpress|phpmyadmin|snappymail) continue ;; esac; grep -qE "^        ([a-z|]+\\|)?${id}(\\|[a-z|]+)?\\)" <<< "$rules" || bad+=" $id"; done
 [[ -z "$bad" ]] && pass "each release of files has its own rules" || fail "no rules:${bad}"
 
+# What its pages ask for, by the style of its settings: a .php that is not in the list is a 404.
+echo '{"send":{"domain":"s.test","php":"8.6","custom":true}}' > "${TMP}/cfg/apps.json"; G '_mp_vhost jirafeau send' >/dev/null
+bad=""; for f in index.php lib/functions.js.php $(grep -oE "'(dark_)?style' => '[a-z-]+'" "${ROOT}/lib/marketplace-files.sh" | sed "s/.*=> '\(.*\)'/media\/\1\/style.css.php/") media/courgette/style.css.php media/dark-courgette/style.css.php; do [[ ",$(J .send.php_entry)," == *",${f},"* ]] || bad+=" ${f}"; done
+[[ -z "$bad" ]] && pass "Jirafeau: its style sheets, which are PHP, are served" || fail "Jirafeau, 404:${bad}"
+
+echo "--- Jirafeau installed before 6.3.1"
+JOLD="index.php,admin.php,f.php,script.php,tos.php,lib/functions.js.php"
+# The vhost is the business of cipi php entry, which the migration calls.
+cat > "${TMP}/mig.sh" <<'EOS'
+vault_read() { cat "${CIPI_CONFIG}/$1"; }
+vault_write() { local t; t=$(mktemp "${CIPI_CONFIG}/.w.XXXXXX"); cat > "$t" && mv -f "$t" "${CIPI_CONFIG}/$1"; }
+ensure_apps_json_api_access() { :; }; log_action() { :; }
+reload_nginx() { echo RELOAD >> "${CIPI_CONFIG}/calls"; [[ -z "${NGINX_FAILS:-}" ]]; }
+_create_nginx_vhost() { echo "VHOST $1 $(app_get "$1" php_entry)" >> "${CIPI_CONFIG}/calls"; }
+EOS
+mkdir -p "${TMP}/mlib/migrations"; cp "$LIB"/*.sh "${TMP}/mlib/"; cp "$LIB"/migrations/6.3.1.sh "${TMP}/mlib/migrations/" 2>/dev/null; cat "${TMP}/mig.sh" >> "${TMP}/mlib/common.sh"; printf '_create_nginx_vhost() { echo "VHOST $1 $(app_get "$1" php_entry)" >> "${CIPI_CONFIG}/calls"; }\n' >> "${TMP}/mlib/app.sh"
+mig() { PATH="${B}:${PATH}" CIPI_LIB="${TMP}/mlib" bash "${TMP}/mlib/migrations/6.3.1.sh" 2>&1 < /dev/null; }
+old() { jq -n --arg e "$JOLD" '{send:{domain:"s.test",php:"8.6",custom:true,marketplace:"jirafeau",php_entry:$e},mine:{domain:"m.test",php:"8.6",custom:true,marketplace:"jirafeau",php_entry:"index.php,f.php"},shop:{domain:"shop.test",php:"8.6",custom:true,php_entry:$e}}' > "${TMP}/cfg/apps.json"; : > "${TMP}/cfg/calls"; }
+old; out=$(mig); r=$?
+[[ $r -eq 0 && "$(J .send.php_entry)" == "${JOLD},media/courgette/style.css.php,media/dark-courgette/style.css.php" ]] && grep -q '^VHOST send .*style.css.php' "${TMP}/cfg/calls" && pass "the update adds them, and writes the vhost again" || fail "migration: rc=${r} ${out} $(J .)"
+[[ "$(J .mine.php_entry)" == "index.php,f.php" && "$(J .shop.php_entry)" == "$JOLD" && "$(grep -c '^VHOST' "${TMP}/cfg/calls")" == 1 ]] && pass "…not to a list somebody changed, nor to another app" || fail "others: $(J .)"
+: > "${TMP}/cfg/calls"; before=$(J .); out=$(mig); [[ $? -eq 0 && "$(J .)" == "$before" && ! -s "${TMP}/cfg/calls" ]] && pass "…once" || fail "twice: ${out} $(calls)"
+old; out=$(NGINX_FAILS=1 mig); [[ $? -eq 0 && "$(J .send.php_entry)" == "$JOLD" && "$out" == *"WARNING: send"* ]] && pass "nginx refuses it: as it was, and the update goes on" || fail "nginx: ${out} $(J .send.php_entry)"
+rm -f "${TMP}/cfg/apps.json"; out=$(mig); [[ $? -eq 0 && "$out" == *"Migration 6.3.1 complete"* ]] && pass "a server with no apps: nothing to do" || fail "no apps: ${out}"
+
 echo "--- the first certificate"
 echo '{"blog":{"domain":"blog.test","custom":true,"marketplace":"wordpress"}}' > "${TMP}/cfg/apps.json"
 : > "${TMP}/cfg/calls"; echo http://blog.test > "${TMP}/cfg/home"; G 'marketplace_https blog' >/dev/null; grep -q 'search-replace http://blog.test https://blog.test .*--skip-columns=guid' "${TMP}/cfg/calls" && pass "its address becomes https:// in its database" || fail "https: $(calls)"

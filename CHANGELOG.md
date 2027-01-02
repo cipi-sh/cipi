@@ -6,6 +6,17 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A new server on Ubuntu 24.04 got MariaDB 10.11, not 11.4, and Moodle could not be installed on it.** `dlm.mariadb.com` answers with a redirect to the file, and Cipi, which looks there for the packages of this Ubuntu, read it as "not published": `setup.sh` and `cipi db install mariadb` took the one of the Ubuntu archive. Moodle 5.3 asks for 11.4, and `cipi marketplace install moodle` stopped at its database. The redirect is followed now. Ubuntu 26.04 is as before.
+  - **On a server with MariaDB 11.4, the same check removed MariaDB.org's repository**, at `cipi db upgrade` and so at the nightly `cipi autoupdate`: its patches stopped coming. The next one puts the repository back.
+  - **A server that has 10.11 stays on it.** `cipi db upgrade` is for patches: it no longer adds MariaDB.org's repository to a server whose MariaDB is the Ubuntu archive's, where a patch would have been a move to 11.4 in the night. Nor does a `cipi db switch` that goes back.
+- **Jirafeau, from the marketplace, had no style.** Its style sheets are PHP files, and they were not among the ones its vhost runs: `media/courgette/style.css.php` answered 404, and the page was plain text. They are in the list now. The update adds them to a Jirafeau that is there, unless its list was changed with `cipi php entry`. With another style in its settings, name its `media/<style>/style.css.php` in `cipi php entry <app>`.
+
+### Tests
+
+- `tests/verify-mariadb-source.sh` (new, 16 checks) and 6 more in `tests/verify-marketplace.sh`.
+
 ## [6.3.0] — 2026-12-31
 
 ### Added

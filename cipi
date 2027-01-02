@@ -1830,7 +1830,7 @@ show_help_topic() {
             _help_note "Or from a blank template already in your app's namespace:"
             _help_note "  cipi yml example <app> > cipi.yml"
             echo ""
-            _help_note "Looked up in current/cipi.yml, current/cipi.yaml, htdocs/cipi.yml, shared/cipi.yml"
+            _help_note "Looked up in current/cipi.yml, current/cipi.yaml, htdocs/cipi.yml, htdocs/current/cipi.yml (an app with a Deployer of its own), shared/cipi.yml"
             _help_note "(override with --file=<path>)."
             _help_note "It can only configure an existing app: databases must be named <app> or"
             _help_note "<app>_*, backup profiles <app> or <app>-*, the healthcheck URL must be one"

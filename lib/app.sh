@@ -3146,6 +3146,28 @@ _app_env_db_mark() {   # <app>
     source "${CIPI_LIB}/app-db.sh" && app_db_mark "$1" || true
 }
 
+# What the new .env does not reach by itself, on an app PHP answers for at
+# every request: its cached pages were made with the old values, and visitors
+# get them until they expire (#683). Said, not done: who changes three keys one
+# at a time would empty the cache three times. On Radicle, Acorn has its
+# configuration cached by the deploy.
+_app_env_stale_note() {   # <app>
+    local app="$1" fw doc on
+    fw=$(app_framework "$app")
+    on=$(vault_read apps.json 2>/dev/null | jq -r --arg a "$app" '.[$a].page_cache.enabled // false' 2>/dev/null) || on=false
+    if [[ "$on" == "true" ]]; then
+        echo -e "  ${DIM}The cached pages were made with the old values. Empty them: ${NC}${CYAN}sudo cipi cache ${app} clear${NC}"
+    fi
+    [[ "$fw" == "wordpress" ]] || return 0
+    doc=$(app_get "$app" docroot)
+    # shellcheck source=/dev/null
+    declare -f fw_wp_layout >/dev/null 2>&1 || source "${CIPI_LIB}/frameworks.sh"
+    if [[ "$(fw_wp_layout "$doc")" == "radicle" ]]; then
+        echo -e "  ${DIM}Acorn keeps its configuration from the deploy. Read it again: ${NC}${CYAN}sudo cipi app run ${app} wp acorn config:cache${NC}"
+    fi
+    return 0
+}
+
 app_env() {
     local app="${1:-}"; shift || true
     [[ -z "$app" ]] && { error "Usage: cipi app env <app> [--show|--get=KEY|--set=K=V|--unset=KEY|--order=K1,K2,…|--raw|--stdin] [--json]"; exit 1; }
@@ -3211,6 +3233,7 @@ app_env() {
             rm -f "$out"
         else
             success ".env updated"
+            _app_env_stale_note "$app"
         fi
         return 0
     fi
@@ -3229,6 +3252,7 @@ app_env() {
         app_as "$app" chmod 640 "$env_file" < /dev/null
         _app_env_db_mark "$app"
         success ".env updated"
+        _app_env_stale_note "$app"
         return 0
     fi
 
@@ -3292,6 +3316,7 @@ app_env() {
 
     # set/unset without --json/--show
     success ".env updated"
+    _app_env_stale_note "$app"
 }
 
 # ── The application's own log, by type of app ────────────────
@@ -5424,6 +5449,10 @@ _create_deployer_config_from_template() {
             if fw_wp_reads_dotenv "$fw_doc"; then fw_files="['.env']"; else fw_files="['wp-config.php']"; fi
             fw_core=$(fw_wp_core_dir "$fw_doc")
         fi
+        # Composer's credentials (cipi auth create), as for a Laravel app.
+        if [[ -f "${dh}/shared/auth.json" ]]; then
+            if [[ "$fw_files" == "[]" ]]; then fw_files="['auth.json']"; else fw_files="${fw_files%]}, 'auth.json']"; fi
+        fi
         fw_dirs="${fw_dirs//\"/\'}"
         if [[ "$(_deploy_cfg_bool "$an" deploy_migrate true)" == "true" ]]; then
             fw_migrate="'symfony:migrate',"
@@ -5819,6 +5848,28 @@ app_deploy_config() {
 
 # ── AUTH ──────────────────────────────────────────────────────
 
+# shared/auth.json in the recipe's shared_files, on and off: that list is what
+# links it into the release, before Composer runs. Laravel's recipe has
+# add('shared_files', ['.env']), WordPress's set(…, ['wp-config.php'] or
+# ['.env']) and Symfony's an empty one. Only the first was known: on the others
+# nothing changed, the answer said it had, and a deploy that needs a private
+# package failed with 401 (#681). One line of Cipi's recipes, whatever it lists.
+# 0 linked (or already), 1 no such line: a custom app's recipe, or an edited one.
+_auth_recipe_line='^\(\(add\|set\)('"'"'shared_files'"'"', \[\)'
+_auth_recipe_link() {   # <app>
+    local app="$1" f="/home/${1}/.deployer/deploy.php" now
+    now=$(app_read "$app" "$f") || return 1
+    now=$(grep -m1 "${_auth_recipe_line}.*\]);" <<< "$now") || return 1
+    [[ "$now" == *"'auth.json'"* ]] && return 0
+    app_sed "$app" "$f" -e "s#${_auth_recipe_line}\]);#\1'auth.json']);#;t" -e "s#${_auth_recipe_line}\(.*\)\]);#\1\3, 'auth.json']);#" || return 1
+    now=$(app_read "$app" "$f") || return 1
+    grep -q "${_auth_recipe_line}.*'auth.json'\]);" <<< "$now"
+}
+_auth_recipe_unlink() {   # <app>
+    local app="$1" f="/home/${1}/.deployer/deploy.php"
+    app_sed "$app" "$f" -e "/${_auth_recipe_line}/{s|, 'auth.json'||;s|'auth.json', ||;s|'auth.json'||}"
+}
+
 auth_create() {
     local app="${1:-}"; shift || true
     [[ -z "$app" ]] && { error "Usage: cipi auth create <app> [--force]"; exit 1; }
@@ -5842,13 +5893,12 @@ auth_create() {
 }
 JSON
 
-    local dp_text=""
-    dp_text=$(app_read "$app" "/home/${app}/.deployer/deploy.php") || dp_text=""
-    if grep -q "shared_files" <<< "$dp_text"; then
-        if ! grep -q "auth.json" <<< "$dp_text"; then
-            app_sed "$app" "/home/${app}/.deployer/deploy.php" "s|add('shared_files', \['.env'\]);|add('shared_files', ['.env', 'auth.json']);|"
-            info "auth.json added to Deployer shared_files"
-        fi
+    if _auth_recipe_link "$app"; then
+        info "auth.json is linked into each release (shared_files, in deploy.php)"
+    elif [[ "$(app_get "$app" custom)" == "true" && -z "$(app_framework "$app")" && "$(app_get "$app" runtime)" != "node" ]]; then
+        warn "A custom app has no releases for Cipi to link auth.json into: Composer reads ~/.config/composer/auth.json of '${app}', or COMPOSER_AUTH"
+    else
+        warn "auth.json is not linked into the releases: no shared_files line of Cipi's in /home/${app}/.deployer/deploy.php. Add 'auth.json' to the one it has"
     fi
 
     log_action "AUTH CREATED: $app"
@@ -5942,7 +5992,7 @@ auth_delete() {
     local dp_text=""
     dp_text=$(app_read "$app" "/home/${app}/.deployer/deploy.php") || dp_text=""
     if grep -q "auth.json" <<< "$dp_text"; then
-        app_sed "$app" "/home/${app}/.deployer/deploy.php" "s|add('shared_files', \['.env', 'auth.json'\]);|add('shared_files', ['.env']);|"
+        _auth_recipe_unlink "$app" || true
         info "auth.json removed from Deployer shared_files"
     fi
 

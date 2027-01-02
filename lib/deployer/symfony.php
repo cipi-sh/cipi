@@ -25,7 +25,7 @@ set('bin/console', '{{bin/php}} {{release_path}}/bin/console');
 set('default_timeout', __CIPI_STEP_TIMEOUT__);
 
 set('cipi_docroot', '__CIPI_DOCROOT__');
-set('shared_files', []);
+set('shared_files', __CIPI_SHARED_FILES__);
 set('shared_dirs', __CIPI_SHARED_DIRS__);
 // PHP-FPM runs as the app's user, the one that deploys: nothing to chmod.
 set('writable_dirs', []);

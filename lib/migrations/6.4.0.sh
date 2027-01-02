@@ -25,6 +25,16 @@
 #  of them go back as they were). The cached pages stay. A link is not
 #  followed.
 #
+#  3. The sudo rules of an app that came with `cipi sync import`. The import
+#  wrote six of the nine `cipi app create` writes: the app's user could not
+#  purge a page of its cache nor read how it is set up (#679), and its webhook
+#  deploys ended with no notification and no health check. The missing ones are
+#  added to the app's file, which visudo reads first.
+#
+#  4. auth.json of a WordPress or a Symfony app. `cipi auth create` said it was
+#  linked into the releases, and it was not (#681). It is now, where it has
+#  credentials in it and the release being served has no auth.json of its own.
+#
 #  Run again, it changes nothing.
 #############################################
 
@@ -38,7 +48,7 @@ export CIPI_LOG="${CIPI_LOG:-/var/log/cipi}"
 # The colours are the cipi binary's; the library prints with them.
 : "${RED:=}" "${GREEN:=}" "${YELLOW:=}" "${CYAN:=}" "${DIM:=}" "${BOLD:=}" "${NC:=}"
 
-echo "Migration 6.4.0 — root of the database through an SSH tunnel, the links of ad platforms in the page cache..."
+echo "Migration 6.4.0 — root of the database through an SSH tunnel, the links of ad platforms in the page cache, the sudo rules of imported apps, auth.json..."
 
 # In a shell of its own: what the libraries define or stop at is not this one's.
 _root_tcp() {
@@ -141,6 +151,57 @@ cache_ad_params() (
     return_
 )
 ( cache_ad_params ) || true
+
+_sudo_rules() {
+    local dir="${CIPI_SUDOERS_DIR:-/etc/sudoers.d}" app f tmp n=0 rule add
+    [[ -f "${CIPI_CONFIG}/apps.json" ]] || return 0
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/common.sh" 2>/dev/null || return 0
+    while IFS= read -r app; do
+        [[ "$app" =~ ^[a-z][a-z0-9]{2,31}$ ]] || continue
+        f="${dir}/cipi-${app}"
+        # A file of Cipi's for this app, not one somebody made for something else.
+        [[ -f "$f" && ! -L "$f" ]] && grep -qxF "${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-worker restart ${app}" "$f" || continue
+        add=""
+        for rule in "cipi-app-notify ${app} *" "cipi health postdeploy ${app} --auto" "cipi-cache-clear ${app}" "cipi-cache-clear ${app} *"; do
+            grep -qxF "${app} ALL=(root) NOPASSWD: /usr/local/bin/${rule}" "$f" || add+="${app} ALL=(root) NOPASSWD: /usr/local/bin/${rule}"$'\n'
+        done
+        [[ -n "$add" ]] || continue
+        tmp=$(mktemp) || continue
+        { cat "$f"; [[ -z "$(tail -c1 "$f")" ]] || echo; printf '%s' "$add"; } > "$tmp"
+        chmod 440 "$tmp"
+        if { ! command -v visudo >/dev/null 2>&1 || visudo -c -f "$tmp" >/dev/null 2>&1; } && install -m 440 "$tmp" "$f" 2>/dev/null; then
+            echo "  ${app}: the sudo rules the import had left out are there"; n=$((n + 1))
+        else
+            echo "  WARNING: ${app}: its sudo rules could not be written — left as they were (${f})"
+        fi
+        rm -f "$tmp"
+    done < <(vault_read apps.json 2>/dev/null | jq -r 'keys[]' 2>/dev/null)
+    (( n > 0 )) || echo "  The sudo rules of the apps are whole"
+}
+( _sudo_rules ) || true
+
+_auth_json() {
+    local app home
+    [[ -f "${CIPI_CONFIG}/apps.json" ]] || return 0
+    # shellcheck source=/dev/null
+    source "${CIPI_LIB}/common.sh" 2>/dev/null && source "${CIPI_LIB}/app.sh" 2>/dev/null || return 0
+    while IFS= read -r app; do
+        [[ "$app" =~ ^[a-z][a-z0-9]{2,31}$ ]] || continue
+        home="${CIPI_HOME_ROOT:-/home}/${app}"
+        [[ -f "${home}/shared/auth.json" ]] || continue
+        # Linked already (by hand, or there since before): nothing to say.
+        app_read "$app" "${home}/.deployer/deploy.php" | grep -q "'auth.json'" && continue
+        # {"users": []}, as it was made and never edited, is of no use to a deploy.
+        app_read "$app" "${home}/shared/auth.json" | jq -e '[to_entries[] | select(.key != "users") | .value | select(type == "object" and length > 0)] | length > 0' >/dev/null 2>&1 || continue
+        if [[ -e "${home}/current/auth.json" ]]; then
+            echo "  ${app}: its repository has an auth.json, which the deploys use — ~/shared/auth.json stays unused. To use it instead: sudo cipi auth create ${app} --force"
+        elif _auth_recipe_link "$app"; then
+            echo "  ${app}: ~/shared/auth.json is linked into the next releases"
+        fi
+    done < <(vault_read apps.json 2>/dev/null | jq -r 'to_entries[] | select(.value.framework == "wordpress" or .value.framework == "symfony") | .key' 2>/dev/null)
+}
+( _auth_json ) || true
 
 echo "Migration 6.4.0 complete"
 exit 0

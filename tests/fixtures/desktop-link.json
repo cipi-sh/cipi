@@ -1,0 +1,45 @@
+{
+  "link": "cipi://link/1/bNYVV12z9dwYAYiye37jWd29gf3OS71wAg6wloJjI3Zl4lcOWfG6scmzIacaB6uJJNe9lTwAdyb61zDfS3UgevCHWg2N_uFNLtDBTrcVaukq28BssxhMTP7wC2vBHephZoyzKVTnjH0LaX-VldXsS_zSVGO3pF53fgvSSOtzIQb9g2CocMm4yER4-ULCZDj89KII3nEqGyAFFlNcxzRVKfBZlkxTELiR4IEHthVybwj6doHjJBpnL2WIMb2HBCnyI4ajgIDm_BpUTlYZVkFwdKY4Q2o7dbEShPnShGU8Bhov9vEyTbRFgyi0R2VrXbegEJv1vpoMGDSXVVhXGo1fi62Q_iDb_LZUPi4JxiWt1jfgy8bng4tmTIKJkMOCi6eMcDRRm-onWCcuA1IhjqxJrTZdrKaJlaDyR9tH94faxBuhKKKQZ0sbW4gTvgwQrLiTy26X0N9MvSkZLlBdpfhSRCvRvn7CvHQaJbqk4J_BTPDUHo9nzjaLxspcngvaoKKBXMEoR4yd2Cc4wi7xyRZbd8EYexCg-ROzTSl8Ko012ys-DZUY8D9q24Svab_gKqilY89M8movEyDZ39Ux6JMeu0iUUf_OgiWZe9ZZpdhtmPX-Hd3UmgShr0gT5kIegzyAyl7Jc_mNlIBaGgVzJe4ciZCARB81K765SXyeA_4qsk_BZHo6N6uddlYlGYgXPQ0zJaR2y0-2OqQicYIO6ZZ_xBpaeazsDB6ub394Blwu6D6y9NwPwrO8D4FzBQGUcLDTZJA5AyaGgIEwRJ6fKbN_kd-VE6OZhai77gT-_Y6pvm7ValM",
+  "code": "1X5FX-X1801-R0HEY-0AB0M-WWGMH",
+  "contents": {
+    "v": 1,
+    "kind": "app",
+    "name": "shop",
+    "made": "2027-01-02T10:00:00Z",
+    "server": {
+      "name": "web1",
+      "host": "203.0.113.7"
+    },
+    "ssh": [
+      {
+        "id": "app",
+        "name": "shop on web1",
+        "host": "203.0.113.7",
+        "port": 22,
+        "user": "shop",
+        "auth": "key"
+      }
+    ],
+    "databases": [
+      {
+        "name": "shop on web1",
+        "engine": "mariadb",
+        "host": "127.0.0.1",
+        "port": 3306,
+        "user": "shop",
+        "password": "example-è-password",
+        "database": "shop",
+        "via": "app"
+      }
+    ],
+    "logins": [],
+    "left_out": [
+      {
+        "name": "stats",
+        "reason": "Cipi does not keep the password of this database: it is in the settings of the app"
+      }
+    ],
+    "domain": "shop.example.com",
+    "environment": "production"
+  }
+}

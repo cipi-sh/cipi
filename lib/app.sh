@@ -1678,6 +1678,15 @@ SUDO
     local guard_note; guard_note=$(nginx_wildcard_guard_note "$app_user" 2>&1 || true)
     [[ -n "$guard_note" ]] && { echo ""; printf '%s\n' "$guard_note"; }
     echo ""
+    # All of it in one paste, for Cipi for desktop. The SSH password only where
+    # it opens something from outside: else the app takes the server's keys.
+    APP_CREATE_SSH_PASS="$user_pass"
+    if id -nG "$app_user" 2>/dev/null | tr ' ' '\n' | grep -qx cipi-nossh; then APP_CREATE_SSH_PASS=""; fi
+    if [[ -z "$MP_ID" ]]; then   # the marketplace has it at its own end
+        # shellcheck source=/dev/null
+        source "${CIPI_LIB}/link.sh"
+        link_offer app "$app_user" "$APP_CREATE_SSH_PASS" "$db_new" "$db_new_engine" "$db_new_pass"
+    fi
     echo -e "  ${YELLOW}${BOLD}⚠ SAVE THESE CREDENTIALS — shown only once${NC}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 }

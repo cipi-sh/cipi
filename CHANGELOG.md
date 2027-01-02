@@ -6,6 +6,19 @@ All notable changes to Cipi are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`cipi link`: a server, or an app, into Cipi for desktop with one paste.** An address, a user, a port, a tunnel and a 40-character password were copied a field at a time. `cipi link server` and `cipi link app <app>` print a link (`cipi://link/1/…`) and a code: the desktop app asks for the code, shows what is inside and saves it in its vault, each database behind its SSH connection. It works for the servers and the apps you have already.
+  - **The server's has** SSH as `cipi`, root's password, the root of MariaDB or MySQL and of PostgreSQL, Valkey, Meilisearch. Root of MariaDB or MySQL is a login, not a connection, where it is let in on the server only. **An app's has** SSH as its user and the database its `.env` names, on this server or elsewhere.
+  - **The link is encrypted** (AES-256-GCM) and the code is not in it: the link alone opens nothing. The code is made by Cipi, 125 random bits, and cannot be chosen. Send it another way than the link: who has both has the passwords, and that lasts until you change them.
+  - **What Cipi does not keep is not in it, and it says so**: the SSH password of an app that is there already (the server's keys open it; `--reset-ssh-password` makes a new one) and those of the databases made with `cipi db create`. No private key is ever in it.
+  - `--api` adds an API token with full access for the desktop app's Servers, never without being asked; `--expires=YYYY-MM-DD` ends the token.
+  - A link is printed at the end of an installation, of `cipi app create` and of `cipi marketplace install`, on a terminal only. `cipi link` is for the shell: the panel cannot run it. Every link it makes is logged and notified, as `cipi credentials` is.
+
+### Tests
+
+- `tests/verify-link.sh` (new, 49 checks), with a link, its code and its contents in `tests/fixtures/desktop-link.json` for whoever reads the format.
+
 ## [6.3.1] — 2027-01-02
 
 ### Fixed

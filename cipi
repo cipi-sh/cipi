@@ -163,7 +163,7 @@ _help_topics_list() {
 # here gives it its description (unless the other is its own).
 _HELP_TOPICS=(server updates service app preview use domains www redirect proxy auth basicauth deploy worker schedule
               health monitor metrics db search node rust go api gui git sync ssh ssl php frankenphp package firewall ban
-              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs marketplace wp docker mailer storage swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials completion)
+              crowdsec zt shield secscan optimizer balancer encryption traffic analytics logs marketplace wp docker mailer storage swap scan compliance backup ini yml nginx cache aws serverless smtp notification valkey reset credentials link completion)
 
 # Every command of every topic, one line each: "name<TAB>description", from
 # the topics' own _help_cmd lines — the list cannot drift from them. The
@@ -2023,6 +2023,18 @@ show_help_topic() {
             echo ""
             ;;
 
+        link)
+            _help_topic_header "Link — into Cipi for desktop"
+            echo ""
+            _help_cmd "cipi link server"               "Link and code for this server: SSH, root, databases, Valkey  ${DIM}[--api [--expires=YYYY-MM-DD]] [--json]${NC}"
+            _help_cmd "cipi link app <app>"            "Link and code for an app: SSH as its user, its database  ${DIM}[--reset-ssh-password] [--json]${NC}"
+            _help_note "Paste the link in Cipi for desktop, then the code. The link is encrypted; the code is never in it: send it another way"
+            _help_note "They do not expire: who has both has the passwords until you change them (cipi reset, cipi app reset-db-password)"
+            _help_note "--api adds an API token with full access; --expires= ends that token, nothing else"
+            _help_note "No private key is ever in it. Every link is logged and notified (trigger credentials_show)"
+            echo ""
+            ;;
+
         all|full)
             show_help_all
             ;;
@@ -2216,6 +2228,7 @@ main() {
         notification|notifications) _maybe_cmd_help notification "$@"; require_root; source "${CIPI_LIB}/notifications.sh"; notifications_command "$@" ;;
         reset)      _maybe_cmd_help reset "$@";      require_root; source "${CIPI_LIB}/reset.sh";     reset_command "$@" ;;
         credentials|creds) _maybe_cmd_help credentials "$@"; require_root; source "${CIPI_LIB}/credentials.sh"; credentials_command "$@" ;;
+        link)       _maybe_cmd_help link "$@";       require_root; source "${CIPI_LIB}/link.sh";      link_command "$@" ;;
         *) error "Unknown command: $cmd"; echo "Run 'cipi help'"; exit 1 ;;
     esac
 }

@@ -2136,6 +2136,8 @@ final_summary() {
     echo -e "  ${DIM}As CSV for your password manager: sudo cipi credentials export${NC}"
     echo ""
     credentials_card
+    source "${CIPI_LIB}/link.sh"
+    link_offer server
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     _confirm_credentials_saved
     echo ""

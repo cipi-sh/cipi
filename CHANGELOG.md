@@ -14,6 +14,20 @@ All notable changes to Cipi are documented in this file.
   - **What Cipi does not keep is not in it, and it says so**: the SSH password of an app that is there already (the server's keys open it; `--reset-ssh-password` makes a new one) and those of the databases made with `cipi db create`. No private key is ever in it.
   - `--api` adds an API token with full access for the desktop app's Servers, never without being asked; `--expires=YYYY-MM-DD` ends the token.
   - A link is printed at the end of an installation, of `cipi app create` and of `cipi marketplace install`, on a terminal only. `cipi link` is for the shell: the panel cannot run it. Every link it makes is logged and notified, as `cipi credentials` is.
+- **An app can purge every page under a path but some** (#675). `cipi-cache-clear`, the command an app's own user runs through sudo, purged a page or everything under a prefix. The main site of a WordPress network in sub-folders is `https://example.com/*`, and that prefix is the other sites too: a menu saved on the main site emptied the cache of `https://example.com/shop/` and of all the rest. Now `--except=` keeps what it names, as many times as needed:
+
+  ```bash
+  sudo /usr/local/bin/cipi-cache-clear <app> 'https://example.com/*' '--except=https://example.com/shop/*'
+  ```
+
+  - It takes the same forms as a page: a path (`/shop/*`, on every domain of the app), one page (`/shop/`), a URL on one of its domains. It wins over whatever else the line names, and it only ever leaves pages where they are.
+  - Each one is checked as a page is. One that is not a page of the app refuses the whole line, and nothing is purged. With exceptions and no page, it is every page but those, never the plain clear.
+  - The exceptions count among the 500 pages of a call.
+  - On disk and in memory, PHP-FPM and Octane alike. With warming on, what was purged is asked for again, as after any purge.
+  - `--status` says `"purge_except": true`, so that a caller can tell. An older Cipi refuses the option as "not a page of" the app, and purges nothing.
+- **A purge of many URLs takes about half the time.** The app's domains were read from the vault twice for each URL. They are now read a few times for the whole call: in a test container, 500 URLs over 100,000 cached pages take 6 s where they took 12.
+
+On update there is nothing to do: the new command arrives with `cipi self-update`, the sudo rule that allows some pages allows this too, and a purge without `--except=` does what it did.
 
 ### Fixed
 
@@ -31,6 +45,7 @@ All notable changes to Cipi are documented in this file.
 - `tests/verify-link.sh` (new, 49 checks), with a link, its code and its contents in `tests/fixtures/desktop-link.json` for whoever reads the format.
 - `tests/verify-object-cache-bedrock.sh`: 23 more checks: the plugin's name for each repository, and the commands that enable and disable it, on Bedrock and Radicle; the text for classic WordPress, word for word.
 - `tests/verify-cache-purge-encoded.sh` (18 checks, 16 without nginx): each way to write an address, purged by each other; a prefix, a URL, the helper WordPress calls; what is still another page; another app's cache left alone. With an nginx installed, its own two copies.
+- `tests/verify-cache-except.sh`: 28 checks. `verify-5.20.1.sh` lists the new field of `--status`.
 
 ## [6.3.1] — 2027-01-02
 

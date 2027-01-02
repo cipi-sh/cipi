@@ -939,13 +939,23 @@ _cache_storage_ensure() {   # <app>
 #                               links with ?fbclid=…, ?utm_source=…)
 #   /blog/*                     every page whose path starts so
 #   https://www.example.com/x/  that page on that host only (a host of the app)
+#   --except=<any of these>     not that one: kept, whatever the others name
 #
 # An encoded letter is the same in either case: /caff%c3%a8/ is /caff%C3%A8/.
 #
-# At most CACHE_PURGE_MAX targets at once. A path is what the browser sends:
-# letters, digits, . _ ~ % - / : @ ! , ; = + — and one * at its end.
+# An exception is for a prefix that holds more than what changed: the main site
+# of a WordPress network in sub-folders is https://example.com/*, and so are
+# the other sites, https://example.com/shop/*. It only ever leaves pages where
+# they are, and one that is not a page of the app refuses the whole purge.
+#
+# At most CACHE_PURGE_MAX targets at once, the exceptions among them. A path is
+# what the browser sends: letters, digits, . _ ~ % - / : @ ! , ; = + — and one *
+# at its end.
 
 CACHE_PURGE_MAX=500
+# The app's hosts, read once by a caller that checks many targets (each reading
+# opens the vault). Emptied here: never the caller's environment.
+CACHE_HOSTS_KNOWN=""
 
 # "<host>|<path>|<prefix 0/1>" of one target, or nothing when it is not one.
 _cache_purge_target() {   # <app> <target>
@@ -957,7 +967,7 @@ _cache_purge_target() {   # <app> <target>
         # character a pattern could read.
         [[ "$host" =~ ^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$ ]] || return 1
         ok=0
-        for h in $(_cache_app_hosts "$app"); do
+        for h in ${CACHE_HOSTS_KNOWN:-$(_cache_app_hosts "$app")}; do
             [[ "$h" == "$host" ]] && ok=1
             # A wildcard alias (*.example.com) answers for its subdomains.
             [[ "$h" == '*.'* && "$host" == *".${h#\*.}" ]] && ok=1
@@ -981,16 +991,19 @@ _cache_app_hosts() {   # <app>
 
 _cache_regex_escape() { sed -e 's/[][\.*^$?+(){}|/]/\\&/g' <<< "$1"; }
 
-# Deletes the pages of the targets and prints how many files went.
-cache_purge() {   # <app> <target>…
+# Deletes the pages of the targets, but for the exceptions, and prints how many
+# files went.
+cache_purge() {   # <app> [--except=<target>…] <target>…
     local app="${1:-}"; shift || true
     _cache_app_ok "$app" || return 1
     (( $# > 0 && $# <= CACHE_PURGE_MAX )) || return 1
-    local dir t parsed host path prefix hosts_re re patterns=() list
+    local dir t parsed host path prefix hosts_re re patterns=() keep=() list
+    local CACHE_HOSTS_KNOWN; CACHE_HOSTS_KNOWN=$(_cache_app_hosts "$app")
     dir=$(_cache_dir "$app")
-    local all_hosts; all_hosts=$(_cache_app_hosts "$app" | while read -r h; do _cache_regex_escape "$h"; done | sed 's/\\\*/[a-z0-9-]+(\\.[a-z0-9-]+)*/g' | paste -sd'|' -)
+    local all_hosts; all_hosts=$(while read -r h; do [[ -z "$h" ]] || _cache_regex_escape "$h"; done <<< "$CACHE_HOSTS_KNOWN" | sed 's/\\\*/[a-z0-9-]+(\\.[a-z0-9-]+)*/g' | paste -sd'|' -)
     for t in "$@"; do
-        parsed=$(_cache_purge_target "$app" "$t") || return 2
+        parsed=$(_cache_purge_target "$app" "${t#--except=}") || return 2
+        [[ "$t" == --except=* ]] && { keep+=("$parsed"); continue; }
         IFS='|' read -r host path prefix <<< "$parsed"
         if [[ -n "$host" ]]; then hosts_re=$(_cache_regex_escape "$host"); else hosts_re="$all_hosts"; fi
         [[ -n "$hosts_re" ]] || continue
@@ -1008,10 +1021,21 @@ cache_purge() {   # <app> <target>…
     # codes of the key and of the pages asked for are compared in lower case —
     # the codes alone: nothing is decoded, and /A is still not /a. One or two
     # digits, for a prefix that stops in the middle of a code.
+    # The exceptions come first, as "<host>|<path>|<prefix>", and are one
+    # pattern, tried once for each file before the pages. Their codes are put in
+    # lower case with the rest: an exception left in capitals would keep neither
+    # copy of its page.
     list=$(mktemp) || return 1
     _cache_as_nginx find "$dir" -xdev -type f -print0 2>/dev/null \
         | _cache_as_nginx perl -0 -e '
             s/(%[0-9A-Fa-f]{1,2})/\L$1/g for @ARGV;
+            my $n = shift @ARGV;
+            my @keep = map {
+                my ($h, $p, $prefix) = split /\|/, $_;
+                ($h eq "" ? "[^/]*" : quotemeta $h) . quotemeta($p) . ($prefix ? "" : "(?:\\?.*)?\$")
+            } splice(@ARGV, 0, $n);
+            my $keep = join "|", @keep;
+            $keep = qr/^KEY: https?(?:GET|HEAD)(?:$keep)/ if $n;
             my @re = map { qr/$_/ } @ARGV; @ARGV = ();
             while (my $f = <STDIN>) {
                 chomp $f;
@@ -1019,8 +1043,9 @@ cache_purge() {   # <app> <target>…
                 my $head = ""; read($fh, $head, 8192); close $fh;
                 $head =~ /\nKEY: ([^\n]*)\n/ or next;
                 (my $key = "KEY: $1") =~ s/(%[0-9A-Fa-f]{1,2})/\L$1/g;
+                next if $n && $key =~ $keep;
                 for my $r (@re) { if ($key =~ $r) { print $f, "\0"; last } }
-            }' "${patterns[@]}" > "$list" 2>/dev/null || true
+            }' "${#keep[@]}" "${keep[@]}" "${patterns[@]}" > "$list" 2>/dev/null || true
     tr -cd '\0' < "$list" | wc -c | tr -d ' '
     _cache_as_nginx xargs -0 -r rm -f -- < "$list" 2>/dev/null || true
     rm -f "$list"
@@ -1345,6 +1370,7 @@ cache_status_own_json() {   # <app>
           storage: $storage, in_memory: $in_memory, clear_on_deploy: $cod,
           exclude: $exclude, exclude_max: $exmax, cookies: $cookies, cookies_max: $ckmax,
           params: $params, params_max: $pmmax, warm: $warm,
+          purge_except: true,
           files: $files, bytes: $bytes, suspended: $suspended}'
 }
 

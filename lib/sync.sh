@@ -1336,6 +1336,13 @@ _sync_import() {
         sync_import
 }
 
+# The same for `cipi cache <app> app-rules on`.
+_sync_cache_app_rules() {   # <app>
+    # shellcheck source=/dev/null
+    declare -f cache_app_rules_sync >/dev/null 2>&1 || source "${CIPI_LIB}/cache.sh"
+    cache_app_rules_sync "$1" || warn "The sudo rule of the cache rules was refused for '$1' — run: cipi cache $1 app-rules on"
+}
+
 # apps.json arrives with the source's yml_auto, but /etc/sudoers.d does not
 # travel: without its rule a webhook deploy here would skip cipi.yml while
 # `cipi deploy` applied it. Bring the rule in line with the imported flag.
@@ -1671,6 +1678,7 @@ ${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-cache-clear ${app} *
 SUDO
     chmod 440 "/etc/sudoers.d/cipi-${app}"
     _sync_yml_auto_sudoers "$app"
+    _sync_cache_app_rules "$app"
 
     # 17. Deploy
     if [[ "$run_deploy" == "true" ]]; then
@@ -1853,6 +1861,7 @@ _sync_update_app() {
         valkey_sync_keep "$app" || true
     fi
     _sync_yml_auto_sudoers "$app"
+    _sync_cache_app_rules "$app"
     # The webhook of cipi/agent reads the deploy branch from .env (5.7.2).
     if [[ "$(app_get "$app" runtime)" != "node" ]]; then
         app_env_set_deploy_branch "$app" "$branch"

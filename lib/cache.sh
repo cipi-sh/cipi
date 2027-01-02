@@ -1307,6 +1307,30 @@ _cache_sudoers_ensure() {   # <app>
     rm -f "$tmp"
 }
 
+# May the app's own user change its cookies, its tracking parameters and its
+# paths (cipi cache <app> app-rules, #684)? Root's choice, kept next to the
+# rest of the page cache, and a file of its own in sudoers.d, there only while
+# it is on. Both: a setting that came from elsewhere opens nothing by itself.
+_cache_app_rules_file() { echo "${CACHE_SUDOERS_DIR:-/etc/sudoers.d}/cipi-${1}-cache-rules"; }
+cache_app_rules() {   # <app>
+    [[ "$(_cache_setting "$1" app_rules)" == "true" && -f "$(_cache_app_rules_file "$1")" ]]
+}
+
+# The file as the setting says. visudo refuses it: no file, and 1.
+cache_app_rules_sync() {   # <app>
+    local app="$1" f tmp
+    _cache_app_ok "$app" || return 1
+    f=$(_cache_app_rules_file "$app")
+    if [[ "$(_cache_setting "$app" app_rules)" != "true" ]]; then rm -f "$f"; return 0; fi
+    tmp=$(mktemp) || return 1
+    echo "${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-cache-rules ${app}" > "$tmp"
+    echo "${app} ALL=(root) NOPASSWD: /usr/local/bin/cipi-cache-rules ${app} *" >> "$tmp"
+    if command -v visudo >/dev/null 2>&1 && ! visudo -c -f "$tmp" >/dev/null 2>&1; then rm -f "$tmp" "$f"; return 1; fi
+    rm -f "$f"
+    install -m 440 "$tmp" "$f" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+}
+
 # ── commands ─────────────────────────────────────────────────
 
 # The app's own paths as a JSON array.
@@ -1346,12 +1370,13 @@ _cache_status_json() {   # <app>
         --argjson cookies "$(_cache_cookies_json "$app")" --argjson ckmax "$CACHE_COOKIES_MAX" \
         --argjson params "$(_cache_params_json "$app")" --argjson pmmax "$CACHE_PARAMS_MAX" \
         --argjson warm "$(cache_warm_enabled "$app" && echo true || echo false)" --argjson warmmax "$(cache_warm_limit "$app")" \
+        --argjson rules "$(cache_app_rules "$app" && echo true || echo false)" \
         '{app: $app, supported: ($kind != ""), kind: (if $kind == "" then null else $kind end),
           enabled: $enabled, active: $active, ttl: $ttl, ttl_seconds: $ttl_s, size: $size,
           storage: $storage, in_memory: $in_memory,
           memory: {tmpfs_mb: $memory_mb, ram_mb: $ram_mb, share_percent: $share, limit_mb: $limit_mb, others_mb: $committed_mb},
           clear_on_deploy: $cod, exclude: $exclude, exclude_max: $exmax, cookies: $cookies, cookies_max: $ckmax,
-          params: $params, params_max: $pmmax, warm: $warm, warm_max: $warmmax,
+          params: $params, params_max: $pmmax, warm: $warm, warm_max: $warmmax, app_rules: $rules,
           files: $files, bytes: $bytes, path: $dir, suspended: $suspended,
           clear_command: ("sudo /usr/local/bin/cipi-cache-clear " + $app),
           purge_command: ("sudo /usr/local/bin/cipi-cache-clear " + $app + " /a-page/ /a-section/*")}'
@@ -1381,7 +1406,7 @@ cache_status_own_json() {   # <app>
         --argjson cookies "$(_cache_cookies_json "$app")" --argjson ckmax "$CACHE_COOKIES_MAX" \
         --argjson params "$(_cache_params_json "$app")" --argjson pmmax "$CACHE_PARAMS_MAX" \
         --argjson warm "$(cache_warm_enabled "$app" && echo true || echo false)" \
-        --argjson files "$files" --argjson bytes "$bytes" \
+        --argjson files "$files" --argjson bytes "$bytes" --argjson rules "$(cache_app_rules "$app" && echo true || echo false)" \
         --argjson suspended "$([[ "$(app_get "$app" suspended)" == "true" ]] && echo true || echo false)" \
         '{app: $app, cipi: (if $version == "" then null else $version end),
           supported: ($kind != ""), kind: (if $kind == "" then null else $kind end),
@@ -1389,7 +1414,7 @@ cache_status_own_json() {   # <app>
           storage: $storage, in_memory: $in_memory, clear_on_deploy: $cod,
           exclude: $exclude, exclude_max: $exmax, cookies: $cookies, cookies_max: $ckmax,
           params: $params, params_max: $pmmax, warm: $warm,
-          purge_except: true,
+          purge_except: true, app_rules: $rules,
           files: $files, bytes: $bytes, suspended: $suspended}'
 }
 
@@ -1436,6 +1461,7 @@ _cache_status() {   # <app> [--json]
     if [[ -n "$own" ]]; then
         echo -e "  Never cached with one of its cookies: ${BOLD}${own}${NC}  ${DIM}(cipi cache ${app} cookies)${NC}"
     fi
+    if cache_app_rules "$app"; then echo -e "  The app changes these lists itself  ${DIM}(cipi cache ${app} app-rules)${NC}"; fi
     [[ "$(app_get "$app" suspended)" == "true" ]] && echo -e "  ${YELLOW}The app is suspended${NC} ${DIM}— the cache is back with: cipi app unsuspend ${app}${NC}"
     echo -e "  ${DIM}Look at a response: curl -sI https://$(app_get "$app" domain)/ | grep -i x-cache-status   (HIT, MISS, BYPASS, EXPIRED, STALE)${NC}"
     echo -e "  ${DIM}Empty it: ${CYAN}cipi cache ${app} clear${NC}${DIM} — as the app's user, in a recipe or a script: ${CYAN}sudo /usr/local/bin/cipi-cache-clear ${app}${NC}\n"
@@ -2009,6 +2035,43 @@ _cache_params_cmd() {
     else success "Links to '${app}' that carry only these (and the server's own) are cached as the page without them: $(jq -r 'join(" ")' <<< "$new")$(cache_enabled "$app" || echo " — when the cache is turned on (cipi cache ${app} on)")"; fi
 }
 
+# cipi cache <app> app-rules [on|off] [--json]
+_cache_app_rules_cmd() {
+    local app="$1" action="${2:-status}" on
+    [[ "$action" == --* ]] && action=status
+    on=$(cache_app_rules "$app" && echo true || echo false)
+    case "$action" in
+        status|show) ;;
+        on|enable)
+            _cache_need_supported "$app"
+            vault_read apps.json | jq --arg a "$app" '.[$a].page_cache = ((.[$a].page_cache // {}) | .app_rules = true)' | vault_write apps.json
+            ensure_apps_json_api_access
+            if ! cache_app_rules_sync "$app"; then
+                vault_read apps.json | jq --arg a "$app" 'del(.[$a].page_cache.app_rules)' | vault_write apps.json
+                ensure_apps_json_api_access
+                error "The sudo rule was refused — nothing changed"; exit 1
+            fi
+            [[ "$on" == true ]] || log_action "PAGE CACHE APP RULES: ${app} on" ;;
+        off|disable)
+            vault_read apps.json | jq --arg a "$app" 'if .[$a].page_cache then del(.[$a].page_cache.app_rules) else . end' | vault_write apps.json
+            ensure_apps_json_api_access
+            cache_app_rules_sync "$app" || true
+            [[ "$on" == false ]] || log_action "PAGE CACHE APP RULES: ${app} off" ;;
+        *) error "Use: cipi cache ${app} app-rules [on|off] [--json]"; exit 1 ;;
+    esac
+    on=$(cache_app_rules "$app" && echo true || echo false)
+    if [[ " $* " == *" --json "* ]]; then jq -n --arg app "$app" --argjson r "$on" '{app: $app, app_rules: $r}'; return 0; fi
+    if [[ "$on" == false ]]; then
+        if [[ "$action" == status || "$action" == show ]]; then echo -e "\n  The cookies, the tracking parameters and the paths of '${app}' are changed by root and the panel only.  ${DIM}cipi cache ${app} app-rules on${NC}\n"
+        else success "'${app}' does not change its cache rules any more — the ones it has stay (cipi cache ${app} cookies, params, exclude)"; fi
+        return 0
+    fi
+    if [[ "$action" == status || "$action" == show ]]; then echo -e "\n  '${app}' may change its own cookies, tracking parameters and paths.  ${DIM}cipi cache ${app} app-rules off${NC}"
+    else success "'${app}' may change its own cookies, tracking parameters and paths — not the time, the size, on and off"; fi
+    echo -e "  ${DIM}As its user: ${CYAN}sudo /usr/local/bin/cipi-cache-rules ${app} cookies add wmc_current_currency${NC}"
+    echo -e "  ${DIM}Each change reloads nginx: 10 in 10 minutes. Who takes over the site could change them too: for this app only, and Cipi's own rules stay.${NC}\n"
+}
+
 # cipi cache <app> warm [on [--max=30] | off | now [-- path…]] [--json]
 _cache_warm_cmd() {
     local app="$1"; shift || true
@@ -2138,6 +2201,7 @@ cache_command() {
         exclude|excludes)     _cache_exclude_cmd "$app" "$@" ;;
         cookies|cookie)       _cache_cookies_cmd "$app" "$@" ;;
         params|param)         _cache_params_cmd "$app" "$@" ;;
+        app-rules)            _cache_app_rules_cmd "$app" "$@" ;;
         warm)                 _cache_warm_cmd "$app" "$@" ;;
         storage)              _cache_storage_cmd "$app" "$@" ;;
         object|object-cache)
@@ -2148,6 +2212,6 @@ cache_command() {
             # shellcheck source=/dev/null
             declare -f cstore_command >/dev/null 2>&1 || source "${CIPI_LIB}/cache-store.sh"
             cstore_command "$app" "$@" ;;
-        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | storage memory|disk | clear | purge <path|url>… | exclude [add|remove|set <path>…] | cookies [add|remove|set <name>…] | object [on|off|memory|flush|status] | store [redis|file|database] | status [--json]"; exit 1 ;;
+        *) error "Use: cipi cache <app> on [--ttl=10m] [--size=256m] [--storage=disk|memory] [--exclude=/cart*,/feed] | off | ttl <time> | size <size> | storage memory|disk | clear | purge <path|url>… | exclude [add|remove|set <path>…] | cookies [add|remove|set <name>…] | params [add|remove|set <name>…] | app-rules [on|off] | object [on|off|memory|flush|status] | store [redis|file|database] | status [--json]"; exit 1 ;;
     esac
 }

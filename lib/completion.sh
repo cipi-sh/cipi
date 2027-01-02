@@ -694,7 +694,7 @@ _cipi_complete() {
         cache)
             case $pos in
                 1) sub="list $(_cipi_apps) --json" ;;
-                2) sub="on off ttl size storage clear purge exclude cookies params warm object store status --json" ;;
+                2) sub="on off ttl size storage clear purge exclude cookies params app-rules warm object store status --json" ;;
                 3) case "$w2" in
                        on)      sub="--ttl= --size= --storage= --exclude= --no-deploy-clear --deploy-clear" ;;
                        ttl)     sub="30s 5m 10m 1h 1d" ;;
@@ -702,6 +702,7 @@ _cipi_complete() {
                        storage) sub="memory disk" ;;
                        exclude) sub="add remove set --json" ;;
                        cookies|params) sub="add remove set --json" ;;
+                       app-rules) sub="on off --json" ;;
                        warm) sub="on off now --max= --json" ;;
                        object)  sub="on off memory flush status --json" ;;
                        store)   sub="redis file database status --json" ;;

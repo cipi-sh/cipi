@@ -1714,6 +1714,9 @@ install_cipi() {
     # The app user's way to empty its own nginx page cache (cipi cache), by sudo
     cp cipi-install/lib/cipi-cache-clear.sh /usr/local/bin/cipi-cache-clear
     chmod 755 /usr/local/bin/cipi-cache-clear
+    # …and to change what that cache keeps out, where root allows it (app-rules)
+    cp cipi-install/lib/cipi-cache-rules.sh /usr/local/bin/cipi-cache-rules
+    chmod 755 /usr/local/bin/cipi-cache-rules
 
     # Cron notification wrapper
     cp cipi-install/lib/cipi-cron-notify.sh /usr/local/bin/cipi-cron-notify
@@ -1824,7 +1827,7 @@ EOF
     # Templates (if any)
     cp cipi-install/templates/* /opt/cipi/templates/ 2>/dev/null || true
 
-    chown -R root:root /usr/local/bin/cipi /usr/local/bin/cipi-worker /usr/local/bin/cipi-cron-notify /usr/local/bin/cipi-auth-notify /usr/local/bin/cipi-app-notify /usr/local/bin/cipi-app-deploy /usr/local/bin/cipi-app-post-deploy /usr/local/bin/cipi-deploy-audit /usr/local/bin/cipi-log-seal /usr/local/bin/cipi-node-switch /usr/local/bin/cipi-node-run /usr/local/bin/cipi-rust-toolchain /usr/local/bin/cipi-read-app-logs /usr/local/bin/cipi-health-check /usr/local/bin/cipi-monitor /usr/local/bin/cipi-metrics /usr/local/bin/cipi-scan-manifest /usr/local/bin/cipi-crowdsec-rescue /usr/local/bin/cipi-crowdsec-rescue-hole /usr/local/bin/cipi-frankenphp-link /usr/local/bin/cipi-cache-clear /opt/cipi /opt/cipi-frankenphp
+    chown -R root:root /usr/local/bin/cipi /usr/local/bin/cipi-worker /usr/local/bin/cipi-cron-notify /usr/local/bin/cipi-auth-notify /usr/local/bin/cipi-app-notify /usr/local/bin/cipi-app-deploy /usr/local/bin/cipi-app-post-deploy /usr/local/bin/cipi-deploy-audit /usr/local/bin/cipi-log-seal /usr/local/bin/cipi-node-switch /usr/local/bin/cipi-node-run /usr/local/bin/cipi-rust-toolchain /usr/local/bin/cipi-read-app-logs /usr/local/bin/cipi-health-check /usr/local/bin/cipi-monitor /usr/local/bin/cipi-metrics /usr/local/bin/cipi-scan-manifest /usr/local/bin/cipi-crowdsec-rescue /usr/local/bin/cipi-crowdsec-rescue-hole /usr/local/bin/cipi-frankenphp-link /usr/local/bin/cipi-cache-clear /usr/local/bin/cipi-cache-rules /opt/cipi /opt/cipi-frankenphp
 
     # Shell tab-completion — installed for every shell, no activation needed:
     # /etc/bash_completion.d/cipi, the zsh vendor file, and an /etc/profile.d

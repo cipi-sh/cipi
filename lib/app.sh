@@ -2820,7 +2820,7 @@ app_delete() {
         search_cleanup_app "$app" || true
     fi
     step "Crontab...";     crontab -u "$app" -r 2>/dev/null||true
-    step "Sudoers...";     rm -f "/etc/sudoers.d/cipi-${app}" "/etc/sudoers.d/cipi-${app}-yml"
+    step "Sudoers...";     rm -f "/etc/sudoers.d/cipi-${app}" "/etc/sudoers.d/cipi-${app}-yml" "/etc/sudoers.d/cipi-${app}-cache-rules"
     app_logrotate_remove "$app"
     if [[ -f "${CIPI_LIB}/valkey.sh" ]]; then
         # shellcheck source=/dev/null

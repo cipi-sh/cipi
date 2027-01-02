@@ -20,12 +20,15 @@ All notable changes to Cipi are documented in this file.
 - **Root of MariaDB or MySQL could not sign in through an SSH tunnel.** The connection that `cipi credentials` prints, and the one in its CSV, were refused whatever the password (`Host '127.0.0.1' is not allowed to connect`): Cipi made root for the socket only. Root is now let in at `127.0.0.1` too, with the same password, as the users of the apps always were. The server still listens on `127.0.0.1` alone.
   - **On update** it is made on the servers that do not have it. A `root@127.0.0.1` of your own stays as it is.
   - `cipi reset db-password` changes the password of both.
+- **`cipi cache <app> object on` named a plugin Composer does not find, on a recent Bedrock or Radicle.** It said `composer require wpackagist-plugin/redis-cache`. Since March 2026 the two take their plugins from WP Packages, where Redis Object Cache is `wp-plugin/redis-cache`, and Composer answered *Could not find a matching version*. Cipi now reads the project's `composer.json` and prints the name its repository has; a project on WPackagist sees the same command as before. Only the text changes: an object cache that is on stays as it is.
+- **On Bedrock and Radicle, `cipi cache <app> object` pointed to a button that cannot be pressed.** The last step was *Settings → Redis → Enable Object Cache*, but the two set `DISALLOW_FILE_MODS` outside development, and Redis Object Cache then shows that button disabled. `object on` and the status now give the command that works, `sudo cipi app run <app> wp redis enable` (with WP-CLI: `sudo cipi package install wp-cli`). `object off` and the status of an object cache that is off had the same fault with *Disable Object Cache*, which is not shown there: they now give `sudo cipi app run <app> wp redis disable`, then `object off` once more, and say to delete a committed `object-cache.php` from the repository. Classic WordPress sees the same text as before.
 
 ### Tests
 
 - `tests/verify-ssh-port.sh`: its sshd closed a port a moment after the reload was over, and the next check could find it still open. It stopped the release of 6.3.1 once.
 - `tests/verify-db-root-tunnel.sh` (new, 11 checks).
 - `tests/verify-link.sh` (new, 49 checks), with a link, its code and its contents in `tests/fixtures/desktop-link.json` for whoever reads the format.
+- `tests/verify-object-cache-bedrock.sh`: 23 more checks: the plugin's name for each repository, and the commands that enable and disable it, on Bedrock and Radicle; the text for classic WordPress, word for word.
 
 ## [6.3.1] — 2027-01-02
 
